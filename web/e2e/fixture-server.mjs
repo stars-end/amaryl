@@ -40,7 +40,9 @@
  *   POST /__fixture/review?fixture=<valid|invalid|notFound|prPassing|prStale|prFailing|prPending|prUnknown|prUngated> pick the guided review fixture served on `/api/review` (`notFound` answers 404); the `pr*` fixtures also give it a pull request, whose live status `/api/review/pr-status` serves with it
  *   POST /__fixture/agy-accounts[&active=<id>&spare=1&fail=1]  switch the synthetic Antigravity multi-account fixtures on (off through `/__fixture/reset`): `/api/usage` and `/api/agy/accounts` then carry them with `active` active, `spare=1` adds a signed-out third account, and `fail=1` makes `POST /api/agy/account` answer 500 so the switcher's error state can be gated
  *   POST /__fixture/capacity[&off=1]        give two board leads the three lead-capacity counts (coding workers, PRs in CI or the merge queue, deferred holds) and /api/usage a pool with 5 free slots (off through `/__fixture/reset`): the sidebar's Worker stats must show each count under its own label beside the slot row
- *   POST /__fixture/rex-terminal[&method=submit|send-enter][&fail=1]   turn one lead's agy target into a plain Rex terminal pane (no `agy-acp` route, so the pane is the live terminal) and serve its synthetic screen; `/api/pane-input` then records each send and answers with that `method` (the path the real server reports: `submit` is one atomic call, `send-enter` the two-step fallback), or a 400 with `fail=1` (all off through `/__fixture/reset`). GET /__fixture/rex-terminal reads the recorded sends back.
+ *   POST /__fixture/rex-terminal[&method=submit|send-enter][&fail=1][&conflict=1]   turn one lead's agy target into a plain Rex terminal pane (no `agy-acp` route, so the pane is the live terminal) and serve its synthetic screen; `/api/pane-input` then records each send and answers with that `method` (the path the real server reports: `submit` is one atomic call, `send-enter` the two-step fallback), or a 400 with `fail=1`, or a 409 conflict with `conflict=1` (all off through `/__fixture/reset`). GET /__fixture/rex-terminal reads the recorded sends back.
+ *   POST /__fixture/soft-alerts[&degraded=0]       add (or clear) a synthetic active soft alert whose source is unavailable, pushing `queue_changed` (off through `/__fixture/reset`)
+ *   POST /__fixture/away-gate[&on=0]               add (or clear) a synthetic Needs Decision ask while the tab is away, pushing `queue_changed` (off through `/__fixture/reset`)
  *   POST /__fixture/transcript[&off=1]        give the OpenCode lead `ses_orchid_bay` a five-prompt transcript (off through `/__fixture/reset`), so prompt navigation and Quote-to-Reply have several turns to act on
  *   POST /__fixture/lead-display[&off=1]        give two board leads a `display_name` (the `[web.leads.<slug>] display_name` fixtures; off through `/__fixture/reset`): the UI then labels them with it while every route, filter and target keeps the canonical slug
  *   POST /__fixture/session-insights[&xray=1&thinking=1&quota=1&widgets=1 | &off=1]  decorate the synthetic lumen-park sessions with upstream OpenCode context stats (plus an agy usage fallback), thinking display titles/updates, an ACP -32003 quota error, and a raw-fence widget turn (off through `/__fixture/reset`)
@@ -492,6 +494,7 @@ const allGates = () => [
   ...queueGates,
   ...(boundGatesOn ? boundGates : []),
   ...(holdGateOn ? [answeredHoldGate()] : []),
+  ...(uxFixture.awayGate ? [awayGate] : []),
 ]
 
 /** The blocked Bead a gate's question mirrors onto, or none. */
@@ -516,6 +519,7 @@ const liveQueue = () => ({
   ...queue,
   items: allGates().map((g) => withLeadDisplayQueue(gateWithComments(g.id))),
   counts: { needs_you: allGates().filter((g) => g.needs_you).length },
+  alerts: [...queueAlerts, ...(uxFixture.degradedAlert ? [uxDegradedAlert] : [])],
 })
 
 function broadcastQueue() {
@@ -1896,6 +1900,60 @@ const boundDecisionViews = {
   'fx-gate-bind-matrix': boundDecisionView('fx-bind-matrix'),
 }
 
+const uxDegradedAlert = {
+  version: 1,
+  key: 'fixture:source-degraded',
+  severity: 'warn',
+  status: 'active',
+  source: 'fixture-sync',
+  repo: 'lumen-park',
+  bead: '',
+  summary: 'Fixture source unavailable',
+  action: 'Inspect fixture sync',
+  created_at: agoMin(5),
+  updated_at: agoMin(5),
+  resolved_at: null,
+  ttl_seconds: 600,
+  needs_founder: false,
+}
+
+/** Synthetic away-delta gate, switched on through `/__fixture/away-gate`. */
+const awayGate = {
+  id: 'fx-gate-away',
+  section: 'NEEDS YOU',
+  needs_you: true,
+  title: 'Review the fixture away delta?',
+  subtitle: 'lumen-park · question',
+  detail: 'P1',
+  age: '1m',
+  wait_since: agoMin(2),
+  created_at: agoMin(2),
+  updated_at: agoMin(1),
+  effective_priority: 1,
+  repo_rank: 0,
+  risk: '',
+  tag: 'fixture',
+  withdraw_requested: false,
+  comment_count: 0,
+  revision: `${agoMin(1)}#0`,
+  repo: 'lumen-park',
+  lead: 'lumen-park:oc',
+  owner_label: 'lumen-park',
+  urgency: 'blocking_active',
+  ask_kind: 'question',
+  ask_source: 'structured',
+  ask: 'Review the fixture away delta?',
+  ask_headline: 'Review the fixture away delta?',
+  ask_context: 'A synthetic ask that appears while the tab is away.',
+  rec: 'Review now',
+  rec_index: 0,
+  rec_why: 'Synthetic fixture.',
+  options: ['Review now', 'Defer'],
+  priority: 1,
+}
+/** Synthetic UX fixtures: degraded-source alert and away-delta gate, cleared by reset. */
+const uxFixture = { degradedAlert: false, awayGate: false }
+
 const queueAlerts = [
   {
     version: 1,
@@ -2087,7 +2145,7 @@ const capacityFixture = { on: false }
  * does: `ok` with the `method` it took (`submit`: text and Enter in one call; `send-enter`: the
  * two-step fallback on an older Rex), or `fail` for a refused send.
  */
-const rexTerminal = { on: false, method: 'submit', fail: false, target: '', sends: [] }
+const rexTerminal = { on: false, method: 'submit', fail: false, conflict: false, target: '', sends: [] }
 const REX_TERMINAL_SCREEN =
   '<div style="font-family: monospace; white-space: pre;">' +
   '<div style="display: inline; color: rgb(122, 162, 247); font-weight: bold;">agy (fixture)</div>\n' +
@@ -2494,6 +2552,7 @@ const server = createServer(async (req, res) => {
         if (req.method !== 'POST') return json(res, { detail: 'Method Not Allowed' }, 405)
         const body = await readJson(req)
         rexTerminal.sends.push({ text: String(body?.text ?? ''), key: String(body?.key ?? ''), press_enter: body?.press_enter !== false })
+        if (rexTerminal.conflict) return json(res, { detail: 'Fixture pane state changed' }, 409)
         if (rexTerminal.fail) return json(res, { ok: false, detail: 'Fixture: Rex send failed' }, 400)
         return json(res, { ok: true, target: rexTerminal.target, method: rexTerminal.method })
       }
@@ -2992,9 +3051,22 @@ const server = createServer(async (req, res) => {
       rexTerminal.on = url.searchParams.get('off') !== '1'
       rexTerminal.method = url.searchParams.get('method') === 'send-enter' ? 'send-enter' : 'submit'
       rexTerminal.fail = url.searchParams.get('fail') === '1'
+      rexTerminal.conflict = url.searchParams.get('conflict') === '1'
       rexTerminal.target = rexTerminal.on ? `${REPOS[0]}:agy` : ''
       rexTerminal.sends = []
-      return json(res, { ok: true, on: rexTerminal.on, target: rexTerminal.target, method: rexTerminal.method, fail: rexTerminal.fail })
+      return json(res, { ok: true, on: rexTerminal.on, target: rexTerminal.target, method: rexTerminal.method, fail: rexTerminal.fail, conflict: rexTerminal.conflict })
+    }
+    if (p === '/__fixture/soft-alerts') {
+      if (req.method !== 'POST') return json(res, { detail: 'Method Not Allowed' }, 405)
+      uxFixture.degradedAlert = url.searchParams.get('degraded') !== '0'
+      broadcastQueue()
+      return json(res, { ok: true, degraded: uxFixture.degradedAlert })
+    }
+    if (p === '/__fixture/away-gate') {
+      if (req.method !== 'POST') return json(res, { detail: 'Method Not Allowed' }, 405)
+      uxFixture.awayGate = url.searchParams.get('on') !== '0'
+      broadcastQueue()
+      return json(res, { ok: true, away_gate: uxFixture.awayGate ? awayGate.id : null })
     }
     if (p === '/__fixture/hold-gate') {
       holdGateOn = url.searchParams.get('on') !== '0'
@@ -3060,7 +3132,8 @@ const server = createServer(async (req, res) => {
       Object.assign(sessionInsights, { xray: false, thinking: false, quota: false, widgets: false })
       leadDisplayNames.on = false
       capacityFixture.on = false
-      Object.assign(rexTerminal, { on: false, method: 'submit', fail: false, target: '', sends: [] })
+      Object.assign(uxFixture, { degradedAlert: false, awayGate: false })
+      Object.assign(rexTerminal, { on: false, method: 'submit', fail: false, conflict: false, target: '', sends: [] })
       for (const s of streams.values()) for (const c of s.clients) c.end()
       streams.clear()
       commentsById.clear()

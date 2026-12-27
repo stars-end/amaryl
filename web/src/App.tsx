@@ -3223,6 +3223,7 @@ export function App() {
   const loading = !board && !loadError
   const sidebarProps = {
     route,
+    alerts,
     onNavigate: (r: Route) => {
       setSessionReturnOrigin(null)
       navigate(r)

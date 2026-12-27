@@ -3,6 +3,7 @@
 // unchanged absences stay silent; degraded-source alerts surface separately.
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import {
   AWAY_MIN_MS,
   awayDigestForReturn,
@@ -123,6 +124,25 @@ describe('degraded-source warning extraction', () => {
     const digest = computeAwayDigest({ needsYou: [] }, after, AWAY_MIN_MS)
     assert.equal(digest.show, false)
     assert.deepEqual(digest.degradedSources, ['queue: Queue source unavailable'])
+  })
+})
+
+describe('live wiring of active soft alerts into the sidebar banner', () => {
+  const read = (rel: string) => readFileSync(new URL(rel, import.meta.url), 'utf8')
+
+  it('App passes the visible soft-alerts list into sidebarProps', () => {
+    const app = read('../src/App.tsx')
+    const start = app.indexOf('const sidebarProps = {')
+    assert.ok(start >= 0, 'App defines sidebarProps')
+    const block = app.slice(start, app.indexOf('\n  }', start))
+    assert.match(block, /\balerts\s*,/, 'sidebarProps includes the visible alerts list')
+    assert.match(app, /const alerts = useMemo\(\s*\(\) => visibleSoftAlerts\(queue\?\.alerts, optimisticResolvedAlerts\)/)
+  })
+
+  it('Sidebar forwards alerts into AwayBanner', () => {
+    const sidebar = read('../src/shell/Sidebar.tsx')
+    assert.match(sidebar, /<AwayBanner snapshot=\{awaySnapshot\} alerts=\{props\.alerts\}/)
+    assert.match(sidebar, /alerts: props\.alerts \?\? null/)
   })
 })
 

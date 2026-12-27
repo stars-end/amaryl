@@ -129,6 +129,10 @@ const SPECS = [
   // Appended last so every earlier spec keeps its CI shard (the shards take every n-th spec).
   'sessionMediaGallery.e2e.mjs',
   'sessionWidgets.e2e.mjs',
+  // UX upgrades: send-then-next triage, durable Rex drafts, away banner/degraded-source strip.
+  'needsNext.e2e.mjs',
+  'rexDraft.e2e.mjs',
+  'awayBanner.e2e.mjs',
 ]
 for (const spec of shard(SPECS)) {
   console.log(`\n== ${spec} ==`)
