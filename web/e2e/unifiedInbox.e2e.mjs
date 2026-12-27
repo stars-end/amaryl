@@ -1078,8 +1078,21 @@ const reportErrors = (label, errors) => {
       const shownQuestion = await railCard.locator('[data-testid="ask-owner-question"]').textContent({ timeout: 2000 }).catch(() => '')
       if (!shownQuestion.includes(QUESTION)) fail(`rail-card: the rail card does not show the question it asked (got ${JSON.stringify(shownQuestion.slice(0, 80))})`)
       else log('rail-card: the rail card shows the owner thread with the question it asked')
-      // The detail is this gate's, not another gate's carried over.
-      if ((await railCard.innerText()).includes('Ship the retry patch')) fail("rail-card: the rail card shows another gate's detail")
+      // The detail is this gate's, not another gate's carried over. The card also renders
+      // the intentional "Next up" preview, which names another ask's title; exclude that
+      // preview subtree so the guard still checks every other part of the card.
+      const nextUp = railCard.locator('[data-testid="needs-next-up"]')
+      if ((await nextUp.count()) !== 1) fail('rail-card: the rail card is missing its Next up preview')
+      const railTextWithoutNext = await railCard.evaluate((el) => {
+        const clone = el.cloneNode(true)
+        clone.querySelectorAll('[data-testid="needs-next-up"]').forEach((n) => n.remove())
+        return clone.innerText || clone.textContent || ''
+      })
+      if (railTextWithoutNext.includes('Ship the retry patch')) fail("rail-card: the rail card shows another gate's detail")
+      const railHeadline = (await railCard.locator('h1').first().innerText().catch(() => '')).trim()
+      if (railHeadline !== 'Rename the feature flag?') {
+        fail(`rail-card: the rail card's headline is not fx-gate-other's own (got ${JSON.stringify(railHeadline.slice(0, 80))})`)
+      }
       if (!page.url().endsWith('/#/s')) fail(`rail-card: selecting in the rail left Sessions (${page.url()})`)
       if (SHOTS) await page.screenshot({ path: path.join(SHOTS, 'inbox-rail-decision-3440x1440.png') })
     } finally {
