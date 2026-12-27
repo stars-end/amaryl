@@ -639,6 +639,148 @@ class AlertStore:
         return active
 
 
+DEGRADED_SOURCE_PATIENCE_SECONDS = 20.0
+DEGRADED_SOURCE_ALERT_PREFIX = "degraded-source"
+
+
+def _iso_utc(value: datetime) -> str:
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+class DegradedSourceTracker:
+    """Patience-gated health state for a source whose reads can fail transiently.
+
+    A single failed read leaves the source `pending`; it only becomes `degraded`
+    (and emits a warning) once failures persist for `patience_seconds`. The last
+    healthy observation is preserved so stale data keeps an honest `last_seen_at`
+    timestamp instead of looking fresh.
+    """
+
+    def __init__(self, patience_seconds: float = DEGRADED_SOURCE_PATIENCE_SECONDS) -> None:
+        self.patience_seconds = max(0.0, float(patience_seconds))
+        self._lock = threading.Lock()
+        self._sources: dict[str, dict[str, Any]] = {}
+
+    def observe(
+        self,
+        source: str,
+        *,
+        ok: bool,
+        reason: str = "",
+        detail: str = "",
+        now: datetime | None = None,
+        last_seen_at: str | None = None,
+    ) -> dict[str, Any]:
+        name = _clean_line(source, 80) or "source"
+        now_dt = now or utc_now()
+        if now_dt.tzinfo is None:
+            now_dt = now_dt.replace(tzinfo=timezone.utc)
+        now_iso = _iso_utc(now_dt)
+        with self._lock:
+            entry = self._sources.get(name) or {
+                "last_seen_at": None,
+                "first_failure_dt": None,
+                "reason": "",
+                "detail": "",
+            }
+            if ok:
+                seen_iso = last_seen_at or now_iso
+                seen_dt = parse_time(seen_iso) or now_dt
+                entry = {
+                    "last_seen_at": seen_iso,
+                    "last_seen_dt": seen_dt,
+                    "first_failure_dt": None,
+                    "reason": "",
+                    "detail": "",
+                }
+                state = "ok"
+                degraded = False
+                first_failure_at = None
+                degraded_since = None
+                reason_out = ""
+                detail_out = ""
+            else:
+                first_dt = entry.get("first_failure_dt") or now_dt
+                entry["first_failure_dt"] = first_dt
+                entry["reason"] = _clean_line(reason, 120)
+                entry["detail"] = _clean_line(detail, 240)
+                elapsed = max(0.0, (now_dt - first_dt).total_seconds())
+                degraded = elapsed >= self.patience_seconds
+                state = "degraded" if degraded else "pending"
+                first_failure_at = _iso_utc(first_dt)
+                degraded_since = first_failure_at if degraded else None
+                reason_out = entry["reason"]
+                detail_out = entry["detail"]
+            self._sources[name] = entry
+            last_seen_iso = entry.get("last_seen_at")
+            warning = ""
+            if degraded:
+                why_bits = [bit for bit in dict.fromkeys((reason_out, detail_out)) if bit]
+                why = f": {', '.join(why_bits)}" if why_bits else ""
+                if last_seen_iso:
+                    warning = f"{name} source is degraded{why}; showing last-seen data from {last_seen_iso}."
+                else:
+                    warning = f"{name} source is degraded{why}; live state is unknown."
+            return {
+                "source": name,
+                "state": state,
+                "degraded": degraded,
+                "pending": state == "pending",
+                "reason": reason_out,
+                "detail": detail_out,
+                "last_seen_at": last_seen_iso,
+                "first_failure_at": first_failure_at,
+                "degraded_since": degraded_since,
+                "observed_at": now_iso,
+                "warning": warning,
+            }
+
+    def reset(self, source: str | None = None) -> None:
+        with self._lock:
+            if source is None:
+                self._sources.clear()
+            else:
+                self._sources.pop(_clean_line(source, 80) or "source", None)
+
+
+def degraded_source_alert_key(source: str) -> str:
+    return f"{DEGRADED_SOURCE_ALERT_PREFIX}:{safe_alert_key(source)}"
+
+
+def sync_degraded_source_alert(
+    store: "AlertStore",
+    state: dict[str, Any],
+    *,
+    summary: str = "",
+    now: datetime | None = None,
+) -> dict[str, Any] | None:
+    """Raise a soft alert for a degraded source; resolve it when the source recovers."""
+    source = str(state.get("source") or "source")
+    key = degraded_source_alert_key(source)
+    if state.get("degraded"):
+        why_bits = [
+            bit
+            for bit in dict.fromkeys(
+                (str(state.get("reason") or ""), str(state.get("detail") or ""))
+            )
+            if bit
+        ]
+        detail = ", ".join(why_bits) or "unreachable"
+        return store.raise_alert(
+            key=key,
+            summary=summary or f"{source} source is blind: {detail}",
+            action="Check the source probe. Last-seen data is stale until it recovers.",
+            source=DEGRADED_SOURCE_ALERT_PREFIX,
+            severity="warn",
+            now=now,
+        )
+    if state.get("state") == "ok":
+        store.resolve_alert(key, reason="source_recovered", now=now)
+    return None
+
+
 def format_alert_push_payload(alert: dict[str, Any]) -> dict[str, str]:
     """Build the `/api/push/send` JSON payload for a newly active soft alert."""
     source = str(alert.get("source") or alert.get("repo") or "Amaryl").strip() or "Amaryl"

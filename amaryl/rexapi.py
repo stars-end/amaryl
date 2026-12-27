@@ -71,6 +71,7 @@ from .session_identity import (
     read_pinned_lead_sessions,
 )
 from .delivery import delivery_status, start_delivery
+from .web.alerts import DegradedSourceTracker
 
 
 def _requested(cfg: BoardConfig) -> list[dict[str, Any]]:
@@ -1641,7 +1642,179 @@ def _pool_state_for_cfg(cfg: BoardConfig) -> Path | None:
     return cfg.resolved_worker_pool_state
 
 
-def review_targets(cfg: BoardConfig) -> dict[str, Any]:
+_REX_LAST_SEEN_LIMIT = 32
+_REX_SOURCE_TRACKERS: dict[str, DegradedSourceTracker] = {}
+_REX_LAST_SEEN: dict[str, dict[str, Any]] = {}
+_BLOCKED_PANE_STATES = frozenset({
+    "blocked",
+    "permission",
+    "permission_required",
+    "permission_requested",
+    "awaiting_permission",
+    "needs_attention",
+    "needs_approval",
+    "approval",
+    "approval_required",
+})
+_EXITED_PANE_STATES = frozenset({"exited", "dead", "gone", "closed", "stopped", "terminated"})
+_BLOCKED_ATTENTION_KINDS = frozenset({
+    "blocked",
+    "permission",
+    "permission_required",
+    "permission_requested",
+    "awaiting_permission",
+    "approval",
+    "approval_required",
+})
+
+
+def _rex_source_key(cfg: BoardConfig) -> str:
+    return "|".join([
+        str(cfg.review_command or ""),
+        str(cfg.web_session_server or ""),
+        str(cfg.web_session_pins_file or ""),
+        str(cfg.state_dir or ""),
+    ])
+
+
+def _rex_source_tracker(cfg: BoardConfig) -> DegradedSourceTracker:
+    key = _rex_source_key(cfg)
+    tracker = _REX_SOURCE_TRACKERS.get(key)
+    if tracker is None:
+        tracker = DegradedSourceTracker()
+        _REX_SOURCE_TRACKERS[key] = tracker
+        if len(_REX_SOURCE_TRACKERS) > _REX_LAST_SEEN_LIMIT:
+            _REX_SOURCE_TRACKERS.pop(next(iter(_REX_SOURCE_TRACKERS)))
+    return tracker
+
+
+def _pane_pid(match: dict[str, Any]) -> int | str | None:
+    for key in ("pid", "process_id", "pane_pid", "child_pid"):
+        raw = match.get(key)
+        if raw is None or isinstance(raw, bool):
+            continue
+        if isinstance(raw, int):
+            return raw
+        text = str(raw).strip()
+        if not text:
+            continue
+        return int(text) if text.isdigit() else text
+    return None
+
+
+def _pane_identity(match: dict[str, Any]) -> str:
+    explicit = str(
+        match.get("identity") or match.get("pane_identity") or match.get("pane_id") or ""
+    ).strip()
+    if explicit:
+        return explicit
+    block = str(match.get("block_id") or "").strip()
+    pid = _pane_pid(match)
+    if block and pid is not None:
+        return f"{block}:{pid}"
+    return block
+
+
+def _pane_target_fields(raw: dict[str, Any]) -> dict[str, Any]:
+    fields: dict[str, Any] = {}
+    pid = _pane_pid(raw)
+    if pid is not None:
+        fields["pid"] = pid
+    identity = str(raw.get("identity") or raw.get("pane_identity") or raw.get("pane_id") or "").strip()
+    if identity:
+        fields["identity"] = identity
+    return fields
+
+
+def _normalized_pane_state(target: dict[str, Any]) -> str:
+    state = str(target.get("state") or "").strip().lower()
+    if state in _BLOCKED_PANE_STATES or state in _EXITED_PANE_STATES:
+        return state
+    attention = str(target.get("needs_attention") or "").strip().lower()
+    if attention in _BLOCKED_ATTENTION_KINDS:
+        return "blocked"
+    return state or "unknown"
+
+
+def _probe_rex_panes(cfg: BoardConfig) -> dict[str, Any]:
+    """Run the configured Rex list probe once and report whether it was readable.
+
+    `ok` is False for a missing command, timeout, non-zero exit, invalid JSON or a
+    schema mismatch, so a blind probe is never mistaken for a live server that
+    genuinely reports zero panes.
+    """
+    cmd = _resolve_review_cmd(cfg)
+    if not cmd:
+        return {
+            "ok": False,
+            "session": "",
+            "targets": [],
+            "reason": "command_not_found",
+            "detail": f"{cfg.review_command or 'review-ping'} not found",
+        }
+    try:
+        proc = subprocess.run([cmd, "--list", "--json"], capture_output=True, text=True, timeout=8, check=False)
+    except subprocess.TimeoutExpired:
+        return {
+            "ok": False,
+            "session": "",
+            "targets": [],
+            "reason": "timeout",
+            "detail": "Rex probe timed out",
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "session": "",
+            "targets": [],
+            "reason": "unreadable",
+            "detail": clean(str(exc), 160),
+        }
+    if proc.returncode != 0:
+        return {
+            "ok": False,
+            "session": "",
+            "targets": [],
+            "reason": "unreadable",
+            "detail": clean(proc.stderr or proc.stdout, 160) or f"Rex probe exited {proc.returncode}",
+        }
+    try:
+        data = json.loads(proc.stdout or "")
+    except json.JSONDecodeError:
+        return {
+            "ok": False,
+            "session": "",
+            "targets": [],
+            "reason": "unreadable",
+            "detail": "Invalid JSON from review command",
+        }
+    if not isinstance(data, dict):
+        return {
+            "ok": False,
+            "session": "",
+            "targets": [],
+            "reason": "schema_mismatch",
+            "detail": "Rex probe payload was not an object",
+        }
+    raw_targets = data.get("targets")
+    if not isinstance(raw_targets, list) or any(not isinstance(t, dict) for t in raw_targets):
+        return {
+            "ok": False,
+            "session": "",
+            "targets": [],
+            "reason": "schema_mismatch",
+            "detail": "Rex probe payload has no target list",
+        }
+    return {
+        "ok": True,
+        "session": str(data.get("session") or ""),
+        "targets": raw_targets,
+        "reason": "",
+        "detail": "",
+    }
+
+
+def review_targets(cfg: BoardConfig, *, now: datetime | None = None) -> dict[str, Any]:
     """Return live Rex cross-session review targets and their native program status."""
     restartable = bool(OPENCODE_UNIT_RE.fullmatch(cfg.web_opencode_unit or ""))
     if cfg.demo:
@@ -1674,30 +1847,38 @@ def review_targets(cfg: BoardConfig) -> dict[str, Any]:
     loopback = configured_server.startswith(("http://127.0.0.1:", "http://localhost:"))
     pins = read_pinned_lead_sessions(cfg.resolved_web_session_pins_file) if loopback else []
 
-    raw_targets: list[Any] = []
-    rex_session = ""
-    rex_error = ""
-    rex_available = False
-    cmd = _resolve_review_cmd(cfg)
-    if not cmd:
-        rex_error = f"{cfg.review_command or 'review-ping'} not found"
+    now_dt = now or datetime.now(timezone.utc)
+    if now_dt.tzinfo is None:
+        now_dt = now_dt.replace(tzinfo=timezone.utc)
+    now_iso = now_dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    probe = _probe_rex_panes(cfg)
+    rex_available = bool(probe.get("ok"))
+    rex_session = str(probe.get("session") or "")
+    rex_error = str(probe.get("detail") or "")
+    raw_targets: list[Any] = list(probe.get("targets") or [])
+    source_key = _rex_source_key(cfg)
+    stale_last_seen_at = ""
+    if rex_available:
+        source_state = _rex_source_tracker(cfg).observe("rex", ok=True, now=now_dt)
+        _REX_LAST_SEEN[source_key] = {"at": now_iso, "session": rex_session, "targets": list(raw_targets)}
+        if len(_REX_LAST_SEEN) > _REX_LAST_SEEN_LIMIT:
+            _REX_LAST_SEEN.pop(next(iter(_REX_LAST_SEEN)))
     else:
-        try:
-            proc = subprocess.run([cmd, "--list", "--json"], capture_output=True, text=True, timeout=8, check=False)
-        except Exception as exc:
-            rex_error = clean(str(exc), 160)
-        else:
-            if proc.returncode != 0:
-                rex_error = clean(proc.stderr or proc.stdout, 160)
-            else:
-                try:
-                    data = json.loads(proc.stdout or "{}")
-                except json.JSONDecodeError:
-                    rex_error = "Invalid JSON from review command"
-                else:
-                    rex_available = True
-                    rex_session = str(data.get("session") or "") if isinstance(data, dict) else ""
-                    raw_targets = data.get("targets") if isinstance(data, dict) else []
+        source_state = _rex_source_tracker(cfg).observe(
+            "rex",
+            ok=False,
+            reason=str(probe.get("reason") or "unreadable"),
+            detail=rex_error,
+            now=now_dt,
+        )
+        seen = _REX_LAST_SEEN.get(source_key)
+        if seen and isinstance(seen.get("targets"), list):
+            raw_targets = list(seen["targets"])
+            stale_last_seen_at = str(seen.get("at") or "")
+            rex_session = rex_session or str(seen.get("session") or "")
+        source_state["stale"] = bool(stale_last_seen_at)
+        if stale_last_seen_at:
+            source_state["last_seen_at"] = stale_last_seen_at
 
     pool_hosts, remote_workers = list_remote_pool_workers(
         _pool_state_for_cfg(cfg),
@@ -1705,7 +1886,7 @@ def review_targets(cfg: BoardConfig) -> dict[str, Any]:
         exclude_urls={configured_server} if configured_server else None,
     )
 
-    if not rex_available and not pins and not remote_workers:
+    if not rex_available and not pins and not remote_workers and not raw_targets:
         res: dict[str, Any] = {
             "available": False,
             "session": "",
@@ -1716,6 +1897,7 @@ def review_targets(cfg: BoardConfig) -> dict[str, Any]:
             "sidebar": cfg.sidebar_dict(),
             "targets": [],
             "error": rex_error,
+            "rex_source": source_state,
         }
         if pool_hosts:
             res["worker_pool"] = _worker_pool_entries(pool_hosts)
@@ -1733,7 +1915,9 @@ def review_targets(cfg: BoardConfig) -> dict[str, Any]:
             "state": str(t.get("state") or "unknown"),
             "delivery_mode": str(t.get("delivery_mode") or "rex-send-idle"),
             "pin_state": str(t.get("pin_state") or ""),
+            **_pane_target_fields(t),
             **_session_route(cfg, t, server_down=opencode == "down"),
+            **({"stale": True, "last_seen_at": stale_last_seen_at} if stale_last_seen_at else {}),
         }
         for t in (raw_targets or [])
         if isinstance(t, dict)
@@ -1871,7 +2055,10 @@ def review_targets(cfg: BoardConfig) -> dict[str, Any]:
         "pin_command": cfg.web_pin_lead_command,
         "sidebar": cfg.sidebar_dict(),
         "targets": targets,
+        "rex_source": source_state,
     }
+    if not rex_available and rex_error:
+        out["error"] = rex_error
     if pool_hosts:
         out["worker_pool"] = _worker_pool_entries(pool_hosts)
     return out
@@ -2129,6 +2316,8 @@ def pane_screen(
             "block_id": match["block_id"],
             "app": match["app"],
             "state": match["state"],
+            "pid": _pane_pid(match),
+            "identity": _pane_identity(match),
             "html": demo_html,
         }
     block = match["block_id"]
@@ -2152,6 +2341,8 @@ def pane_screen(
             "block_id": block,
             "app": match["app"],
             "state": match["state"],
+            "pid": _pane_pid(match),
+            "identity": _pane_identity(match),
             "html": sanitize_terminal_html(raw),
         }
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -2176,6 +2367,174 @@ def _rex_pane_run(argv: list[str], *, check: bool = False) -> subprocess.Complet
     )
 
 
+def _coerce_pid(raw: Any) -> int | str | None:
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, int):
+        return raw
+    text = str(raw).strip()
+    if not text:
+        return None
+    return int(text) if text.isdigit() else text
+
+
+def _pane_conflict_payload(
+    target: str,
+    *,
+    conflict_type: str,
+    detail: str,
+    live_state: str = "",
+    live_pid: Any = None,
+    live_identity: str = "",
+    expected_state: str = "",
+    expected_pid: Any = None,
+    expected_identity: str = "",
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "ok": False,
+        "conflict": True,
+        "status": 409,
+        "conflict_type": conflict_type,
+        "detail": detail,
+        "target": target,
+        "draft_preserved": True,
+        "expected_state": expected_state,
+        "expected_pid": expected_pid,
+        "live_state": live_state,
+        "live_pid": live_pid,
+    }
+    if expected_identity:
+        payload["expected_identity"] = expected_identity
+        payload["live_identity"] = live_identity
+    return payload
+
+
+def _check_pane_guard(
+    cfg: BoardConfig,
+    target: str,
+    *,
+    expected_state: str = "",
+    expected_pid: Any = None,
+    expected_identity: str = "",
+) -> dict[str, Any] | None:
+    """Re-probe the live pane right before input; refuse when identity/state shifted."""
+    exp_state = str(expected_state or "").strip().lower()
+    exp_pid = _coerce_pid(expected_pid)
+    exp_identity = str(expected_identity or "").strip()
+    if not exp_state and exp_pid is None and not exp_identity:
+        return None
+    live_inv = review_targets(cfg)
+    source_state = live_inv.get("rex_source") if isinstance(live_inv.get("rex_source"), dict) else {}
+    if source_state and str(source_state.get("state") or "") != "ok":
+        return _pane_conflict_payload(
+            target,
+            conflict_type="pane_unreadable",
+            detail="Live pane state is unreadable; input was not sent.",
+            expected_state=exp_state,
+            expected_pid=exp_pid,
+            expected_identity=exp_identity,
+        )
+    matches = [
+        t
+        for t in (live_inv.get("targets") or [])
+        if isinstance(t, dict)
+        and t.get("target_name") == target
+        and t.get("app") in ("antigravity", "agy", "agy-cli")
+    ]
+    if len(matches) != 1:
+        if not live_inv.get("available"):
+            return _pane_conflict_payload(
+                target,
+                conflict_type="pane_unreadable",
+                detail="Live pane state is unreadable; input was not sent.",
+                expected_state=exp_state,
+                expected_pid=exp_pid,
+                expected_identity=exp_identity,
+            )
+        return _pane_conflict_payload(
+            target,
+            conflict_type="pane_exited",
+            detail="Live pane exited before input was sent.",
+            expected_state=exp_state,
+            expected_pid=exp_pid,
+            expected_identity=exp_identity,
+        )
+    live = matches[0]
+    if live.get("stale"):
+        return _pane_conflict_payload(
+            target,
+            conflict_type="pane_unreadable",
+            detail="Live pane state is unreadable; input was not sent.",
+            expected_state=exp_state,
+            expected_pid=exp_pid,
+            expected_identity=exp_identity,
+        )
+    live_state = _normalized_pane_state(live)
+    live_pid = _pane_pid(live)
+    live_identity = _pane_identity(live)
+    if live_state in _EXITED_PANE_STATES:
+        return _pane_conflict_payload(
+            target,
+            conflict_type="pane_exited",
+            detail="Live pane exited before input was sent.",
+            live_state=live_state,
+            live_pid=live_pid,
+            live_identity=live_identity,
+            expected_state=exp_state,
+            expected_pid=exp_pid,
+            expected_identity=exp_identity,
+        )
+    if live_state in _BLOCKED_PANE_STATES:
+        return _pane_conflict_payload(
+            target,
+            conflict_type="pane_blocked",
+            detail="Live pane is waiting on a blocked or permission prompt; input was not sent.",
+            live_state=live_state,
+            live_pid=live_pid,
+            live_identity=live_identity,
+            expected_state=exp_state,
+            expected_pid=exp_pid,
+            expected_identity=exp_identity,
+        )
+    if exp_pid is not None and (live_pid is None or str(live_pid) != str(exp_pid)):
+        return _pane_conflict_payload(
+            target,
+            conflict_type="pane_pid_changed",
+            detail="Live pane process changed before input was sent.",
+            live_state=live_state,
+            live_pid=live_pid,
+            live_identity=live_identity,
+            expected_state=exp_state,
+            expected_pid=exp_pid,
+            expected_identity=exp_identity,
+        )
+    if exp_identity and live_identity != exp_identity:
+        return _pane_conflict_payload(
+            target,
+            conflict_type="pane_identity_changed",
+            detail="Live pane identity changed before input was sent.",
+            live_state=live_state,
+            live_pid=live_pid,
+            live_identity=live_identity,
+            expected_state=exp_state,
+            expected_pid=exp_pid,
+            expected_identity=exp_identity,
+        )
+    if exp_state and live_state != exp_state:
+        return _pane_conflict_payload(
+            target,
+            conflict_type="pane_state_changed",
+            detail="Live pane state changed before input was sent.",
+            live_state=live_state,
+            live_pid=live_pid,
+            live_identity=live_identity,
+            expected_state=exp_state,
+            expected_pid=exp_pid,
+            expected_identity=exp_identity,
+        )
+    return None
+
+
 def pane_input(
     cfg: BoardConfig,
     target: str,
@@ -2184,8 +2543,18 @@ def pane_input(
     key: str = "",
     press_enter: bool = True,
     inventory: dict[str, Any] | None = None,
+    expected_state: str = "",
+    expected_pid: Any = None,
+    expected_identity: str = "",
 ) -> dict[str, Any]:
-    """Send text or a single allowlisted control key to an enumerated live agy pane in Rex."""
+    """Send text or a single allowlisted control key to an enumerated live agy pane in Rex.
+
+    Optional guard fields (`expected_state`, `expected_pid`, `expected_identity`)
+    re-check the live pane immediately before a free-text paste and refuse with a
+    structured conflict instead of typing into a pane that moved to a blocked
+    prompt, exited, or changed process. Callers that omit them keep the legacy
+    behaviour.
+    """
     global _REX_SUBMIT_CAPABLE
     resolved = _resolve_agy_target(cfg, target, inventory=inventory)
     if not resolved:
@@ -2196,6 +2565,16 @@ def pane_input(
     block = match["block_id"]
     if not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_:.\-]{0,119}", s) for s in (block, session)):
         return {"ok": False, "detail": "Invalid Rex target identity."}
+    if not key:
+        conflict = _check_pane_guard(
+            cfg,
+            target,
+            expected_state=expected_state,
+            expected_pid=expected_pid,
+            expected_identity=expected_identity,
+        )
+        if conflict is not None:
+            return conflict
     try:
         if key:
             clean_key = key.strip()

@@ -617,3 +617,155 @@ def test_pane_input_key_path_is_unchanged_and_allowlisted(monkeypatch) -> None:
         ["rex", "--autostart=false", "send-key", "-s", "founder", "-b", "demo-agy", "C-c"],
         ["rex", "--autostart=false", "send-key", "-s", "founder", "-b", "demo-agy", "Enter"],
     ]
+
+def _guarded_pane_input(monkeypatch, fake: _FakeRex, live_targets: list[dict]):
+    from amaryl import config as _config
+
+    monkeypatch.setattr(rexapi, "_REX_SUBMIT_CAPABLE", None)
+    monkeypatch.setattr(rexapi.subprocess, "run", fake)
+    monkeypatch.setattr(
+        rexapi,
+        "review_targets",
+        lambda _cfg: {"available": True, "session": "founder", "targets": live_targets},
+    )
+    return lambda **kw: rexapi.pane_input(
+        _config.BoardConfig(demo=False), "session-a:agy", inventory=_live_inventory(), **kw
+    )
+
+
+def test_pane_input_guard_refuses_blocked_exited_and_pid_changed_panes(monkeypatch) -> None:
+    fake = _FakeRex(version=REX_VERSION_OUTPUT)
+    live = [{
+        "target_name": "session-a:agy",
+        "app": "antigravity",
+        "block_id": "demo-agy",
+        "state": "idle",
+        "pid": 4242,
+    }]
+    send = _guarded_pane_input(monkeypatch, fake, live)
+
+    # Matching expected state and PID allows the paste.
+    ok = send(text="hello", expected_state="idle", expected_pid=4242)
+    assert ok["ok"] is True
+    assert len(_pane_calls(fake)) == 1
+    fake.calls.clear()
+
+    # Blocked/permission state refuses with a structured conflict and types nothing.
+    live[0].update(state="blocked", pid=4242)
+    blocked = send(text="hello", expected_state="idle", expected_pid=4242)
+    assert blocked["ok"] is False
+    assert blocked["conflict"] is True
+    assert blocked["status"] == 409
+    assert blocked["conflict_type"] == "pane_blocked"
+    assert blocked["live_state"] == "blocked"
+    assert blocked["draft_preserved"] is True
+    assert _pane_calls(fake) == []
+
+    # A permission attention flag is also a blocked pane.
+    live[0].update(state="working", needs_attention="permission")
+    attention = send(text="hello", expected_state="working")
+    assert attention["conflict"] is True
+    assert attention["conflict_type"] == "pane_blocked"
+    assert _pane_calls(fake) == []
+
+    # Exited pane (missing from the fresh inventory) refuses.
+    live.clear()
+    exited = send(text="hello", expected_state="idle", expected_pid=4242)
+    assert exited["conflict"] is True and exited["conflict_type"] == "pane_exited"
+    assert _pane_calls(fake) == []
+
+    # PID/process change refuses even when the state string matches.
+    live.append({
+        "target_name": "session-a:agy",
+        "app": "antigravity",
+        "block_id": "demo-agy",
+        "state": "idle",
+        "pid": 9001,
+    })
+    changed = send(text="hello", expected_state="idle", expected_pid=4242)
+    assert changed["conflict"] is True and changed["conflict_type"] == "pane_pid_changed"
+    assert changed["live_pid"] == 9001
+    assert _pane_calls(fake) == []
+
+    # State shift with the same PID refuses with a state conflict.
+    live[0]["state"] = "working"
+    shifted = send(text="hello", expected_state="idle", expected_pid=9001)
+    assert shifted["conflict"] is True and shifted["conflict_type"] == "pane_state_changed"
+    assert _pane_calls(fake) == []
+
+    # Legacy callers that omit the guard fields keep working even if the live pane is busy.
+    live[0]["state"] = "blocked"
+    legacy = send(text="hello")
+    assert legacy["ok"] is True
+    assert len(_pane_calls(fake)) == 1
+
+
+def test_pane_input_api_forwards_guard_fields_and_returns_409_conflict(monkeypatch) -> None:
+    from fastapi.testclient import TestClient
+    from amaryl.web.server import create_app
+
+    cfg = config.BoardConfig(demo=True)
+    seen: list[dict] = []
+
+    def fake_pane_input(_cfg, target, **kwargs):
+        seen.append({"target": target, **kwargs})
+        if kwargs.get("expected_state") == "idle" and kwargs.get("expected_pid") == 4242:
+            return {
+                "ok": False,
+                "conflict": True,
+                "status": 409,
+                "conflict_type": "pane_blocked",
+                "detail": "Live pane is blocked.",
+                "target": target,
+                "draft_preserved": True,
+            }
+        return {"ok": True, "target": target, "method": "submit"}
+
+    monkeypatch.setattr(rexapi, "pane_input", fake_pane_input)
+    app = create_app(cfg, unsafe_demo_auth=True, start_poller=False)
+    client = TestClient(app)
+
+    resp = client.post(
+        "/api/pane-input/session-a:agy",
+        json={"text": "draft to keep", "expected_state": "idle", "expected_pid": 4242},
+    )
+    assert resp.status_code == 409
+    body = resp.json()
+    assert body["conflict"] is True and body["draft_preserved"] is True
+    assert body["conflict_type"] == "pane_blocked"
+    (call,) = seen
+    assert call["expected_state"] == "idle" and call["expected_pid"] == 4242
+
+    # Omitting the guard fields keeps the legacy request shape and 200 path.
+    seen.clear()
+    legacy = client.post("/api/pane-input/session-a:agy", json={"text": "hi"})
+    assert legacy.status_code == 200
+    (legacy_call,) = seen
+    assert "expected_state" not in legacy_call and "expected_pid" not in legacy_call
+
+
+def test_pane_input_guard_refuses_when_live_probe_is_unreadable(monkeypatch) -> None:
+    fake = _FakeRex(version=REX_VERSION_OUTPUT)
+    send = _guarded_pane_input(monkeypatch, fake, [])
+    monkeypatch.setattr(
+        rexapi,
+        "review_targets",
+        lambda _cfg: {
+            "available": True,
+            "session": "founder",
+            "targets": [{
+                "target_name": "session-a:agy",
+                "app": "antigravity",
+                "block_id": "demo-agy",
+                "state": "idle",
+                "stale": True,
+                "last_seen_at": "2026-12-01T12:00:00Z",
+            }],
+            "rex_source": {"state": "degraded", "degraded": True},
+        },
+    )
+    result = send(text="hello", expected_state="idle", expected_pid=4242)
+    assert result["ok"] is False
+    assert result["conflict"] is True
+    assert result["conflict_type"] == "pane_unreadable"
+    assert _pane_calls(fake) == []

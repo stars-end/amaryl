@@ -1826,17 +1826,31 @@ def create_app(
         text = str(payload.get("text") or "")
         key = str(payload.get("key") or "")
         press_enter = bool(payload.get("press_enter", True))
+        guard: dict[str, Any] = {}
+        expected_state = str(payload.get("expected_state") or "").strip()
+        if expected_state:
+            guard["expected_state"] = expected_state
+        expected_pid = payload.get("expected_pid")
+        if expected_pid is not None and not isinstance(expected_pid, bool) and str(expected_pid).strip() != "":
+            guard["expected_pid"] = expected_pid
+        expected_identity = str(payload.get("expected_identity") or "").strip()
+        if expected_identity:
+            guard["expected_identity"] = expected_identity
         inv = await _get_review_targets()
         result = await asyncio.to_thread(
-            rexapi.pane_input, cfg, target, text=text, key=key, press_enter=press_enter, inventory=inv
+            rexapi.pane_input, cfg, target, text=text, key=key, press_enter=press_enter, inventory=inv, **guard
         )
-        if not result.get("ok") and result.get("detail") == "Live agy pane not found.":
+        if (
+            not result.get("ok")
+            and not result.get("conflict")
+            and result.get("detail") == "Live agy pane not found."
+        ):
             inv = await _get_review_targets(force=True)
             result = await asyncio.to_thread(
-                rexapi.pane_input, cfg, target, text=text, key=key, press_enter=press_enter, inventory=inv
+                rexapi.pane_input, cfg, target, text=text, key=key, press_enter=press_enter, inventory=inv, **guard
             )
         return JSONResponse(
-            status_code=200 if result.get("ok") else 400,
+            status_code=409 if result.get("conflict") else (200 if result.get("ok") else 400),
             content=result,
             headers={"Cache-Control": "private, no-store"},
         )

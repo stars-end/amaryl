@@ -16,7 +16,14 @@ import pytest
 from fastapi.testclient import TestClient
 
 from amaryl.config import BoardConfig, load_config
-from amaryl.web.alerts import AlertPushTracker, AlertStore, extract_closed_bead_ids, safe_alert_key
+from amaryl.web.alerts import (
+    AlertPushTracker,
+    AlertStore,
+    DegradedSourceTracker,
+    extract_closed_bead_ids,
+    safe_alert_key,
+    sync_degraded_source_alert,
+)
 from amaryl.web.poller import BoardPoller
 from amaryl.web.security import SESSION_COOKIE_NAME, payload_sha256
 from amaryl.web.server import create_app
@@ -611,3 +618,59 @@ def test_poller_alerts_no_duplicate_sse_across_clock_tick(
         poller.unsubscribe(sub)
 
     asyncio.run(_run())
+
+
+def test_degraded_source_tracker_waits_for_patience_then_warns() -> None:
+    tracker = DegradedSourceTracker(patience_seconds=20.0)
+    t0 = datetime(2026, 12, 8, 22, 0, 0, tzinfo=timezone.utc)
+    healthy = tracker.observe("rex", ok=True, now=t0)
+    assert healthy["state"] == "ok" and healthy["degraded"] is False
+    assert healthy["last_seen_at"] == "2026-12-08T22:00:00Z"
+
+    # One transient failure inside the window stays pending: no warning flicker.
+    pending = tracker.observe(
+        "rex", ok=False, reason="timeout", detail="probe timed out", now=t0 + timedelta(seconds=5)
+    )
+    assert pending["state"] == "pending" and pending["degraded"] is False
+    assert pending["warning"] == ""
+    assert pending["last_seen_at"] == "2026-12-08T22:00:00Z"
+
+    # Sustained failure past the window becomes an honest degraded warning.
+    degraded = tracker.observe(
+        "rex", ok=False, reason="timeout", detail="probe timed out", now=t0 + timedelta(seconds=25)
+    )
+    assert degraded["state"] == "degraded" and degraded["degraded"] is True
+    assert degraded["degraded_since"] == "2026-12-08T22:00:05Z"
+    assert degraded["last_seen_at"] == "2026-12-08T22:00:00Z"
+    assert "degraded" in degraded["warning"] and "timeout" in degraded["warning"]
+
+    # Recovery clears the failure and advances last_seen_at.
+    recovered = tracker.observe("rex", ok=True, now=t0 + timedelta(seconds=30))
+    assert recovered["state"] == "ok" and recovered["degraded"] is False
+    assert recovered["last_seen_at"] == "2026-12-08T22:00:30Z"
+
+
+def test_degraded_source_tracker_emits_and_resolves_soft_alert(tmp_path: Path) -> None:
+    store = AlertStore(tmp_path / "dx-alerts")
+    tracker = DegradedSourceTracker(patience_seconds=20.0)
+    t0 = datetime(2026, 12, 8, 22, 0, 0, tzinfo=timezone.utc)
+    tracker.observe("rex", ok=True, now=t0)
+    pending = tracker.observe(
+        "rex", ok=False, reason="timeout", detail="probe timed out", now=t0 + timedelta(seconds=5)
+    )
+    assert sync_degraded_source_alert(store, pending, now=t0 + timedelta(seconds=5)) is None
+    assert store.list_active(now=t0 + timedelta(seconds=5)) == []
+
+    degraded = tracker.observe(
+        "rex", ok=False, reason="timeout", detail="probe timed out", now=t0 + timedelta(seconds=25)
+    )
+    alert = sync_degraded_source_alert(store, degraded, now=t0 + timedelta(seconds=25))
+    assert alert is not None and alert["status"] == "active"
+    assert alert["key"] == "degraded-source:rex"
+    assert "timeout" in alert["summary"]
+    active = store.list_active(now=t0 + timedelta(seconds=25))
+    assert [a["key"] for a in active] == ["degraded-source:rex"]
+
+    recovered = tracker.observe("rex", ok=True, now=t0 + timedelta(seconds=30))
+    assert sync_degraded_source_alert(store, recovered, now=t0 + timedelta(seconds=30)) is None
+    assert store.list_active(now=t0 + timedelta(seconds=30)) == []

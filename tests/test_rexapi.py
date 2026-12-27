@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -483,3 +486,139 @@ def test_founder_asks_keeps_blocked_metadata_for_prod_detection() -> None:
     rows = backend._founder_asks(cfg, [gate], [], [], dependencies)
     (row,) = [r for r in rows if r["id"] == "gate-1"]
     assert row["_blocked_work"][0]["metadata"] == {"class": "prod"}
+
+
+def _rex_probe_cfg(tmp_path: Path):
+    from amaryl.config import BoardConfig
+
+    return BoardConfig(
+        demo=False,
+        state_dir=tmp_path / "state",
+        review_command="review-ping",
+        web_session_server="",
+        web_session_web_url="",
+        web_session_pins_file=tmp_path / "no-pins",
+        web_worker_pool_state=tmp_path / "no-worker-pool" / "hosts.json",
+    )
+
+
+def _isolate_rex_probe(monkeypatch) -> None:
+    from amaryl import rexapi
+
+    monkeypatch.setattr(rexapi, "_REX_SOURCE_TRACKERS", {})
+    monkeypatch.setattr(rexapi, "_REX_LAST_SEEN", {})
+    monkeypatch.setattr(rexapi, "_resolve_review_cmd", lambda _cfg: "review-ping")
+    monkeypatch.setattr(rexapi, "list_remote_pool_workers", lambda *a, **k: ([], []))
+
+
+def test_review_targets_distinguishes_zero_live_panes_from_a_blind_probe(tmp_path: Path, monkeypatch) -> None:
+    from amaryl import rexapi
+
+    _isolate_rex_probe(monkeypatch)
+    cfg = _rex_probe_cfg(tmp_path)
+    payload = json.dumps({"session": "s", "targets": []})
+    monkeypatch.setattr(
+        rexapi.subprocess, "run",
+        lambda *a, **k: SimpleNamespace(returncode=0, stdout=payload, stderr=""),
+    )
+    res = rexapi.review_targets(cfg, now=datetime(2026, 12, 1, tzinfo=timezone.utc))
+    assert res["available"] is True
+    assert res["targets"] == []
+    assert res["rex_source"]["state"] == "ok"
+    assert res["rex_source"]["degraded"] is False
+    assert res["rex_source"]["reason"] == ""
+    assert res["rex_source"]["warning"] == ""
+
+
+def test_review_targets_gates_blind_probe_warnings_with_patience_and_keeps_last_seen(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from amaryl import rexapi
+
+    _isolate_rex_probe(monkeypatch)
+    cfg = _rex_probe_cfg(tmp_path)
+    t0 = datetime(2026, 12, 1, 12, 0, 0, tzinfo=timezone.utc)
+    live = {
+        "session": "s",
+        "targets": [{
+            "target_name": "session-a:agy",
+            "window_label": "session-a",
+            "block_id": "b1",
+            "app": "antigravity",
+            "state": "idle",
+            "pid": 4242,
+        }],
+    }
+    monkeypatch.setattr(
+        rexapi.subprocess, "run",
+        lambda *a, **k: SimpleNamespace(returncode=0, stdout=json.dumps(live), stderr=""),
+    )
+    ok = rexapi.review_targets(cfg, now=t0)
+    assert ok["targets"][0]["target_name"] == "session-a:agy"
+    assert ok["targets"][0]["pid"] == 4242
+    assert ok["rex_source"]["state"] == "ok"
+    assert ok["rex_source"]["last_seen_at"] == "2026-12-01T12:00:00Z"
+
+    # A single unreadable mid-write read is pending, not degraded: no warning flicker.
+    def timeout(*_a, **_k):
+        raise subprocess.TimeoutExpired(cmd="review-ping", timeout=8)
+
+    monkeypatch.setattr(rexapi.subprocess, "run", timeout)
+    first = rexapi.review_targets(cfg, now=t0 + timedelta(seconds=5))
+    assert first["rex_source"]["state"] == "pending"
+    assert first["rex_source"]["degraded"] is False
+    assert first["rex_source"]["warning"] == ""
+    assert first["rex_source"]["reason"] == "timeout"
+    assert first["targets"][0]["stale"] is True
+    assert first["targets"][0]["last_seen_at"] == "2026-12-01T12:00:00Z"
+
+    # Recovered before the patience window: back to ok with fresh last-seen data.
+    monkeypatch.setattr(
+        rexapi.subprocess, "run",
+        lambda *a, **k: SimpleNamespace(returncode=0, stdout=json.dumps(live), stderr=""),
+    )
+    recovered = rexapi.review_targets(cfg, now=t0 + timedelta(seconds=10))
+    assert recovered["rex_source"]["state"] == "ok"
+    assert recovered["rex_source"]["degraded"] is False
+    assert "stale" not in recovered["targets"][0]
+
+    # Sustained failure past the patience window emits the degraded warning and stale data.
+    monkeypatch.setattr(rexapi.subprocess, "run", timeout)
+    pending = rexapi.review_targets(cfg, now=t0 + timedelta(seconds=20))
+    assert pending["rex_source"]["state"] == "pending"
+    assert pending["rex_source"]["degraded"] is False
+    degraded = rexapi.review_targets(cfg, now=t0 + timedelta(seconds=40))
+    assert degraded["rex_source"]["state"] == "degraded"
+    assert degraded["rex_source"]["degraded"] is True
+    assert "degraded" in degraded["rex_source"]["warning"].lower()
+    assert degraded["rex_source"]["last_seen_at"] == "2026-12-01T12:00:10Z"
+    assert degraded["targets"][0]["stale"] is True
+    assert degraded["targets"][0]["last_seen_at"] == "2026-12-01T12:00:10Z"
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        json.dumps(["not", "an", "object"]),
+        json.dumps({"session": "s"}),
+        json.dumps({"session": "s", "targets": "not-a-list"}),
+        json.dumps({"session": "s", "targets": ["not-a-target-object"]}),
+    ],
+)
+def test_review_targets_reports_schema_mismatch_instead_of_an_empty_calm_list(
+    tmp_path: Path, monkeypatch, payload: str
+) -> None:
+    from amaryl import rexapi
+
+    _isolate_rex_probe(monkeypatch)
+    cfg = _rex_probe_cfg(tmp_path)
+    monkeypatch.setattr(
+        rexapi.subprocess, "run",
+        lambda *a, **k: SimpleNamespace(returncode=0, stdout=payload, stderr=""),
+    )
+    res = rexapi.review_targets(cfg, now=datetime(2026, 12, 1, tzinfo=timezone.utc))
+    assert res["available"] is False
+    assert res["targets"] == []
+    assert res["rex_source"]["state"] == "pending"
+    assert res["rex_source"]["reason"] == "schema_mismatch"
+    assert res["error"]
