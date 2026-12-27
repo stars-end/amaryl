@@ -13,7 +13,9 @@ import {
   Settings,
   X,
 } from 'lucide-react'
-import type { BoardResponse, QueueItem } from '../types'
+import type { BoardResponse, QueueItem, SoftAlert } from '../types'
+import { AwayBanner } from './AwayBanner'
+import type { AwaySnapshot } from '../lib/awayDigest'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Separator } from '@/components/ui/separator'
@@ -78,6 +80,8 @@ export interface SidebarProps {
   workerPool?: WorkerPoolHost[] | null
   /** The open queue gates (Needs you rows); the hover preview names the gate that blocks a worker's Bead. */
   gates?: QueueItem[] | null
+  /** Active soft alerts; a degraded-source warning renders in the away banner strip. */
+  alerts?: SoftAlert[] | null
   onSync: () => void
   onHelp: () => void
   onSettings: () => void
@@ -189,6 +193,20 @@ export function Sidebar(props: SidebarProps) {
     [model, issueTitle, nowMs, props.usage],
   )
   const poolMetrics = useMemo(() => buildQuotaPoolMetrics(props.usage), [props.usage])
+  const awaySnapshot = useMemo<AwaySnapshot>(
+    () => ({
+      needsYou: (props.gates ?? []).map((gate) => gate.id),
+      finished: [
+        ...model.all
+          .filter((target) => target.updated_at && target.state !== 'working')
+          .map((target) => `${target.target_name}:${target.updated_at}`),
+        ...(props.board?.closed ?? []).map((item) => `closed:${item.id}:${item.closed_at ?? ''}`),
+      ],
+      working: model.all.filter((target) => target.state === 'working').map((target) => target.target_name),
+      alerts: props.alerts ?? null,
+    }),
+    [props.gates, model.all, props.board, props.alerts],
+  )
   const needsCount = props.needsCount + workers.needsYouCount
   // The hover card of a worker row: its worker and owner target from the session model, its Bead's board
   // title, and the open gate that blocks the Bead. All of it is already in memory; a hover fetches nothing.
@@ -439,6 +457,8 @@ export function Sidebar(props: SidebarProps) {
             )}
           </span>
         </div>
+
+        <AwayBanner snapshot={awaySnapshot} alerts={props.alerts} className="shrink-0" />
 
         <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-x-hidden overflow-y-auto overscroll-contain px-2 py-2.5">
           <button

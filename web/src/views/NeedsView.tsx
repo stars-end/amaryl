@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { cn } from '@/lib/utils'
@@ -7,6 +7,16 @@ import { RefreshButton } from '../shell/RefreshButton'
 import type { LeadRow, ProductScope, QueueItem } from '../types'
 import { repoDisplayName, resolveRepoShortNameForItem } from './homeScopesModel'
 import { inboxRowAge, inboxRowHeadline, inboxTagOf, partitionInbox } from '../lib/inboxModel'
+import { nextIdAfterAnswer, nextNeedsItem, nextNeedsPreview, stepNeedsSelection } from '../lib/needsNext'
+
+export {
+  actionableNeeds,
+  nextIdAfterAnswer,
+  nextNeedsItem,
+  nextNeedsPreview,
+  previousNeedsItem,
+  stepNeedsSelection,
+} from '../lib/needsNext'
 
 interface Props {
   needs: QueueItem[]
@@ -310,8 +320,94 @@ export function NeedsView({
   refreshing = false,
   onRefresh,
 }: Props) {
+  const { priority } = useMemo(() => partitionInbox(needs, waiting), [needs, waiting])
+  const nextUp = useMemo(() => nextNeedsItem(priority, selectedId), [priority, selectedId])
+  const nextPreview = nextUp ? nextNeedsPreview(priority, selectedId) : ''
+  const containerRef = useRef<HTMLDivElement>(null)
+  const pendingFocusRef = useRef<string | null>(null)
+  const previousSelectedRef = useRef<string | null>(selectedId)
+  const previousOrderRef = useRef<string[]>(priority.map((item) => item.id))
+
+  const focusRow = useCallback((id: string) => {
+    const root = containerRef.current
+    if (!root || typeof window === 'undefined') return
+    const run = () => {
+      const rows = Array.from(root.querySelectorAll<HTMLElement>('[data-testid="inbox-row"]'))
+      const row = rows.find((el) => el.getAttribute('data-id') === id)
+      const button = row?.querySelector<HTMLElement>('button')
+      if (!button) return
+      if (typeof button.scrollIntoView === 'function') button.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+      button.focus()
+    }
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run)
+    else run()
+  }, [])
+
+  const advanceTo = useCallback(
+    (id: string) => {
+      pendingFocusRef.current = id
+      onSelect(id)
+      focusRow(id)
+    },
+    [focusRow, onSelect],
+  )
+
+  // After an answer lands, the answered ask leaves `needs` and the next actionable
+  // ask takes focus. A conflict or first-answer-wins rejection leaves it live, so
+  // nextIdAfterAnswer returns null and the list never advances away from the card.
+  useEffect(() => {
+    const previousOrder = previousOrderRef.current
+    const previousSelected = previousSelectedRef.current
+    const order = priority.map((item) => item.id)
+    const liveIds = new Set(order)
+    previousOrderRef.current = order
+    previousSelectedRef.current = selectedId
+
+    if (selectedId && !liveIds.has(selectedId)) {
+      const nextId = nextIdAfterAnswer(previousOrder, priority, selectedId)
+      if (nextId) {
+        pendingFocusRef.current = nextId
+        onSelect(nextId)
+        focusRow(nextId)
+      }
+      return
+    }
+    if (pendingFocusRef.current && liveIds.has(pendingFocusRef.current)) {
+      const target = pendingFocusRef.current
+      pendingFocusRef.current = null
+      focusRow(target)
+      return
+    }
+    if (previousSelected && previousSelected !== selectedId && selectedId && liveIds.has(selectedId)) {
+      focusRow(selectedId)
+    }
+  }, [priority, selectedId, onSelect, focusRow])
+
+  // Keyboard skip/next: j / ArrowDown / ] move forward, k / ArrowUp / [ move back.
+  // Never hijacks typing in a note field or an open dialog.
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return
+      const target = event.target as HTMLElement | null
+      const tag = target?.tagName?.toLowerCase()
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) return
+      if (typeof document !== 'undefined' && document.querySelector('dialog[open]')) return
+      const key = event.key.toLowerCase()
+      const direction = key === 'j' || key === 'arrowdown' || key === ']' ? 1 : key === 'k' || key === 'arrowup' || key === '[' ? -1 : 0
+      if (!direction) return
+      const nextId = stepNeedsSelection(priority, selectedId, direction as 1 | -1)
+      if (!nextId || nextId === selectedId) return
+      event.preventDefault()
+      advanceTo(nextId)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [priority, selectedId, advanceTo])
+
   return (
     <div
+      ref={containerRef}
       className={cn(
         'grid h-full min-h-0',
         showList && showAsk ? 'grid-cols-[340px_minmax(0,1fr)]' : 'grid-cols-1',
@@ -334,7 +430,31 @@ export function NeedsView({
           onRefresh={onRefresh}
         />
       )}
-      {showAsk && <div className="h-full min-h-0 min-w-0 overflow-hidden">{ask}</div>}
+      {showAsk && (
+        <div className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden" data-testid="needs-ask-column">
+          <div className="min-h-0 flex-1 overflow-hidden">{ask}</div>
+          {nextUp && nextPreview && (
+            <div
+              className="flex shrink-0 items-center gap-2 border-t border-border bg-card px-3 py-1 text-[11px] text-muted-foreground"
+              data-testid="needs-next-up"
+            >
+              <button
+                type="button"
+                className="flex min-w-0 flex-1 cursor-pointer items-center border-0 bg-transparent p-0 text-left text-[11px] text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                title="Skip to the next ask (j)"
+                aria-label={nextPreview}
+                data-testid="needs-next-up-preview"
+                onClick={() => advanceTo(nextUp.id)}
+              >
+                <span className="min-w-0 truncate">{nextPreview}</span>
+              </button>
+              <kbd className="shrink-0 rounded-sm border border-border bg-muted px-1 font-mono text-[10px] leading-4 text-muted-foreground">
+                j
+              </kbd>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   )
 }

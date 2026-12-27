@@ -5,6 +5,8 @@ import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
 import { cn } from '@/lib/utils'
 import { ComposerContext } from '../sessions/paneMeta'
+import { sessionStore } from '../sessions/sessionStore'
+import { formatPaneSendError, PANE_NETWORK_ERROR, rexDraftKey } from '../lib/rexDraft'
 import { useTranscriptSize } from '../hooks/transcriptSize'
 import { TranscriptSizeToggle } from './sessionViewPrimitives'
 import { formatContextChipLabel, formatContextPromptHeader } from '../views/homeScopesModel'
@@ -48,7 +50,23 @@ function initialWrap(): boolean {
 export function RexTerminalPane({ target, reloadKey = 0, active = true, registerRefresher }: Props) {
   const [screen, setScreen] = useState<PaneScreenResponse | null>(null)
   const [error, setError] = useState('')
-  const [draft, setDraft] = useState('')
+  // The draft is session-keyed: it lives in the client session store under the pane's
+  // target (matching the Agy composer), so a remount, slot move or swap never loses it.
+  const sessionKey = rexDraftKey(target)
+  const [draft, setDraftState] = useState(() => sessionStore.draft(sessionKey))
+  const setDraft = useCallback(
+    (next: string | ((cur: string) => string)) => {
+      setDraftState((cur) => {
+        const value = typeof next === 'function' ? next(cur) : next
+        sessionStore.setDraft(sessionKey, value)
+        return value
+      })
+    },
+    [sessionKey],
+  )
+  useEffect(() => {
+    setDraftState(sessionStore.draft(sessionKey))
+  }, [sessionKey])
   const [sending, setSending] = useState(false)
   /** How the last composer send reached the pane, as the backend reported it: 'submit' (one
    *  atomic call on a Rex that supports it), 'send-enter' (the two-step path on an older Rex),
@@ -210,7 +228,7 @@ export function RexTerminalPane({ target, reloadKey = 0, active = true, register
         })
         if (!resp.ok) {
           const body = await resp.json().catch(() => ({}))
-          setError(String(body?.detail || `Send failed (${resp.status})`))
+          setError(formatPaneSendError(resp.status, body))
           if (opts?.clearDraftOnSend) setDraft(prevDraft)
           else setDraft(rawText)
           if (prevCtx.length > 0) composerCtx?.onRestoreItems(target, prevCtx)
@@ -224,7 +242,7 @@ export function RexTerminalPane({ target, reloadKey = 0, active = true, register
         window.setTimeout(() => void fetchScreen(), 850)
         return true
       } catch {
-        setError('Could not deliver input to Rex pane.')
+        setError(PANE_NETWORK_ERROR)
         if (opts?.clearDraftOnSend) setDraft(prevDraft)
         else setDraft(rawText)
         if (prevCtx.length > 0) composerCtx?.onRestoreItems(target, prevCtx)
@@ -282,7 +300,11 @@ export function RexTerminalPane({ target, reloadKey = 0, active = true, register
       </div>
 
       {error && screen && (
-        <div className="border-t border-[var(--risk-border)] bg-[var(--risk-bg)] px-3 py-1 text-[11px] text-destructive">
+        <div
+          role="alert"
+          data-testid="rex-send-error"
+          className="border-t border-[var(--risk-border)] bg-[var(--risk-bg)] px-3 py-1 text-[11px] text-destructive"
+        >
           {error}
         </div>
       )}
