@@ -40,7 +40,7 @@
  *   POST /__fixture/review?fixture=<valid|invalid|notFound|prPassing|prStale|prFailing|prPending|prUnknown|prUngated> pick the guided review fixture served on `/api/review` (`notFound` answers 404); the `pr*` fixtures also give it a pull request, whose live status `/api/review/pr-status` serves with it
  *   POST /__fixture/agy-accounts[&active=<id>&spare=1&fail=1]  switch the synthetic Antigravity multi-account fixtures on (off through `/__fixture/reset`): `/api/usage` and `/api/agy/accounts` then carry them with `active` active, `spare=1` adds a signed-out third account, and `fail=1` makes `POST /api/agy/account` answer 500 so the switcher's error state can be gated
  *   POST /__fixture/capacity[&off=1]        give two board leads the three lead-capacity counts (coding workers, PRs in CI or the merge queue, deferred holds) and /api/usage a pool with 5 free slots (off through `/__fixture/reset`): the sidebar's Worker stats must show each count under its own label beside the slot row
- *   POST /__fixture/rex-terminal[&method=submit|send-enter][&fail=1][&conflict=1]   turn one lead's agy target into a plain Rex terminal pane (no `agy-acp` route, so the pane is the live terminal) and serve its synthetic screen; `/api/pane-input` then records each send and answers with that `method` (the path the real server reports: `submit` is one atomic call, `send-enter` the two-step fallback), or a 400 with `fail=1`, or a 409 conflict with `conflict=1` (all off through `/__fixture/reset`). GET /__fixture/rex-terminal reads the recorded sends back.
+ *   POST /__fixture/rex-terminal[&method=submit|send-enter][&fail=1][&conflict=1][&state=idle|working|blocked|permission|exited][&pid=<n>]   turn one lead's agy target into a plain Rex terminal pane (no `agy-acp` route, so the pane is the live terminal) and serve its synthetic screen with its live state/pid/identity; `/api/pane-input` then records each send (including the pre-paste guard fields `expected_state`/`expected_pid`/`expected_identity`) and answers with that `method` (the path the real server reports: `submit` is one atomic call, `send-enter` the two-step fallback), a 409 conflict when a guard field no longer matches the live pane, or a 400 with `fail=1`, or a 409 conflict with `conflict=1` (all off through `/__fixture/reset`). GET /__fixture/rex-terminal reads the recorded sends back.
  *   POST /__fixture/soft-alerts[&degraded=0]       add (or clear) a synthetic active soft alert whose source is unavailable, pushing `queue_changed` (off through `/__fixture/reset`)
  *   POST /__fixture/away-gate[&on=0]               add (or clear) a synthetic Needs Decision ask while the tab is away, pushing `queue_changed` (off through `/__fixture/reset`)
  *   POST /__fixture/transcript[&off=1]        give the OpenCode lead `ses_orchid_bay` a five-prompt transcript (off through `/__fixture/reset`), so prompt navigation and Quote-to-Reply have several turns to act on
@@ -2145,7 +2145,8 @@ const capacityFixture = { on: false }
  * does: `ok` with the `method` it took (`submit`: text and Enter in one call; `send-enter`: the
  * two-step fallback on an older Rex), or `fail` for a refused send.
  */
-const rexTerminal = { on: false, method: 'submit', fail: false, conflict: false, target: '', sends: [] }
+const rexTerminal = { on: false, method: 'submit', fail: false, conflict: false, target: '', state: 'idle', pid: 4242, sends: [] }
+const rexPaneIdentity = () => `acp-${rexTerminal.target.split(':')[0]}:${rexTerminal.pid}`
 const REX_TERMINAL_SCREEN =
   '<div style="font-family: monospace; white-space: pre;">' +
   '<div style="display: inline; color: rgb(122, 162, 247); font-weight: bold;">agy (fixture)</div>\n' +
@@ -2547,11 +2548,62 @@ const server = createServer(async (req, res) => {
       const rexPaneRoute = /^\/api\/(pane-screen|pane-input)\/(.+)$/.exec(p)
       if (rexPaneRoute && decodeURIComponent(rexPaneRoute[2]) === rexTerminal.target) {
         if (rexPaneRoute[1] === 'pane-screen') {
-          return json(res, { target: rexTerminal.target, block_id: `acp-${rexTerminal.target.split(':')[0]}`, app: 'antigravity', state: 'idle', html: REX_TERMINAL_SCREEN })
+          return json(res, {
+            target: rexTerminal.target,
+            block_id: `acp-${rexTerminal.target.split(':')[0]}`,
+            app: 'antigravity',
+            state: rexTerminal.state,
+            pid: rexTerminal.pid,
+            identity: rexPaneIdentity(),
+            html: REX_TERMINAL_SCREEN,
+          })
         }
         if (req.method !== 'POST') return json(res, { detail: 'Method Not Allowed' }, 405)
         const body = await readJson(req)
-        rexTerminal.sends.push({ text: String(body?.text ?? ''), key: String(body?.key ?? ''), press_enter: body?.press_enter !== false })
+        rexTerminal.sends.push({
+          text: String(body?.text ?? ''),
+          key: String(body?.key ?? ''),
+          press_enter: body?.press_enter !== false,
+          expected_state: body?.expected_state ?? null,
+          expected_pid: body?.expected_pid ?? null,
+          expected_identity: body?.expected_identity ?? null,
+        })
+        // Pre-paste guard, mirroring the real server: refuse free-text input when the screen
+        // the composer was written against no longer matches the live pane.
+        if (!body?.key) {
+          const liveIdentity = rexPaneIdentity()
+          const expectedState = body?.expected_state == null ? '' : String(body.expected_state)
+          const expectedPid = body?.expected_pid == null ? null : String(body.expected_pid)
+          const expectedIdentity = body?.expected_identity == null ? '' : String(body.expected_identity)
+          let conflictType = ''
+          let detail = ''
+          if (expectedPid !== null && expectedPid !== String(rexTerminal.pid)) {
+            conflictType = 'pane_pid_changed'
+            detail = 'Fixture: live pane process changed before input was sent.'
+          } else if (expectedIdentity && expectedIdentity !== liveIdentity) {
+            conflictType = 'pane_identity_changed'
+            detail = 'Fixture: live pane identity changed before input was sent.'
+          } else if (expectedState && expectedState !== rexTerminal.state) {
+            conflictType = 'pane_state_changed'
+            detail = 'Fixture: live pane state changed before input was sent.'
+          }
+          if (conflictType) {
+            return json(res, {
+              ok: false,
+              conflict: true,
+              conflict_type: conflictType,
+              detail,
+              target: rexTerminal.target,
+              draft_preserved: true,
+              expected_state: expectedState,
+              expected_pid: body?.expected_pid ?? null,
+              live_state: rexTerminal.state,
+              live_pid: rexTerminal.pid,
+              expected_identity: expectedIdentity,
+              live_identity: liveIdentity,
+            }, 409)
+          }
+        }
         if (rexTerminal.conflict) return json(res, { detail: 'Fixture pane state changed' }, 409)
         if (rexTerminal.fail) return json(res, { ok: false, detail: 'Fixture: Rex send failed' }, 400)
         return json(res, { ok: true, target: rexTerminal.target, method: rexTerminal.method })
@@ -3047,14 +3099,34 @@ const server = createServer(async (req, res) => {
       return json(res, { ok: true, on: capacityFixture.on, totals: CAPACITY_TOTALS })
     }
     if (p === '/__fixture/rex-terminal') {
-      if (req.method === 'GET') return json(res, { ...rexTerminal, sends: [...rexTerminal.sends] })
+      if (req.method === 'GET') {
+        return json(res, {
+          ...rexTerminal,
+          identity: rexTerminal.on ? rexPaneIdentity() : '',
+          sends: [...rexTerminal.sends],
+        })
+      }
       rexTerminal.on = url.searchParams.get('off') !== '1'
       rexTerminal.method = url.searchParams.get('method') === 'send-enter' ? 'send-enter' : 'submit'
       rexTerminal.fail = url.searchParams.get('fail') === '1'
       rexTerminal.conflict = url.searchParams.get('conflict') === '1'
       rexTerminal.target = rexTerminal.on ? `${REPOS[0]}:agy` : ''
+      const stateParam = url.searchParams.get('state')
+      rexTerminal.state = stateParam && ['idle', 'working', 'blocked', 'permission', 'exited'].includes(stateParam) ? stateParam : 'idle'
+      const pidParam = url.searchParams.get('pid')
+      rexTerminal.pid = pidParam && /^\d+$/.test(pidParam) ? Number(pidParam) : 4242
       rexTerminal.sends = []
-      return json(res, { ok: true, on: rexTerminal.on, target: rexTerminal.target, method: rexTerminal.method, fail: rexTerminal.fail, conflict: rexTerminal.conflict })
+      return json(res, {
+        ok: true,
+        on: rexTerminal.on,
+        target: rexTerminal.target,
+        method: rexTerminal.method,
+        fail: rexTerminal.fail,
+        conflict: rexTerminal.conflict,
+        state: rexTerminal.state,
+        pid: rexTerminal.pid,
+        identity: rexTerminal.on ? rexPaneIdentity() : '',
+      })
     }
     if (p === '/__fixture/soft-alerts') {
       if (req.method !== 'POST') return json(res, { detail: 'Method Not Allowed' }, 405)
@@ -3133,7 +3205,7 @@ const server = createServer(async (req, res) => {
       leadDisplayNames.on = false
       capacityFixture.on = false
       Object.assign(uxFixture, { degradedAlert: false, awayGate: false })
-      Object.assign(rexTerminal, { on: false, method: 'submit', fail: false, conflict: false, target: '', sends: [] })
+      Object.assign(rexTerminal, { on: false, method: 'submit', fail: false, conflict: false, target: '', state: 'idle', pid: 4242, sends: [] })
       for (const s of streams.values()) for (const c of s.clients) c.end()
       streams.clear()
       commentsById.clear()

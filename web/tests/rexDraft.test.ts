@@ -94,6 +94,8 @@ function installFetch() {
           block_id: 'block-1',
           app: 'rex',
           state: 'idle',
+          pid: 4242,
+          identity: 'block-1:4242',
           html: '<div>ready</div>',
         })
       }
@@ -200,6 +202,11 @@ describe('RexTerminalPane durable drafts', () => {
       assert.equal(posts.length, 1, 'one submit request was sent')
       assert.equal((posts[0].body as any).text, 'please keep this prompt')
       assert.equal((posts[0].body as any).press_enter, true)
+      // The pre-paste guard carries the state, pid and identity of the screen the send was
+      // composed against, so the server can refuse a paste into a pane that moved on.
+      assert.equal((posts[0].body as any).expected_state, 'idle')
+      assert.equal((posts[0].body as any).expected_pid, 4242)
+      assert.equal((posts[0].body as any).expected_identity, 'block-1:4242')
 
       const textarea = view.host.querySelector('textarea[data-composer="agy"]')
       assert.equal(textarea?.value, 'please keep this prompt', 'conflict restores the draft in the composer')
@@ -222,6 +229,58 @@ describe('RexTerminalPane durable drafts', () => {
     }
   })
 
+  it('omits unknown guard fields and sends the refreshed screen identity after a poll', async () => {
+    const calls: FetchCall[] = []
+    let screenPayload: Record<string, unknown> = { state: '', html: '<div>ready</div>' }
+    Object.defineProperty(globalThis, 'fetch', {
+      configurable: true,
+      writable: true,
+      value: async (input: any, init?: any) => {
+        const url = String(input)
+        const method = String(init?.method || 'GET').toUpperCase()
+        let body: unknown
+        try {
+          body = init?.body ? JSON.parse(String(init.body)) : undefined
+        } catch {
+          body = init?.body
+        }
+        calls.push({ url, method, body })
+        if (url.startsWith('/api/pane-screen/')) {
+          const target = decodeURIComponent(url.split('/').pop() || '')
+          return jsonResponse(200, { target, block_id: 'block-1', app: 'rex', html: '<div>ready</div>', ...screenPayload })
+        }
+        if (url.startsWith('/api/pane-input/')) return jsonResponse(200, { ok: true, method: 'submit' })
+        return jsonResponse(404, { detail: 'not found' })
+      },
+    })
+    const view = await mountPane('target-guard-unknown')
+    try {
+      await typeDraft(view.host, 'no screen identity yet')
+      await submitForm(view.host)
+      let posts = calls.filter((c) => c.method === 'POST' && c.url.startsWith('/api/pane-input/'))
+      assert.equal(posts.length, 1, 'one submit request was sent')
+      const firstBody = posts[0].body as Record<string, unknown>
+      assert.equal(firstBody.text, 'no screen identity yet')
+      assert.ok(!('expected_state' in firstBody), 'an empty state is not sent')
+      assert.ok(!('expected_pid' in firstBody), 'a missing pid is not sent')
+      assert.ok(!('expected_identity' in firstBody), 'a missing identity is not sent')
+
+      // A refreshed screen that reports state/pid/identity becomes the next send's guard.
+      screenPayload = { state: 'idle', pid: 5252, identity: 'block-1:5252' }
+      await view.rerender(React.createElement(RexTerminalPane, { target: 'target-guard-unknown', active: true, reloadKey: 1 }))
+      await typeDraft(view.host, 'guarded now')
+      await submitForm(view.host)
+      posts = calls.filter((c) => c.method === 'POST' && c.url.startsWith('/api/pane-input/'))
+      assert.equal(posts.length, 2, 'a second submit request was sent')
+      const secondBody = posts[1].body as Record<string, unknown>
+      assert.equal(secondBody.expected_state, 'idle')
+      assert.equal(secondBody.expected_pid, 5252)
+      assert.equal(secondBody.expected_identity, 'block-1:5252')
+    } finally {
+      await view.close()
+    }
+  })
+
   it('restores the draft when the send request fails at the network layer', async () => {
     installFetch()
     Object.defineProperty(globalThis, 'fetch', {
@@ -237,6 +296,8 @@ describe('RexTerminalPane durable drafts', () => {
             block_id: 'block-1',
             app: 'rex',
             state: 'idle',
+            pid: 4242,
+            identity: 'block-1:4242',
             html: '<div>ready</div>',
           })
         }

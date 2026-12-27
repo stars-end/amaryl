@@ -6,10 +6,14 @@
  *
  * Gates:
  *   1. an unsent draft survives unmounting the Sessions route and remounting it;
- *   2. a 409 conflict send restores the draft and shows a clear inline alert that
+ *   2. a successful send carries the pre-paste guard fields (expected_state,
+ *      expected_pid, expected_identity) of the screen it was composed against,
+ *      and a pane that moved to another state/pid before the paste is refused
+ *      with a 409 conflict that restores the draft;
+ *   3. a 409 conflict send restores the draft and shows a clear inline alert that
  *      names the conflict and says the draft was kept;
- *   3. a failed send also restores the draft with the inline alert;
- *   4. no horizontal overflow and review PNGs at 3440x1440, 1440x900 and
+ *   4. a failed send also restores the draft with the inline alert;
+ *   5. no horizontal overflow and review PNGs at 3440x1440, 1440x900 and
  *      390x844 in SHOTS_DIR (rex-draft-conflict-<WxH>.png).
  */
 import { chromium } from 'playwright'
@@ -113,7 +117,88 @@ async function newPage(width, height) {
   }
 }
 
-// ---- 2. 409 conflict restores draft and shows a clear inline alert
+// ---- 2. Pre-paste guard fields on success; a moved pane refuses with 409
+{
+  await reset()
+  const { ctx, page, errors } = await newPage(1440, 900)
+  try {
+    await fixture()
+    await openRexPane(page)
+    const text = 'guarded prompt for the live pane'
+    await page.locator(COMPOSER).fill(text)
+    await page.locator(COMPOSER).press('Enter')
+    await page
+      .waitForFunction(() => document.querySelector('textarea[data-composer="agy"]')?.value === '', null, { timeout: 8000 })
+      .catch(() => {})
+    const sent = await (await fetch(BASE + '/__fixture/rex-terminal')).json()
+    const first = (sent.sends || [])[sent.sends.length - 1]
+    if (!first) {
+      fail('guard: successful send was not recorded')
+    } else if (first.text !== text) {
+      fail('guard: recorded text mismatch (' + JSON.stringify(first.text) + ')')
+    } else if (
+      first.expected_state !== 'idle' ||
+      first.expected_pid !== 4242 ||
+      first.expected_identity !== 'acp-lumen-park:4242'
+    ) {
+      fail(
+        'guard: successful send missing guard fields (' +
+          JSON.stringify({
+            state: first.expected_state,
+            pid: first.expected_pid,
+            identity: first.expected_identity,
+          }) +
+          ')',
+      )
+    } else {
+      log('guard: successful send carries expected_state, expected_pid and expected_identity')
+    }
+    if ((await page.locator('[data-testid="rex-send-error"]').count()) !== 0) {
+      fail('guard: successful send left an error alert')
+    }
+
+    // Freeze the client's screen at idle/4242, then move the live pane on (blocked/5252).
+    const staleScreen = await (await fetch(BASE + '/api/pane-screen/' + encodeURIComponent(TARGET))).json()
+    await page.route('**/api/pane-screen/**', (route) =>
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(staleScreen) }),
+    )
+    await fixture('?state=blocked&pid=5252')
+    await page.waitForTimeout(150)
+    const text2 = 'keep this prompt when the live pane moves'
+    await page.locator(COMPOSER).fill(text2)
+    await page.locator(COMPOSER).press('Enter')
+    const alert = page.locator('[data-testid="rex-send-error"]')
+    await alert.waitFor({ state: 'visible', timeout: 8000 }).catch(() => {})
+    const shown = ((await alert.textContent().catch(() => '')) || '').trim()
+    if (!/conflict/i.test(shown) || !/draft was kept/i.test(shown)) {
+      fail('guard mismatch: inline alert missing conflict/draft copy (' + JSON.stringify(shown) + ')')
+    } else if (!/changed before input was sent/i.test(shown)) {
+      fail('guard mismatch: inline alert did not report the moved pane (' + JSON.stringify(shown) + ')')
+    } else {
+      log('guard mismatch: 409 conflict refuses the paste and names the moved pane')
+    }
+    if ((await page.locator(COMPOSER).inputValue()) !== text2) fail('guard mismatch: draft was not restored')
+    else log('guard mismatch: the draft is restored in the composer')
+    const after = await (await fetch(BASE + '/__fixture/rex-terminal')).json()
+    const stale = (after.sends || [])[after.sends.length - 1]
+    if (
+      !stale ||
+      stale.expected_state !== 'idle' ||
+      stale.expected_pid !== 4242 ||
+      stale.expected_identity !== 'acp-lumen-park:4242'
+    ) {
+      fail('guard mismatch: refused send did not carry the stale guard fields (' + JSON.stringify(stale) + ')')
+    } else {
+      log('guard mismatch: the refused send carried the stale guard fields the client held')
+    }
+    for (const e of errors.filter((x) => !/Failed to load resource/.test(x))) fail('guard: ' + e)
+  } finally {
+    await ctx.close()
+    await reset()
+  }
+}
+
+// ---- 3. 409 conflict restores draft and shows a clear inline alert
 {
   await reset()
   const { ctx, page, errors } = await newPage(1440, 900)
@@ -159,7 +244,7 @@ async function newPage(width, height) {
   }
 }
 
-// ---- 3. Screenshots at all three viewports in the conflict state
+// ---- 4. Screenshots at all three viewports in the conflict state
 const TIERS = [
   { tag: '3440x1440', width: 3440, height: 1440, visible: 4 },
   { tag: '1440x900', width: 1440, height: 900, visible: 2 },
@@ -203,4 +288,4 @@ if (failures.length) {
   console.error('rex-draft: ' + failures.length + ' failure(s)')
   process.exit(1)
 }
-console.log('rex-draft: draft remount persistence, conflict/failed restore, and screenshots passed')
+console.log('rex-draft: draft remount persistence, pre-paste guard, conflict/failed restore, and screenshots passed')

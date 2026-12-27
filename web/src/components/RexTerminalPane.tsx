@@ -17,6 +17,10 @@ interface PaneScreenResponse {
   block_id: string
   app: string
   state: string
+  /** Live process pid the screen was captured from; sent back as a pre-paste guard. */
+  pid?: number | string | null
+  /** Stable pane identity (block + pid) the screen was captured from. */
+  identity?: string
   html: string
 }
 
@@ -128,7 +132,16 @@ export function RexTerminalPane({ target, reloadKey = 0, active = true, register
         htmlRef.current = data.html
         setScreen(data)
       } else {
-        setScreen((prev) => (prev && prev.state === data.state ? prev : data))
+        // Keep the last screen object stable when nothing changed, but never hide a pane
+        // process or identity change behind identical html: the pre-paste guard reads these.
+        setScreen((prev) =>
+          prev &&
+          prev.state === data.state &&
+          prev.pid === data.pid &&
+          prev.identity === data.identity
+            ? prev
+            : data,
+        )
       }
     } catch {
       setError('Connection interrupted — retrying…')
@@ -218,13 +231,22 @@ export function RexTerminalPane({ target, reloadKey = 0, active = true, register
       }
       setSending(true)
       try {
+        // Guard the paste with what the last screen showed: the server re-probes the live
+        // pane right before typing and refuses with 409 when the state, process or identity
+        // moved. Fields the screen never reported are omitted so older servers keep working.
+        const guard: Record<string, string | number> = {}
+        if (screen?.state) guard.expected_state = screen.state
+        if (screen?.pid !== undefined && screen?.pid !== null && String(screen.pid).trim() !== '') {
+          guard.expected_pid = screen.pid
+        }
+        if (screen?.identity) guard.expected_identity = screen.identity
         const resp = await fetch(`/api/pane-input/${encodeURIComponent(target)}`, {
           method: 'POST',
           credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json' },
           // One request carries the text and its Enter: the backend decides whether the Rex
           // on PATH takes them atomically (`send --submit`) or as the two-step send + Enter.
-          body: JSON.stringify({ text, press_enter: true }),
+          body: JSON.stringify({ text, press_enter: true, ...guard }),
         })
         if (!resp.ok) {
           const body = await resp.json().catch(() => ({}))
@@ -251,7 +273,7 @@ export function RexTerminalPane({ target, reloadKey = 0, active = true, register
         setSending(false)
       }
     },
-    [draft, sending, composerCtx, target, fetchScreen],
+    [draft, sending, composerCtx, target, fetchScreen, screen],
   )
 
   const submitDraft = () => submitPromptText(draft, contextItems, { clearDraftOnSend: true })
