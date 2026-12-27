@@ -7,7 +7,7 @@ import { cn } from '@/lib/utils'
 import { EmptyState, ListSkeleton } from './issues/EmptyState'
 import { FeedButton } from '../shell/FeedButton'
 import { RefreshButton } from '../shell/RefreshButton'
-import type { BeadActionParams, CompactIssue } from '../types'
+import type { BeadActionParams, ClosedItem, CompactIssue } from '../types'
 import { BatchActionBar } from './issues/BatchActionBar'
 import { IssueRow } from './issues/IssueRow'
 import {
@@ -17,12 +17,18 @@ import {
   toggleSelectionWithRange,
 } from './issues/issuesTriageModel'
 import { ageLabel, statusLabel } from './issues/labels'
+import { isStrategyIssue } from './issues/strategyHomesModel'
+import { StrategyHomes } from './issues/StrategyHomes'
 import { useListKeys } from './issues/useListKeys'
 
 interface FullIssuesViewProps {
   loading?: boolean
   embedded?: boolean
   issues: CompactIssue[]
+  /** Closed rows (with labels) for the read-only strategy section. */
+  closed?: ClosedItem[]
+  /** Deferred rows for the read-only strategy section. */
+  deferred?: CompactIssue[]
   autoFocusSearch?: boolean
   initialQuery?: string
   /** Scope the list to these issue ids (a track's own issues); null is every issue. */
@@ -41,6 +47,8 @@ interface FullIssuesViewProps {
 
 export function FullIssuesView({
   issues: allIssues,
+  closed = [],
+  deferred = [],
   autoFocusSearch = false,
   initialQuery = '',
   issueIds = null,
@@ -56,9 +64,14 @@ export function FullIssuesView({
   refreshing = false,
   onRefresh,
 }: FullIssuesViewProps) {
-  const issues = useMemo(
+  const [strategyOnly, setStrategyOnly] = useState(false)
+  const scopedIssues = useMemo(
     () => allIssues.filter((issue) => issue.status.toLowerCase() !== 'tombstone' && (!issueIds || issueIds.has(issue.id))),
     [allIssues, issueIds],
+  )
+  const issues = useMemo(
+    () => (strategyOnly ? scopedIssues.filter(isStrategyIssue) : scopedIssues),
+    [scopedIssues, strategyOnly],
   )
   const [query, setQuery] = useState(initialQuery)
   const [statusFilter, setStatusFilter] = useState<string>('all')
@@ -167,11 +180,20 @@ export function FullIssuesView({
   const clearFilters = () => {
     setQuery('')
     setStatusFilter('all')
+    setStrategyOnly(false)
   }
-  const hasFilters = Boolean(query.trim()) || statusFilter !== 'all'
+  const hasFilters = Boolean(query.trim()) || statusFilter !== 'all' || strategyOnly
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background text-foreground">
+      <StrategyHomes
+        issues={allIssues}
+        closed={closed}
+        deferred={deferred}
+        filterActive={strategyOnly}
+        onToggleFilter={() => setStrategyOnly((prev) => !prev)}
+        onOpenDetail={onOpenDetail}
+      />
       <div
         className={cn(
           'flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-b border-border px-5 py-2 max-sm:px-3',
@@ -291,11 +313,13 @@ export function FullIssuesView({
             title={
               query.trim()
                 ? `No issues match “${query.trim()}”`
-                : issueIds
-                  ? 'No issues in this track'
-                  : issues.length === 0
-                    ? 'No issues yet'
-                    : 'No issues with that status'
+                : strategyOnly && scopedIssues.length > 0
+                  ? 'No strategy issues in this view'
+                  : issueIds
+                    ? 'No issues in this track'
+                    : issues.length === 0
+                      ? 'No issues yet'
+                      : 'No issues with that status'
             }
             body={
               otherStatusMatches > 0

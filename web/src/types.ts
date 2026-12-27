@@ -379,6 +379,7 @@ export interface ClosedItem {
   title: string
   priority?: number | null
   closed_at?: string | null
+  labels?: string[]
   age: string
 }
 

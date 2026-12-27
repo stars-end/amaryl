@@ -225,6 +225,8 @@ export function IssuesView({
             embedded
             loading={loading}
             issues={allIssues}
+            closed={board?.closed || []}
+            deferred={board?.deferred || []}
             initialQuery={allInitialQuery}
             autoFocusSearch={autoFocusSearch}
             issueIds={trackScope?.issueIds ?? null}
