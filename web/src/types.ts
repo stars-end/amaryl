@@ -1949,6 +1949,18 @@ export interface EvalsWorkerRepoRow {
   premature_stop_pct: number | null
   canary_verdict: CanaryVerdict
   graduation_ready: boolean
+  churn_3d_pct?: number | null
+  churn_3d_fix_pct?: number | null
+  churn_7d_pct?: number | null
+  churn_7d_fix_pct?: number | null
+  churn_3d_finalized_rows?: number | null
+  churn_7d_finalized_rows?: number | null
+  lead_defect_escape_rate?: number | null
+  ic_drift_call_ratio?: number | null
+  founder_steering_per_10_beads?: number | null
+  lead_hold_catches_total?: number | null
+  companion_hold_catches_total?: number | null
+  post_merge_escape_unknown?: boolean | null
 }
 
 export interface EvalsWorkerScorecard extends Omit<EvalsWorkerRepoRow, 'repo'> {
@@ -1960,6 +1972,26 @@ export interface EvalsLeadScorecard extends EvalsTelemetryRow {
   overseen_merged?: number
   overseen_first_pass_pct?: number | null
   overseen_rework_tax_avg?: number | null
+  churn_7d_pct?: number | null
+  churn_7d_fix_pct?: number | null
+  churn_7d_finalized_rows?: number | null
+  lead_defect_escape_rate?: number | null
+  ic_drift_call_ratio?: number | null
+  founder_steering_per_10_beads?: number | null
+  lead_hold_catches_total?: number | null
+  companion_hold_catches_total?: number | null
+  lead_review_verdicts_total?: number | null
+  companion_review_verdicts_total?: number | null
+  lead_hold_rate?: number | null
+  companion_hold_rate?: number | null
+  escaped_beads?: number | null
+  total_defect_beads?: number | null
+  merged_beads?: number | null
+  steered_beads?: number | null
+  founder_steering_count?: number | null
+  founder_kickoff_count?: number | null
+  founder_steering_unknown_merged?: boolean | null
+  post_merge_escape_unknown?: boolean | null
 }
 
 export interface EvalsSummary {

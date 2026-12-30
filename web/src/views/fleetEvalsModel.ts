@@ -50,6 +50,157 @@ export function formatRatePct(rate: number | null | undefined, digits = 1): stri
   return `${(rate * 100).toFixed(digits)}%`
 }
 
+/** Founder steering interventions per 10 merged Beads (e.g. 1.25 -> "1.3"); unknown stays "—". */
+export function formatSteersPer10(value: number | null | undefined): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
+  return value.toFixed(1)
+}
+
+export interface EvalsChurnFields {
+  churn_7d_pct?: number | null
+  churn_7d_fix_pct?: number | null
+  churn_7d_finalized_rows?: number | null
+  merged?: number | null
+  merged_beads?: number | null
+  beads?: number | null
+  overseen_beads?: number | null
+}
+
+export interface ChurnCoverage {
+  finalized: boolean | null
+  finalizedRows: number | null
+  expectedRows: number | null
+  label: string | null
+}
+
+/** Compare finalized churn rows against merged/bead rows; unknown coverage is never reported as finalized. */
+export function churnCoverage(row: EvalsChurnFields): ChurnCoverage {
+  const finalizedRows =
+    typeof row.churn_7d_finalized_rows === 'number' && Number.isFinite(row.churn_7d_finalized_rows)
+      ? row.churn_7d_finalized_rows
+      : null
+  const merged =
+    typeof row.merged === 'number' && Number.isFinite(row.merged) && row.merged > 0 ? row.merged : null
+  const mergedBeads =
+    typeof row.merged_beads === 'number' && Number.isFinite(row.merged_beads) && row.merged_beads > 0
+      ? row.merged_beads
+      : null
+  const beads =
+    typeof row.beads === 'number' && Number.isFinite(row.beads) && row.beads > 0 ? row.beads : null
+  const overseenBeads =
+    typeof row.overseen_beads === 'number' && Number.isFinite(row.overseen_beads) && row.overseen_beads > 0
+      ? row.overseen_beads
+      : null
+  const expectedRows = merged ?? mergedBeads ?? beads ?? overseenBeads
+  if (finalizedRows === null) {
+    return { finalized: null, finalizedRows: null, expectedRows, label: null }
+  }
+  if (expectedRows === null) {
+    return { finalized: null, finalizedRows, expectedRows: null, label: `${finalizedRows} finalized` }
+  }
+  const finalized = finalizedRows >= expectedRows
+  return {
+    finalized,
+    finalizedRows,
+    expectedRows,
+    label: finalized ? null : `${finalizedRows}/${expectedRows} finalized`,
+  }
+}
+
+/** Hover/detail copy for 7d churn: line churn, fix churn, and finalization coverage. */
+export function formatChurnDetail(row: EvalsChurnFields): string {
+  const cov = churnCoverage(row)
+  const coverageText =
+    cov.finalizedRows !== null
+      ? cov.expectedRows !== null
+        ? `${cov.finalizedRows}/${cov.expectedRows} rows finalized`
+        : `${cov.finalizedRows} rows finalized`
+      : 'finalization unknown'
+  return `7d line churn ${formatPct(row.churn_7d_pct)} · fix churn ${formatPct(row.churn_7d_fix_pct)} · ${coverageText}`
+}
+
+export function churnTone(pct: number | null | undefined): EvalTone {
+  if (typeof pct !== 'number' || !Number.isFinite(pct)) return 'muted'
+  if (pct <= 15) return 'live'
+  if (pct <= 30) return 'attn'
+  return 'risk'
+}
+
+export interface EvalsLeadQualityFields {
+  churn_7d_pct?: number | null
+  churn_7d_fix_pct?: number | null
+  churn_7d_finalized_rows?: number | null
+  lead_defect_escape_rate?: number | null
+  ic_drift_call_ratio?: number | null
+  founder_steering_per_10_beads?: number | null
+  lead_hold_catches_total?: number | null
+  companion_hold_catches_total?: number | null
+  lead_review_verdicts_total?: number | null
+  companion_review_verdicts_total?: number | null
+  lead_hold_rate?: number | null
+  companion_hold_rate?: number | null
+  escaped_beads?: number | null
+  total_defect_beads?: number | null
+  merged_beads?: number | null
+  steered_beads?: number | null
+  founder_steering_count?: number | null
+  founder_kickoff_count?: number | null
+  founder_steering_unknown_merged?: boolean | null
+  post_merge_escape_unknown?: boolean | null
+}
+
+function formatCountOrDash(value: number | null | undefined): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—'
+  return value.toLocaleString()
+}
+
+/** Hover/detail copy for Defect Escape: lead-HOLD vs companion-HOLD breakdown. */
+export function leadDefectEscapeDetail(lead: EvalsLeadQualityFields): string {
+  const parts = [
+    `Defect escape ${formatRatePct(lead.lead_defect_escape_rate)}`,
+    `lead HOLD ${formatCountOrDash(lead.lead_hold_catches_total)} (${formatRatePct(lead.lead_hold_rate)})`,
+    `companion HOLD ${formatCountOrDash(lead.companion_hold_catches_total)} (${formatRatePct(lead.companion_hold_rate)})`,
+    `escaped ${formatCountOrDash(lead.escaped_beads)}/${formatCountOrDash(lead.total_defect_beads)}`,
+  ]
+  if (lead.post_merge_escape_unknown === true) parts.push('post-merge escape unknown')
+  return parts.join(' · ')
+}
+
+export function leadIcDriftDetail(lead: EvalsLeadQualityFields): string {
+  return `IC drift ${formatRatePct(lead.ic_drift_call_ratio)} of lead calls run inline builds/tests/edits/heavy greps`
+}
+
+export function leadFounderSteeringDetail(lead: EvalsLeadQualityFields): string {
+  const parts = [
+    `Founder steers ${formatSteersPer10(lead.founder_steering_per_10_beads)} per 10 merged beads`,
+    `steered ${formatCountOrDash(lead.steered_beads)}/${formatCountOrDash(lead.merged_beads)}`,
+    `kickoffs excluded (${formatCountOrDash(lead.founder_kickoff_count)})`,
+  ]
+  if (lead.founder_steering_unknown_merged === true) parts.push('merged count unknown')
+  return parts.join(' · ')
+}
+
+export function defectEscapeTone(rate: number | null | undefined): EvalTone {
+  if (typeof rate !== 'number' || !Number.isFinite(rate)) return 'muted'
+  if (rate <= 0.05) return 'live'
+  if (rate <= 0.15) return 'attn'
+  return 'risk'
+}
+
+export function icDriftTone(ratio: number | null | undefined): EvalTone {
+  if (typeof ratio !== 'number' || !Number.isFinite(ratio)) return 'muted'
+  if (ratio <= 0.05) return 'live'
+  if (ratio <= 0.15) return 'attn'
+  return 'risk'
+}
+
+export function founderSteerTone(per10: number | null | undefined): EvalTone {
+  if (typeof per10 !== 'number' || !Number.isFinite(per10)) return 'muted'
+  if (per10 <= 0.5) return 'live'
+  if (per10 <= 1.5) return 'attn'
+  return 'risk'
+}
+
 export function formatDurationCompact(seconds: number | null | undefined): string {
   if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return '—'
   if (seconds < 60) return `${Math.round(seconds)}s`

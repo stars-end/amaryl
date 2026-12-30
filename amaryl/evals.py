@@ -2019,6 +2019,18 @@ def _map_summary_worker_row(
         "premature_stop_pct": premature_stop_pct,
         "canary_verdict": canary_verdict,
         "graduation_ready": bool(beads >= 15 and sub_beads >= 5),
+        "churn_3d_pct": _opt_float(raw.get("churn_3d_pct")),
+        "churn_3d_fix_pct": _opt_float(raw.get("churn_3d_fix_pct")),
+        "churn_7d_pct": _opt_float(raw.get("churn_7d_pct")),
+        "churn_7d_fix_pct": _opt_float(raw.get("churn_7d_fix_pct")),
+        "churn_3d_finalized_rows": _opt_int(raw.get("churn_3d_finalized_rows")),
+        "churn_7d_finalized_rows": _opt_int(raw.get("churn_7d_finalized_rows")),
+        "lead_defect_escape_rate": _opt_float(raw.get("lead_defect_escape_rate")),
+        "ic_drift_call_ratio": _opt_float(raw.get("ic_drift_call_ratio")),
+        "founder_steering_per_10_beads": _opt_float(raw.get("founder_steering_per_10_beads")),
+        "lead_hold_catches_total": _opt_int(raw.get("lead_hold_catches_total")),
+        "companion_hold_catches_total": _opt_int(raw.get("companion_hold_catches_total")),
+        "post_merge_escape_unknown": _opt_bool(raw.get("post_merge_escape_unknown")),
     }
     if repo_name:
         out["repo"] = repo_name
@@ -2080,6 +2092,23 @@ def _rollup_summary_worker_model(
     inc_sess_sum = 0
     prem_rate_fallback_pairs: list[tuple[float, float]] = []
 
+    churn_3d_pct_pairs: list[tuple[float, float]] = []
+    churn_3d_fix_pct_pairs: list[tuple[float, float]] = []
+    churn_7d_pct_pairs: list[tuple[float, float]] = []
+    churn_7d_fix_pct_pairs: list[tuple[float, float]] = []
+    churn_3d_finalized_rows_sum = 0
+    saw_churn_3d_finalized = False
+    churn_7d_finalized_rows_sum = 0
+    saw_churn_7d_finalized = False
+    lead_defect_escape_pairs: list[tuple[float, float]] = []
+    ic_drift_pairs: list[tuple[float, float]] = []
+    founder_steering_pairs: list[tuple[float, float]] = []
+    lead_hold_catches_total = 0
+    saw_lead_hold_catches = False
+    companion_hold_catches_total = 0
+    saw_companion_hold_catches = False
+    post_merge_escape_unknown_vals: list[bool] = []
+
     for raw in raw_rows:
         r_beads = _to_int(raw.get("beads"), 0)
         r_clean = _to_int(
@@ -2100,6 +2129,46 @@ def _rollup_summary_worker_model(
         clean_100 += r_clean
         dominant_85 += r_dom
         merged += r_merged
+
+        r_churn_fin = _opt_int(raw.get("churn_7d_finalized_rows"))
+        r_churn_fin3 = _opt_int(raw.get("churn_3d_finalized_rows"))
+        r_churn_weight = float(max(1, (r_churn_fin or 0) or r_merged or r_beads))
+        r_churn_weight3 = float(max(1, (r_churn_fin3 or 0) or r_merged or r_beads))
+        for key, pairs, weight in (
+            ("churn_7d_pct", churn_7d_pct_pairs, r_churn_weight),
+            ("churn_7d_fix_pct", churn_7d_fix_pct_pairs, r_churn_weight),
+            ("churn_3d_pct", churn_3d_pct_pairs, r_churn_weight3),
+            ("churn_3d_fix_pct", churn_3d_fix_pct_pairs, r_churn_weight3),
+        ):
+            val = _opt_float(raw.get(key))
+            if val is not None:
+                pairs.append((val, weight))
+        if r_churn_fin is not None:
+            churn_7d_finalized_rows_sum += r_churn_fin
+            saw_churn_7d_finalized = True
+        if r_churn_fin3 is not None:
+            churn_3d_finalized_rows_sum += r_churn_fin3
+            saw_churn_3d_finalized = True
+        r_escape = _opt_float(raw.get("lead_defect_escape_rate"))
+        if r_escape is not None:
+            lead_defect_escape_pairs.append((r_escape, float(max(1, r_merged or r_beads))))
+        r_ic = _opt_float(raw.get("ic_drift_call_ratio"))
+        if r_ic is not None:
+            ic_drift_pairs.append((r_ic, float(max(1, r_calls or r_beads))))
+        r_steer = _opt_float(raw.get("founder_steering_per_10_beads"))
+        if r_steer is not None:
+            founder_steering_pairs.append((r_steer, float(max(1, r_merged or r_beads))))
+        r_lead_hold = _opt_int(raw.get("lead_hold_catches_total"))
+        if r_lead_hold is not None:
+            lead_hold_catches_total += r_lead_hold
+            saw_lead_hold_catches = True
+        r_comp_hold = _opt_int(raw.get("companion_hold_catches_total"))
+        if r_comp_hold is not None:
+            companion_hold_catches_total += r_comp_hold
+            saw_companion_hold_catches = True
+        r_escape_unknown = _opt_bool(raw.get("post_merge_escape_unknown"))
+        if r_escape_unknown is not None:
+            post_merge_escape_unknown_vals.append(r_escape_unknown)
 
         r_fpc = _to_int(raw.get("first_pass_clean_count"), -1)
         if r_fpc >= 0:
@@ -2324,6 +2393,20 @@ def _rollup_summary_worker_model(
         "premature_stop_pct": premature_stop_pct,
         "canary_verdict": canary_verdict,
         "graduation_ready": bool(beads >= 15 and sub_beads >= 5),
+        "churn_3d_pct": _weighted_avg(churn_3d_pct_pairs, digits=2),
+        "churn_3d_fix_pct": _weighted_avg(churn_3d_fix_pct_pairs, digits=2),
+        "churn_7d_pct": _weighted_avg(churn_7d_pct_pairs, digits=2),
+        "churn_7d_fix_pct": _weighted_avg(churn_7d_fix_pct_pairs, digits=2),
+        "churn_3d_finalized_rows": churn_3d_finalized_rows_sum if saw_churn_3d_finalized else None,
+        "churn_7d_finalized_rows": churn_7d_finalized_rows_sum if saw_churn_7d_finalized else None,
+        "lead_defect_escape_rate": _weighted_avg(lead_defect_escape_pairs, digits=4),
+        "ic_drift_call_ratio": _weighted_avg(ic_drift_pairs, digits=4),
+        "founder_steering_per_10_beads": _weighted_avg(founder_steering_pairs, digits=2),
+        "lead_hold_catches_total": lead_hold_catches_total if saw_lead_hold_catches else None,
+        "companion_hold_catches_total": companion_hold_catches_total if saw_companion_hold_catches else None,
+        "post_merge_escape_unknown": (
+            any(post_merge_escape_unknown_vals) if post_merge_escape_unknown_vals else None
+        ),
         "by_repo": by_repo,
     }
     return worker, fpc_count, sub_merged, sub_fpc_count
@@ -2361,6 +2444,127 @@ def _opt_int(value: Any) -> int | None:
 
 def _opt_float(value: Any) -> float | None:
     return _to_float(value)
+
+
+def _opt_bool(value: Any) -> bool | None:
+    return value if isinstance(value, bool) else None
+
+
+_QUALITY_FLOAT_KEYS = (
+    "churn_3d_pct",
+    "churn_3d_fix_pct",
+    "churn_7d_pct",
+    "churn_7d_fix_pct",
+    "lead_defect_escape_rate",
+    "ic_drift_call_ratio",
+    "founder_steering_per_10_beads",
+    "lead_hold_rate",
+    "companion_hold_rate",
+)
+_QUALITY_INT_KEYS = (
+    "churn_rows",
+    "churn_3d_finalized_rows",
+    "churn_7d_finalized_rows",
+    "lead_hold_catches_total",
+    "companion_hold_catches_total",
+    "lead_review_verdicts_total",
+    "companion_review_verdicts_total",
+    "escaped_beads",
+    "total_defect_beads",
+    "merged_beads",
+    "steered_beads",
+    "founder_steering_count",
+    "founder_kickoff_count",
+)
+_QUALITY_BOOL_KEYS = (
+    "founder_steering_unknown_merged",
+    "post_merge_escape_unknown",
+)
+_CHURN_OVERLAY_KEYS = (
+    "churn_3d_pct",
+    "churn_3d_fix_pct",
+    "churn_7d_pct",
+    "churn_7d_fix_pct",
+    "churn_3d_finalized_rows",
+    "churn_7d_finalized_rows",
+)
+
+
+def _normalize_quality_metrics(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """Copy only known quality metric keys, keeping explicit nulls as None."""
+    out: dict[str, Any] = {}
+    for key in _QUALITY_FLOAT_KEYS:
+        if key in raw:
+            out[key] = _opt_float(raw.get(key))
+    for key in _QUALITY_INT_KEYS:
+        if key in raw:
+            out[key] = _opt_int(raw.get(key))
+    for key in _QUALITY_BOOL_KEYS:
+        if key in raw:
+            out[key] = _opt_bool(raw.get(key))
+    return out
+
+
+def _parse_quality_block(raw: Any, *, window: str) -> dict[str, Any] | None:
+    """Normalize the optional producer `quality` rollup block without inventing values."""
+    if not isinstance(raw, Mapping):
+        return None
+
+    def _map_rows(value: Any) -> dict[str, dict[str, Any]]:
+        if not isinstance(value, Mapping):
+            return {}
+        rows: dict[str, dict[str, Any]] = {}
+        for key, item in value.items():
+            if not isinstance(item, Mapping):
+                continue
+            name = str(key).strip()
+            if name:
+                rows[name] = _normalize_quality_metrics(item)
+        return rows
+
+    layers_raw = raw.get("layers")
+    layers = [str(x) for x in layers_raw] if isinstance(layers_raw, list) else None
+    fleet_raw = raw.get("fleet")
+    return {
+        "schema": _clean_str(raw.get("schema")) or None,
+        "layers": layers,
+        "window": _clean_str(raw.get("window")) or window,
+        "status": _clean_str(raw.get("status")) or None,
+        "fleet": _normalize_quality_metrics(fleet_raw) if isinstance(fleet_raw, Mapping) else None,
+        "by_repo": _map_rows(raw.get("by_repo")),
+        "by_lead": _map_rows(raw.get("by_lead")),
+        "by_lead_model": _map_rows(raw.get("by_lead_model")),
+        "by_worker_model": _map_rows(raw.get("by_worker_model")),
+    }
+
+
+def _apply_quality_worker_churn(
+    workers: Sequence[dict[str, Any]],
+    quality_block: Mapping[str, Any] | None,
+) -> None:
+    """Overlay producer-rollup churn aggregates onto fleet-level worker rows."""
+    if not isinstance(quality_block, Mapping):
+        return
+    by_model = quality_block.get("by_worker_model")
+    if not isinstance(by_model, Mapping) or not by_model:
+        return
+    lowered = {str(k).strip().lower(): v for k, v in by_model.items() if isinstance(v, Mapping)}
+    for worker in workers:
+        model = str(worker.get("model") or "").strip()
+        if not model:
+            continue
+        entry = by_model.get(model)
+        if not isinstance(entry, Mapping):
+            entry = lowered.get(model.lower())
+        if not isinstance(entry, Mapping):
+            continue
+        for key in _CHURN_OVERLAY_KEYS:
+            if key not in entry:
+                continue
+            if key.endswith("_finalized_rows"):
+                worker[key] = _opt_int(entry.get(key))
+            else:
+                worker[key] = _opt_float(entry.get(key))
 
 
 def _parse_weekly_report(raw: Any) -> dict[str, Any] | None:
@@ -2587,7 +2791,12 @@ def _parse_coverage(raw: Any) -> dict[str, Any] | None:
     }
 
 
-def _parse_projection_sections(payload: Mapping[str, Any], *, window: str) -> dict[str, Any]:
+def _parse_projection_sections(
+    payload: Mapping[str, Any],
+    *,
+    window: str,
+    window_data: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
     """Collect versioned-projection sections; absent optional sections stay absent without warning."""
     coverage_raw = payload.get("coverage")
     if coverage_raw is None and any(k in payload for k in ("repos_declared", "repos_covered", "repos")):
@@ -2632,6 +2841,10 @@ def _parse_projection_sections(payload: Mapping[str, Any], *, window: str) -> di
                 "reason": _clean_str(src.get("reason")) or None,
             })
     warnings = [w for w in (_clean_str(x) for x in _clean_list(payload.get("warnings"))) if w]
+    quality_raw = window_data.get("quality") if isinstance(window_data, Mapping) else None
+    if not isinstance(quality_raw, Mapping):
+        quality_raw = payload.get("quality")
+    quality = _parse_quality_block(quality_raw, window=window)
     return {
         "window": window,
         "weekly_report": weekly,
@@ -2641,6 +2854,7 @@ def _parse_projection_sections(payload: Mapping[str, Any], *, window: str) -> di
         "behavioral_findings": findings,
         "pairing": pairing,
         "coverage": coverage,
+        "quality": quality,
         "sources": sources,
         "warnings": warnings,
     }
@@ -2725,6 +2939,10 @@ def _load_summary_for_window(
 
     thresholds = _normalize_thresholds(payload.get("thresholds"))
     meta["thresholds"] = thresholds
+    quality_raw = win_data.get("quality")
+    if not isinstance(quality_raw, Mapping):
+        quality_raw = payload.get("quality")
+    quality_block = _parse_quality_block(quality_raw, window=window)
 
     canary_block = win_data.get("canary") if isinstance(win_data.get("canary"), Mapping) else {}
     canary_arms_by_model: dict[str, Mapping[str, Any]] = {}
@@ -2791,6 +3009,7 @@ def _load_summary_for_window(
         sum_sub_merged += m_sub_merged
         sum_sub_fpc += m_sub_fpc
     workers.sort(key=lambda r: (-r["beads"], -(r["first_pass_pct"] or 0.0), r["model"]))
+    _apply_quality_worker_churn(workers, quality_block)
 
     window_beads = _to_int(win_data.get("beads"), sum(w["beads"] for w in workers))
     window_merged = _to_int(win_data.get("merged"), sum(w["merged"] for w in workers))
@@ -2820,7 +3039,7 @@ def _load_summary_for_window(
         "workers": workers,
         "workers_by_repo": workers_by_repo,
         "summary_leads": [r for r in (raw_leads or []) if isinstance(r, Mapping)],
-        "projection_sections": _parse_projection_sections(payload, window=window),
+        "projection_sections": _parse_projection_sections(payload, window=window, window_data=win_data),
     }
 
 
@@ -3011,15 +3230,50 @@ def _build_leads_scorecard(
     return leads
 
 
+_LEAD_QUALITY_FLOAT_KEYS = (
+    "churn_7d_pct",
+    "churn_7d_fix_pct",
+    "lead_defect_escape_rate",
+    "ic_drift_call_ratio",
+    "founder_steering_per_10_beads",
+    "lead_hold_rate",
+    "companion_hold_rate",
+)
+_LEAD_QUALITY_INT_KEYS = (
+    "churn_7d_finalized_rows",
+    "lead_hold_catches_total",
+    "companion_hold_catches_total",
+    "lead_review_verdicts_total",
+    "companion_review_verdicts_total",
+    "escaped_beads",
+    "total_defect_beads",
+    "merged_beads",
+    "steered_beads",
+    "founder_steering_count",
+    "founder_kickoff_count",
+)
+_LEAD_QUALITY_BOOL_KEYS = (
+    "founder_steering_unknown_merged",
+    "post_merge_escape_unknown",
+)
+
+
 def _merge_summary_lead_records(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     """Combine one or more producer `summary.json` lead dicts for a single lead model."""
     if not records:
-        return {
+        out_empty: dict[str, Any] = {
             "overseen_beads": 0,
             "overseen_merged": 0,
             "overseen_first_pass_pct": None,
             "overseen_rework_tax_avg": None,
         }
+        for key in _LEAD_QUALITY_FLOAT_KEYS:
+            out_empty[key] = None
+        for key in _LEAD_QUALITY_INT_KEYS:
+            out_empty[key] = None
+        for key in _LEAD_QUALITY_BOOL_KEYS:
+            out_empty[key] = None
+        return out_empty
 
     if len(records) == 1:
         rec = records[0]
@@ -3044,6 +3298,12 @@ def _merge_summary_lead_records(records: Sequence[Mapping[str, Any]]) -> dict[st
         ):
             if extra_key in rec:
                 out[extra_key] = rec[extra_key]
+        for key in _LEAD_QUALITY_FLOAT_KEYS:
+            out[key] = _opt_float(rec.get(key))
+        for key in _LEAD_QUALITY_INT_KEYS:
+            out[key] = _opt_int(rec.get(key))
+        for key in _LEAD_QUALITY_BOOL_KEYS:
+            out[key] = _opt_bool(rec.get(key))
         return out
 
     overseen_beads = sum(_to_int(r.get("overseen_beads"), 0) for r in records)
@@ -3081,6 +3341,55 @@ def _merge_summary_lead_records(records: Sequence[Mapping[str, Any]]) -> dict[st
                 total_c = sum(_to_int(r.get(count_key), 0) for r in records)
                 out[count_key] = total_c
                 out[rate_key] = round(total_c / overseen_beads, 4)
+
+    for key in _LEAD_QUALITY_INT_KEYS:
+        if any(r.get(key) is not None for r in records):
+            out[key] = sum(_to_int(r.get(key), 0) for r in records)
+        else:
+            out[key] = None
+
+    def _weighted_quality(key: str, weight_keys: tuple[str, ...], digits: int) -> float | None:
+        pairs: list[tuple[float, float]] = []
+        for rec in records:
+            val = _opt_float(rec.get(key))
+            if val is None:
+                continue
+            weight = 1.0
+            for wk in weight_keys:
+                raw_w = _opt_float(rec.get(wk))
+                if raw_w is not None and raw_w > 0:
+                    weight = raw_w
+                    break
+            pairs.append((val, weight))
+        return _weighted_avg(pairs, digits=digits)
+
+    out["churn_7d_pct"] = _weighted_quality(
+        "churn_7d_pct", ("churn_7d_finalized_rows", "merged_beads", "overseen_merged"), 2
+    )
+    out["churn_7d_fix_pct"] = _weighted_quality(
+        "churn_7d_fix_pct", ("churn_7d_finalized_rows", "merged_beads", "overseen_merged"), 2
+    )
+    out["lead_defect_escape_rate"] = _weighted_quality(
+        "lead_defect_escape_rate", ("total_defect_beads", "overseen_merged"), 4
+    )
+    out["ic_drift_call_ratio"] = _weighted_quality("ic_drift_call_ratio", ("overseen_beads",), 4)
+    out["founder_steering_per_10_beads"] = _weighted_quality(
+        "founder_steering_per_10_beads", ("merged_beads", "overseen_merged"), 2
+    )
+    out["lead_hold_rate"] = _weighted_quality(
+        "lead_hold_rate", ("lead_review_verdicts_total", "overseen_beads"), 4
+    )
+    out["companion_hold_rate"] = _weighted_quality(
+        "companion_hold_rate", ("companion_review_verdicts_total", "overseen_beads"), 4
+    )
+    for key in _LEAD_QUALITY_BOOL_KEYS:
+        vals = [_opt_bool(r.get(key)) for r in records if key in r]
+        if any(v is True for v in vals):
+            out[key] = True
+        elif vals and all(v is False for v in vals):
+            out[key] = False
+        else:
+            out[key] = None
     return out
 
 
@@ -3389,6 +3698,7 @@ def build_evals_snapshot(
         "behavioral_findings": sections["behavioral_findings"],
         "pairing": sections["pairing"],
         "coverage": sections.get("coverage"),
+        "quality": sections.get("quality"),
         "projection_warnings": sections["warnings"],
         "capacity": {
             "window": win,
@@ -3443,6 +3753,9 @@ def _demo_evals_snapshot(*, window: str = DEFAULT_WINDOW, now: datetime | None =
             "ci_fail_rate": 0.0625,
             "ci_red_runs_total": 1,
             "regressions_7d": 0,
+            "churn_7d_pct": 11.4,
+            "churn_7d_fix_pct": 1.9,
+            "churn_7d_finalized_rows": 15 * (1 if scale == 1 else 2),
             "med_merge_s": 840.0,
             "ttft_p50_ms": 1420.0,
             "decode_tps": 168.4,
@@ -3467,6 +3780,9 @@ def _demo_evals_snapshot(*, window: str = DEFAULT_WINDOW, now: datetime | None =
                     "ci_fail_rate": 0.0,
                     "ci_red_runs_total": 0,
                     "regressions_7d": 0,
+                    "churn_7d_pct": 9.8,
+                    "churn_7d_fix_pct": 1.2,
+                    "churn_7d_finalized_rows": 10 * (1 if scale == 1 else 2),
                     "med_merge_s": 780.0,
                     "ttft_p50_ms": 1390.0,
                     "decode_tps": 171.2,
@@ -3491,6 +3807,9 @@ def _demo_evals_snapshot(*, window: str = DEFAULT_WINDOW, now: datetime | None =
                     "ci_fail_rate": 0.1667,
                     "ci_red_runs_total": 1,
                     "regressions_7d": 0,
+                    "churn_7d_pct": 14.2,
+                    "churn_7d_fix_pct": 3.1,
+                    "churn_7d_finalized_rows": 4 * (1 if scale == 1 else 2),
                     "med_merge_s": 960.0,
                     "ttft_p50_ms": 1460.0,
                     "decode_tps": 164.5,
@@ -3516,6 +3835,9 @@ def _demo_evals_snapshot(*, window: str = DEFAULT_WINDOW, now: datetime | None =
             "ci_fail_rate": 0.1111,
             "ci_red_runs_total": 1,
             "regressions_7d": 1,
+            "churn_7d_pct": 22.6,
+            "churn_7d_fix_pct": 4.8,
+            "churn_7d_finalized_rows": 7 * (1 if scale == 1 else 2),
             "med_merge_s": 1140.0,
             "ttft_p50_ms": 2180.0,
             "decode_tps": 118.6,
@@ -3552,6 +3874,26 @@ def _demo_evals_snapshot(*, window: str = DEFAULT_WINDOW, now: datetime | None =
             "overseen_merged": 13 * (1 if scale == 1 else 2),
             "overseen_first_pass_pct": 84.6,
             "overseen_rework_tax_avg": 0.23,
+            "churn_7d_pct": 12.8,
+            "churn_7d_fix_pct": 2.1,
+            "churn_7d_finalized_rows": 13 * (1 if scale == 1 else 2),
+            "lead_defect_escape_rate": 0.08,
+            "ic_drift_call_ratio": 0.06,
+            "founder_steering_per_10_beads": 1.25,
+            "lead_hold_catches_total": 3,
+            "companion_hold_catches_total": 1,
+            "lead_review_verdicts_total": 15,
+            "companion_review_verdicts_total": 10,
+            "lead_hold_rate": 0.2,
+            "companion_hold_rate": 0.1,
+            "escaped_beads": 2,
+            "total_defect_beads": 6,
+            "merged_beads": 13 * (1 if scale == 1 else 2),
+            "steered_beads": 3,
+            "founder_steering_count": 4,
+            "founder_kickoff_count": 1,
+            "founder_steering_unknown_merged": False,
+            "post_merge_escape_unknown": False,
         },
     ]
 
@@ -3683,6 +4025,24 @@ def _demo_projection_sections(window: str) -> dict[str, Any]:
                 "repos_covered": 3,
                 "pending_unknown": 2,
                 "repos": [{"repo": "repo-a", "pr_count": 24, "pending_unknown": 1}, {"repo": "repo-b", "pr_count": 17, "pending_unknown": 1}, {"repo": "repo-c", "pr_count": 11}],
+            },
+            "quality": {
+                "schema": "fleet-quality/v1",
+                "layers": ["churn", "defects", "ic_drift", "steering"],
+                "window": window,
+                "status": "ok",
+                "fleet": {
+                    "churn_7d_pct": 13.2,
+                    "churn_7d_fix_pct": 2.4,
+                    "churn_7d_finalized_rows": 22,
+                    "lead_defect_escape_rate": 0.08,
+                    "ic_drift_call_ratio": 0.06,
+                    "founder_steering_per_10_beads": 1.25,
+                },
+                "by_worker_model": {
+                    "provider-a/coder-flash-4": {"churn_7d_pct": 11.4, "churn_7d_fix_pct": 1.9, "churn_7d_finalized_rows": 15},
+                    "provider-b/glm-coder-5": {"churn_7d_pct": 22.6, "churn_7d_fix_pct": 4.8, "churn_7d_finalized_rows": 7},
+                },
             },
             "weekly_report": {
                 "schema_version": "fleet-weekly-report/v1",

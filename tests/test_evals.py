@@ -1956,3 +1956,354 @@ def test_normalize_ledger_row_missing_decode_ms_stays_null_and_aggregates_safely
         "provider-a/model-x", [evals_mod._normalize_ledger_row(base)]
     )
     assert cohort["decode_tps"] == 42.0
+
+
+# --- Quality projection fields (churn, defect escape, IC drift, founder steering) ---
+
+_QUALITY_ROW_KEYS = (
+    "churn_7d_pct",
+    "churn_7d_fix_pct",
+    "churn_7d_finalized_rows",
+    "lead_defect_escape_rate",
+    "ic_drift_call_ratio",
+    "founder_steering_per_10_beads",
+    "lead_hold_catches_total",
+    "companion_hold_catches_total",
+    "post_merge_escape_unknown",
+)
+_LEAD_QUALITY_KEYS = (
+    "churn_7d_pct",
+    "churn_7d_fix_pct",
+    "churn_7d_finalized_rows",
+    "lead_defect_escape_rate",
+    "ic_drift_call_ratio",
+    "founder_steering_per_10_beads",
+    "lead_hold_catches_total",
+    "companion_hold_catches_total",
+    "lead_review_verdicts_total",
+    "companion_review_verdicts_total",
+    "lead_hold_rate",
+    "companion_hold_rate",
+    "escaped_beads",
+    "total_defect_beads",
+    "merged_beads",
+    "steered_beads",
+    "founder_steering_count",
+    "founder_kickoff_count",
+    "founder_steering_unknown_merged",
+    "post_merge_escape_unknown",
+)
+
+
+def test_projection_v2_quality_fields_pass_through_and_preserve_nulls(tmp_path: Path) -> None:
+    eval_dir = tmp_path / "evals"
+    eval_dir.mkdir(parents=True)
+    ledger_path = eval_dir / "beads.jsonl"
+    ledger_path.write_text("", encoding="utf-8")
+    since = (NOW - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    repo_a = _projection_row(
+        "repo-a",
+        "provider-a/model-churn",
+        beads=4,
+        merged=4,
+        fpc_count=4,
+        clean_beads=4,
+        churn_7d_pct=10.0,
+        churn_7d_fix_pct=2.0,
+        churn_7d_finalized_rows=2,
+        lead_defect_escape_rate=0.1,
+        ic_drift_call_ratio=0.2,
+        founder_steering_per_10_beads=1.0,
+        lead_hold_catches_total=2,
+        companion_hold_catches_total=1,
+        post_merge_escape_unknown=False,
+    )
+    repo_b = _projection_row(
+        "repo-b",
+        "provider-a/model-churn",
+        beads=4,
+        merged=4,
+        fpc_count=3,
+        clean_beads=4,
+        churn_7d_pct=20.0,
+        churn_7d_fix_pct=4.0,
+        churn_7d_finalized_rows=3,
+        lead_defect_escape_rate=0.2,
+        ic_drift_call_ratio=0.1,
+        founder_steering_per_10_beads=2.0,
+        lead_hold_catches_total=1,
+        companion_hold_catches_total=0,
+        post_merge_escape_unknown=True,
+    )
+    bare = _projection_row("repo-c", "provider-b/model-bare", beads=2, merged=2, fpc_count=2, clean_beads=2)
+    # Explicitly null quality fields stay null rather than turning into 0.
+    for key in _QUALITY_ROW_KEYS:
+        bare[key] = None
+
+    full_lead = {
+        "lead_model": "anthropic/lead-full",
+        "overseen_beads": 20,
+        "overseen_merged": 18,
+        "overseen_first_pass_count": 15,
+        "overseen_first_pass_pct": 83.33,
+        "overseen_rework_tax_avg": 0.4,
+        "churn_7d_pct": 14.5,
+        "churn_7d_fix_pct": 3.0,
+        "churn_7d_finalized_rows": 10,
+        "lead_defect_escape_rate": 0.25,
+        "ic_drift_call_ratio": 0.12,
+        "founder_steering_per_10_beads": 1.25,
+        "lead_hold_catches_total": 4,
+        "companion_hold_catches_total": 2,
+        "lead_review_verdicts_total": 20,
+        "companion_review_verdicts_total": 10,
+        "lead_hold_rate": 0.2,
+        "companion_hold_rate": 0.2,
+        "escaped_beads": 3,
+        "total_defect_beads": 12,
+        "merged_beads": 20,
+        "steered_beads": 5,
+        "founder_steering_count": 6,
+        "founder_kickoff_count": 1,
+        "founder_steering_unknown_merged": False,
+        "post_merge_escape_unknown": False,
+    }
+    legacy_lead = {
+        "lead_model": "openai/lead-legacy",
+        "overseen_beads": 4,
+        "overseen_merged": 4,
+        "overseen_first_pass_count": 3,
+        "overseen_first_pass_pct": 75.0,
+        "overseen_rework_tax_avg": 0.5,
+    }
+    window_quality = {
+        "schema": "fleet-quality/v1",
+        "layers": ["churn", "defects"],
+        "window": "7d",
+        "status": "ok",
+        "fleet": {"churn_7d_pct": 12.5, "churn_7d_fix_pct": 1.5},
+        "by_worker_model": {
+            "provider-a/model-churn": {
+                "churn_7d_pct": 12.5,
+                "churn_7d_fix_pct": 1.5,
+                "churn_7d_finalized_rows": 8,
+                "churn_rows": 9,
+            },
+        },
+    }
+    doc = _projection_doc(
+        {
+            "7d": {
+                "since": since,
+                "beads": 10,
+                "merged": 10,
+                "first_pass_clean": 9,
+                "workers": [repo_a, repo_b, bare],
+                "workers_by_repo": {"repo-a": [repo_a], "repo-b": [repo_b], "repo-c": [bare]},
+                "leads": [full_lead, legacy_lead],
+                "quality": window_quality,
+            }
+        },
+        quality={
+            "by_worker_model": {
+                "provider-a/model-churn": {"churn_7d_pct": 99.9, "churn_7d_fix_pct": 99.9},
+            }
+        },
+    )
+    summary_path = eval_dir / "summary.json"
+    summary_path.write_text(json.dumps(doc), encoding="utf-8")
+    ledger_mtime = ledger_path.stat().st_mtime
+    os.utime(summary_path, (ledger_mtime + 10.0, ledger_mtime + 10.0))
+    cfg = BoardConfig(demo=False, evals_magpie_routing_dir=tmp_path / "no-routing", evals_ledger_path=ledger_path)
+
+    snap = build_evals_snapshot(cfg, window="7d", now=NOW)
+    workers = {w["model"]: w for w in snap["workers"]}
+    churn = workers["provider-a/model-churn"]
+    # Fleet-level worker churn uses quality.by_worker_model (producer rollup) when present.
+    assert churn["churn_7d_pct"] == 12.5
+    assert churn["churn_7d_fix_pct"] == 1.5
+    assert churn["churn_7d_finalized_rows"] == 8
+    # Raw per-repo breakdown rows keep their own producer fields, not the fleet overlay.
+    repo_rows = {r["repo"]: r for r in churn["by_repo"]}
+    assert repo_rows["repo-a"]["churn_7d_pct"] == 10.0
+    assert repo_rows["repo-a"]["churn_7d_fix_pct"] == 2.0
+    assert repo_rows["repo-a"]["churn_7d_finalized_rows"] == 2
+    assert repo_rows["repo-b"]["churn_7d_pct"] == 20.0
+    assert repo_rows["repo-b"]["churn_7d_finalized_rows"] == 3
+    assert repo_rows["repo-a"]["lead_hold_catches_total"] == 2
+    assert repo_rows["repo-b"]["post_merge_escape_unknown"] is True
+    # Rollup of raw worker quality fields across repos (when no quality overlay key exists).
+    assert churn["lead_defect_escape_rate"] == 0.15
+    assert churn["ic_drift_call_ratio"] == 0.15
+    assert churn["founder_steering_per_10_beads"] == 1.5
+    assert churn["lead_hold_catches_total"] == 3
+    assert churn["companion_hold_catches_total"] == 1
+    assert churn["post_merge_escape_unknown"] is True
+    bare_row = workers["provider-b/model-bare"]
+    for key in _QUALITY_ROW_KEYS:
+        assert key in bare_row, key
+        assert bare_row[key] is None, f"{key} silently coerced to {bare_row[key]!r}"
+
+    leads = {(l["provider"], l["model"]): l for l in snap["leads"]}
+    full = leads[("anthropic", "lead-full")]
+    assert full["churn_7d_pct"] == 14.5
+    assert full["churn_7d_fix_pct"] == 3.0
+    assert full["churn_7d_finalized_rows"] == 10
+    assert full["lead_defect_escape_rate"] == 0.25
+    assert full["ic_drift_call_ratio"] == 0.12
+    assert full["founder_steering_per_10_beads"] == 1.25
+    assert full["lead_hold_catches_total"] == 4
+    assert full["companion_hold_catches_total"] == 2
+    assert full["lead_review_verdicts_total"] == 20
+    assert full["companion_review_verdicts_total"] == 10
+    assert full["lead_hold_rate"] == 0.2
+    assert full["companion_hold_rate"] == 0.2
+    assert full["escaped_beads"] == 3
+    assert full["total_defect_beads"] == 12
+    assert full["merged_beads"] == 20
+    assert full["steered_beads"] == 5
+    assert full["founder_steering_count"] == 6
+    assert full["founder_kickoff_count"] == 1
+    assert full["founder_steering_unknown_merged"] is False
+    assert full["post_merge_escape_unknown"] is False
+    legacy = leads[("openai", "lead-legacy")]
+    for key in _LEAD_QUALITY_KEYS:
+        assert key in legacy, key
+        assert legacy[key] is None, f"{key} silently coerced to {legacy[key]!r}"
+
+    quality = snap["quality"]
+    assert quality is not None
+    assert quality["schema"] == "fleet-quality/v1"
+    assert quality["fleet"]["churn_7d_pct"] == 12.5
+    assert quality["by_worker_model"]["provider-a/model-churn"]["churn_7d_finalized_rows"] == 8
+    assert quality["by_worker_model"]["provider-a/model-churn"]["churn_rows"] == 9
+
+
+def test_legacy_summary_v1_quality_fields_stay_none_not_zero(tmp_path: Path) -> None:
+    eval_dir = tmp_path / "evals"
+    eval_dir.mkdir(parents=True)
+    ledger_path = eval_dir / "beads.jsonl"
+    ledger_path.write_text("", encoding="utf-8")
+    since = (NOW - timedelta(days=7)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    worker = _make_summary_worker_row(
+        repo="repo-a", model="provider-a/model-legacy", beads=3, clean_beads=3, dominant_beads=0,
+        merged=3, fpc_count=3, sub_merged=0, sub_fpc_count=0, avg_rework_tax=0.0, rework_tax_total=0.0,
+    )
+    lead = {
+        "lead_model": "anthropic/lead-legacy",
+        "overseen_beads": 3,
+        "overseen_merged": 3,
+        "overseen_first_pass_count": 2,
+        "overseen_first_pass_pct": 66.67,
+        "overseen_rework_tax_avg": 0.5,
+    }
+    doc = _make_summary_v1_doc({
+        "7d": {
+            "since": since,
+            "beads": 3,
+            "merged": 3,
+            "first_pass_clean": 2,
+            "workers": [worker],
+            "workers_by_repo": {"repo-a": [worker]},
+            "leads": [lead],
+        }
+    })
+    summary_path = eval_dir / "summary.json"
+    summary_path.write_text(json.dumps(doc), encoding="utf-8")
+    ledger_mtime = ledger_path.stat().st_mtime
+    os.utime(summary_path, (ledger_mtime + 10.0, ledger_mtime + 10.0))
+    cfg = BoardConfig(demo=False, evals_magpie_routing_dir=tmp_path / "no-routing", evals_ledger_path=ledger_path)
+
+    snap = build_evals_snapshot(cfg, window="7d", now=NOW)
+    w = snap["workers"][0]
+    for key in _QUALITY_ROW_KEYS:
+        assert key in w, key
+        assert w[key] is None, f"legacy worker {key} silently coerced to {w[key]!r}"
+    l = snap["leads"][0]
+    for key in _LEAD_QUALITY_KEYS:
+        assert key in l, key
+        assert l[key] is None, f"legacy lead {key} silently coerced to {l[key]!r}"
+    assert snap["quality"] is None
+
+
+def test_merge_summary_lead_records_combines_quality_fields_safely() -> None:
+    rec_a = {
+        "overseen_beads": 10,
+        "overseen_merged": 10,
+        "merged_beads": 10,
+        "churn_7d_pct": 10.0,
+        "churn_7d_fix_pct": 2.0,
+        "churn_7d_finalized_rows": 5,
+        "lead_defect_escape_rate": 0.1,
+        "total_defect_beads": 10,
+        "ic_drift_call_ratio": 0.2,
+        "founder_steering_per_10_beads": 1.0,
+        "lead_hold_catches_total": 2,
+        "companion_hold_catches_total": 1,
+        "lead_review_verdicts_total": 10,
+        "companion_review_verdicts_total": 10,
+        "lead_hold_rate": 0.2,
+        "companion_hold_rate": 0.1,
+        "escaped_beads": 1,
+        "steered_beads": 1,
+        "founder_steering_count": 1,
+        "founder_kickoff_count": 0,
+        "founder_steering_unknown_merged": False,
+        "post_merge_escape_unknown": False,
+    }
+    rec_b = {
+        "overseen_beads": 10,
+        "overseen_merged": 10,
+        "merged_beads": 10,
+        "churn_7d_pct": 20.0,
+        "churn_7d_fix_pct": 4.0,
+        "churn_7d_finalized_rows": 5,
+        "lead_defect_escape_rate": 0.3,
+        "total_defect_beads": 10,
+        "ic_drift_call_ratio": 0.0,
+        "founder_steering_per_10_beads": 3.0,
+        "lead_hold_catches_total": 1,
+        "companion_hold_catches_total": 0,
+        "lead_review_verdicts_total": 10,
+        "companion_review_verdicts_total": 10,
+        "lead_hold_rate": 0.1,
+        "companion_hold_rate": 0.0,
+        "escaped_beads": 3,
+        "steered_beads": 3,
+        "founder_steering_count": 3,
+        "founder_kickoff_count": 0,
+        "founder_steering_unknown_merged": False,
+        "post_merge_escape_unknown": True,
+    }
+    merged = evals_mod._merge_summary_lead_records([rec_a, rec_b])
+    assert merged["churn_7d_pct"] == 15.0
+    assert merged["churn_7d_fix_pct"] == 3.0
+    assert merged["churn_7d_finalized_rows"] == 10
+    assert merged["lead_defect_escape_rate"] == 0.2
+    assert merged["ic_drift_call_ratio"] == 0.1
+    assert merged["founder_steering_per_10_beads"] == 2.0
+    assert merged["lead_hold_rate"] == 0.15
+    assert merged["companion_hold_rate"] == 0.05
+    assert merged["lead_hold_catches_total"] == 3
+    assert merged["companion_hold_catches_total"] == 1
+    assert merged["escaped_beads"] == 4
+    assert merged["total_defect_beads"] == 20
+    assert merged["merged_beads"] == 20
+    assert merged["steered_beads"] == 4
+    assert merged["founder_steering_count"] == 4
+    assert merged["founder_kickoff_count"] == 0
+    assert merged["founder_steering_unknown_merged"] is False
+    assert merged["post_merge_escape_unknown"] is True
+
+    # All-missing quality fields stay None, never 0 / 0.0 / False.
+    bare = evals_mod._merge_summary_lead_records([
+        {"overseen_beads": 4, "overseen_merged": 4},
+        {"overseen_beads": 6, "overseen_merged": 5},
+    ])
+    for key in _LEAD_QUALITY_KEYS:
+        assert key in bare, key
+        assert bare[key] is None, f"{key} silently coerced to {bare[key]!r}"
+    empty = evals_mod._merge_summary_lead_records([])
+    for key in _LEAD_QUALITY_KEYS:
+        assert empty[key] is None

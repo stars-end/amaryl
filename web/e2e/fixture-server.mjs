@@ -2685,7 +2685,19 @@ const evalTelemetryRow = (provider, model, role, calls, ttft, tps, cost) => ({
   series: evalSeries(),
 })
 
-const evalWorkerRow = (model, { repo = null, beads = 14, merged = 12, firstPass = 83.3, verdict = 'PASS' } = {}) => ({
+const evalWorkerRow = (
+  model,
+  {
+    repo = null,
+    beads = 14,
+    merged = 12,
+    firstPass = 83.3,
+    verdict = 'PASS',
+    churn7d = null,
+    churn7dFix = null,
+    churn7dFinalized = null,
+  } = {},
+) => ({
   ...(repo ? { repo } : {}),
   model,
   beads,
@@ -2704,6 +2716,18 @@ const evalWorkerRow = (model, { repo = null, beads = 14, merged = 12, firstPass 
   ci_pending: 0,
   regressions_7d: 0,
   regressions_pending: 0,
+  churn_3d_pct: null,
+  churn_3d_fix_pct: null,
+  churn_7d_pct: churn7d,
+  churn_7d_fix_pct: churn7dFix,
+  churn_3d_finalized_rows: null,
+  churn_7d_finalized_rows: churn7dFinalized,
+  lead_defect_escape_rate: null,
+  ic_drift_call_ratio: null,
+  founder_steering_per_10_beads: null,
+  lead_hold_catches_total: null,
+  companion_hold_catches_total: null,
+  post_merge_escape_unknown: null,
   med_merge_s: 900,
   ttft_p50_ms: 1450,
   decode_tps: 152.4,
@@ -2714,8 +2738,42 @@ const evalWorkerRow = (model, { repo = null, beads = 14, merged = 12, firstPass 
 })
 
 const evalsFixture = () => {
-  const workerA = evalWorkerRow('provider-a/worker-one', { beads: 18, merged: 16, firstPass: 88.9 })
-  const workerB = evalWorkerRow('provider-b/worker-two', { beads: 12, merged: 9, firstPass: 75.0, verdict: 'WARN' })
+  const repoAlpha = evalWorkerRow('provider-a/worker-one', {
+    repo: 'repo-alpha',
+    beads: 10,
+    merged: 9,
+    churn7d: 9.8,
+    churn7dFix: 1.2,
+    churn7dFinalized: 9,
+  })
+  const repoBeta = evalWorkerRow('provider-a/worker-one', {
+    repo: 'repo-beta',
+    beads: 8,
+    merged: 7,
+    churn7d: 14.2,
+    churn7dFix: 3.1,
+    churn7dFinalized: 5,
+  })
+  const workerA = {
+    ...evalWorkerRow('provider-a/worker-one', {
+      beads: 18,
+      merged: 16,
+      firstPass: 88.9,
+      churn7d: 11.4,
+      churn7dFix: 1.9,
+      churn7dFinalized: 14,
+    }),
+    by_repo: [repoAlpha, repoBeta],
+  }
+  const workerB = evalWorkerRow('provider-b/worker-two', {
+    beads: 12,
+    merged: 9,
+    firstPass: 75.0,
+    verdict: 'WARN',
+    churn7d: 22.6,
+    churn7dFix: 4.8,
+    churn7dFinalized: 9,
+  })
   const leadRow = {
     ...evalTelemetryRow('provider-l', 'lead-one', 'lead', 120, 2100, 145.2, 1.25),
     roles: ['lead'],
@@ -2723,6 +2781,26 @@ const evalsFixture = () => {
     overseen_merged: 25,
     overseen_first_pass_pct: 83.3,
     overseen_rework_tax_avg: 0.27,
+    churn_7d_pct: 12.8,
+    churn_7d_fix_pct: 2.1,
+    churn_7d_finalized_rows: 25,
+    lead_defect_escape_rate: 0.08,
+    ic_drift_call_ratio: 0.06,
+    founder_steering_per_10_beads: 1.25,
+    lead_hold_catches_total: 3,
+    companion_hold_catches_total: 1,
+    lead_review_verdicts_total: 15,
+    companion_review_verdicts_total: 10,
+    lead_hold_rate: 0.2,
+    companion_hold_rate: 0.1,
+    escaped_beads: 2,
+    total_defect_beads: 6,
+    merged_beads: 25,
+    steered_beads: 3,
+    founder_steering_count: 4,
+    founder_kickoff_count: 1,
+    founder_steering_unknown_merged: false,
+    post_merge_escape_unknown: false,
   }
   return {
     window: '7d',
@@ -2751,11 +2829,26 @@ const evalsFixture = () => {
       first_pass_pending: 0,
     },
     workers: [workerA, workerB],
-    workers_by_repo: [
-      evalWorkerRow('provider-a/worker-one', { repo: 'repo-alpha', beads: 10, merged: 9 }),
-      evalWorkerRow('provider-a/worker-one', { repo: 'repo-beta', beads: 8, merged: 7 }),
-    ],
+    workers_by_repo: [repoAlpha, repoBeta],
     leads: [leadRow],
+    quality: {
+      schema: 'fleet-quality/v1',
+      layers: ['churn', 'defects', 'ic_drift', 'steering'],
+      window: '7d',
+      status: 'ok',
+      fleet: {
+        churn_7d_pct: 13.2,
+        churn_7d_fix_pct: 2.4,
+        churn_7d_finalized_rows: 23,
+        lead_defect_escape_rate: 0.08,
+        ic_drift_call_ratio: 0.06,
+        founder_steering_per_10_beads: 1.25,
+      },
+      by_worker_model: {
+        'provider-a/worker-one': { churn_7d_pct: 11.4, churn_7d_fix_pct: 1.9, churn_7d_finalized_rows: 14 },
+        'provider-b/worker-two': { churn_7d_pct: 22.6, churn_7d_fix_pct: 4.8, churn_7d_finalized_rows: 9 },
+      },
+    },
     telemetry: {
       overall: [
         evalTelemetryRow('provider-a', 'worker-one', 'all', 204, 1420, 158.2, 0),
@@ -2825,6 +2918,7 @@ function sidebarEvals() {
     workers: SIDEBAR_MODELS.map((m) => evalWorkerRow(`${m.provider}/${m.model}`, { beads: 9, merged: 8, firstPass: m.firstPass })),
     workers_by_repo: [],
     leads: [],
+    quality: null,
     telemetry: { overall: telemetry, by_role: telemetry.map((t) => ({ ...t, role: 'worker', roles: ['worker'] })) },
   }
 }

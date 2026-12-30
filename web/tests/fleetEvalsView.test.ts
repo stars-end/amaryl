@@ -273,3 +273,105 @@ describe('FleetEvalsView optional projection sections', () => {
     assert.doesNotMatch(html, /data-testid="evals-pairing"/)
   })
 })
+
+function cellHtml(html: string, testId: string): string {
+  const match = html.match(new RegExp(`<td[^>]*data-testid="${testId}"[^>]*>[\\s\\S]*?</td>`))
+  assert.ok(match, `missing cell ${testId}`)
+  return match[0]
+}
+
+function cellText(html: string, testId: string): string {
+  return cellHtml(html, testId)
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+describe('FleetEvalsView upstream quality metrics', () => {
+  it('renders 7d churn on workers and the four lead quality columns with hover breakdowns', () => {
+    const qualityWorker = {
+      ...worker,
+      churn_7d_pct: 11.4,
+      churn_7d_fix_pct: 1.9,
+      churn_7d_finalized_rows: 9,
+      merged: 11,
+    }
+    const qualityLead = {
+      ...lead,
+      churn_7d_pct: 12.8,
+      churn_7d_fix_pct: 2.1,
+      churn_7d_finalized_rows: 8,
+      merged_beads: 10,
+      lead_defect_escape_rate: 0.08,
+      ic_drift_call_ratio: 0.06,
+      founder_steering_per_10_beads: 1.25,
+      lead_hold_catches_total: 3,
+      companion_hold_catches_total: 1,
+      lead_hold_rate: 0.2,
+      companion_hold_rate: 0.1,
+      escaped_beads: 2,
+      total_defect_beads: 6,
+      steered_beads: 3,
+      founder_steering_count: 4,
+      founder_kickoff_count: 1,
+      founder_steering_unknown_merged: false,
+      post_merge_escape_unknown: false,
+    }
+    const html = render(payload({ workers: [qualityWorker], leads: [qualityLead] }))
+
+    // New worker + lead headers are present.
+    assert.match(html, /data-testid="evals-worker-churn-col"/)
+    assert.match(html, /data-testid="evals-lead-churn-col"/)
+    assert.match(html, /data-testid="evals-lead-defect-escape-col"/)
+    assert.match(html, /data-testid="evals-lead-ic-drift-col"/)
+    assert.match(html, /data-testid="evals-lead-founder-steers-col"/)
+
+    // Worker churn cell: line churn, fix churn sublabel, and unfinalized coverage badge.
+    const workerCell = cellHtml(html, 'evals-worker-churn')
+    assert.match(workerCell, /11\.4%/)
+    assert.match(workerCell, /fix 1\.9%/)
+    assert.match(workerCell, /9\/11 finalized/)
+    assert.match(workerCell, /title="7d line churn 11\.4% · fix churn 1\.9% · 9\/11 rows finalized"/)
+
+    // Lead churn cell + compact quality metrics.
+    const leadChurn = cellHtml(html, 'evals-lead-churn')
+    assert.match(leadChurn, /12\.8%/)
+    assert.match(leadChurn, /8\/10 finalized/)
+    assert.match(leadChurn, /title="7d line churn 12\.8% · fix churn 2\.1% · 8\/10 rows finalized"/)
+    assert.equal(cellText(html, 'evals-lead-defect-escape'), '8.0%')
+    assert.match(
+      cellHtml(html, 'evals-lead-defect-escape'),
+      /title="Defect escape 8\.0% · lead HOLD 3 \(20\.0%\) · companion HOLD 1 \(10\.0%\) · escaped 2\/6"/,
+    )
+    assert.equal(cellText(html, 'evals-lead-ic-drift'), '6.0%')
+    assert.match(
+      cellHtml(html, 'evals-lead-ic-drift'),
+      /title="IC drift 6\.0% of lead calls/,
+    )
+    assert.equal(cellText(html, 'evals-lead-founder-steers'), '1.3')
+    assert.match(
+      cellHtml(html, 'evals-lead-founder-steers'),
+      /title="Founder steers 1\.3 per 10 merged beads · steered 3\/10 · kickoffs excluded \(1\)"/,
+    )
+  })
+
+  it('renders dashes for legacy quality rows without fabricating 0% or 0.0 values', () => {
+    const html = render(payload())
+    assert.equal(cellText(html, 'evals-worker-churn'), '—')
+    assert.equal(cellText(html, 'evals-lead-churn'), '—')
+    assert.equal(cellText(html, 'evals-lead-defect-escape'), '—')
+    assert.equal(cellText(html, 'evals-lead-ic-drift'), '—')
+    assert.equal(cellText(html, 'evals-lead-founder-steers'), '—')
+    for (const id of [
+      'evals-worker-churn',
+      'evals-lead-churn',
+      'evals-lead-defect-escape',
+      'evals-lead-ic-drift',
+      'evals-lead-founder-steers',
+    ]) {
+      const cell = cellHtml(html, id)
+      assert.doesNotMatch(cell, />\s*0(?:\.0)?%?\s*</, `${id} coerced null into zero`)
+      assert.doesNotMatch(cell, /finalized/, `${id} claimed finalized coverage without data`)
+    }
+  })
+})

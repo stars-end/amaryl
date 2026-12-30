@@ -9,21 +9,31 @@ import {
   behavioralUnavailableSources,
   buildSparkline,
   canaryTone,
+  churnCoverage,
+  churnTone,
   computeEvalsVerdict,
+  defectEscapeTone,
   deriveCoverageBanners,
   deriveFounderQueue,
   errorRateTone,
   filterTelemetryRows,
   firstPassTone,
+  formatChurnDetail,
   formatDurationCompact,
   formatLatencyMs,
   formatMetricValue,
   formatPairingRole,
   formatPct,
   formatRatePct,
+  formatSteersPer10,
   formatTps,
   formatTurns,
   formatUsd,
+  founderSteerTone,
+  icDriftTone,
+  leadDefectEscapeDetail,
+  leadFounderSteeringDetail,
+  leadIcDriftDetail,
   metricVerdictTone,
   pairingRole,
   resolveCanarySummary,
@@ -597,5 +607,133 @@ describe('Fleet Model Evals versioned projection: weekly report, question queue,
     assert.doesNotMatch(view, /No paired session telemetry yet/)
     // No hex colors anywhere in the view.
     assert.equal(/#[0-9a-fA-F]{3,8}\b/.test(view), false)
+  })
+})
+
+describe('Fleet Model Evals quality metrics (churn, defect escape, IC drift, founder steering)', () => {
+  it('formats founder steers per 10 without coercing null to zero', () => {
+    assert.equal(formatSteersPer10(1.25), '1.3')
+    assert.equal(formatSteersPer10(0), '0.0')
+    assert.equal(formatSteersPer10(null), '—')
+    assert.equal(formatSteersPer10(undefined), '—')
+    assert.equal(formatSteersPer10(Number.NaN), '—')
+  })
+
+  it('computes churn finalization coverage from finalized rows and merged/bead denominators', () => {
+    assert.deepEqual(churnCoverage({ churn_7d_finalized_rows: 10, merged: 10 }), {
+      finalized: true,
+      finalizedRows: 10,
+      expectedRows: 10,
+      label: null,
+    })
+    assert.deepEqual(churnCoverage({ churn_7d_finalized_rows: 4, merged: 10 }), {
+      finalized: false,
+      finalizedRows: 4,
+      expectedRows: 10,
+      label: '4/10 finalized',
+    })
+    // Falls back through merged_beads, beads, and lead overseen_beads.
+    assert.equal(churnCoverage({ churn_7d_finalized_rows: 3, merged_beads: 6 }).expectedRows, 6)
+    assert.equal(churnCoverage({ churn_7d_finalized_rows: 3, beads: 6 }).expectedRows, 6)
+    assert.equal(churnCoverage({ churn_7d_finalized_rows: 3, overseen_beads: 6 }).expectedRows, 6)
+    // Unknown finalization stays unknown, never reported as finalized.
+    assert.deepEqual(churnCoverage({ churn_7d_pct: 12, merged: 10 }), {
+      finalized: null,
+      finalizedRows: null,
+      expectedRows: 10,
+      label: null,
+    })
+    assert.deepEqual(churnCoverage({ churn_7d_finalized_rows: 4 }), {
+      finalized: null,
+      finalizedRows: 4,
+      expectedRows: null,
+      label: '4 finalized',
+    })
+  })
+
+  it('builds churn hover detail with line churn, fix churn, and coverage', () => {
+    assert.equal(
+      formatChurnDetail({ churn_7d_pct: 11.4, churn_7d_fix_pct: 1.9, churn_7d_finalized_rows: 9, merged: 11 }),
+      '7d line churn 11.4% · fix churn 1.9% · 9/11 rows finalized',
+    )
+    assert.equal(
+      formatChurnDetail({ churn_7d_pct: null, churn_7d_fix_pct: null }),
+      '7d line churn — · fix churn — · finalization unknown',
+    )
+  })
+
+  it('classifies churn, defect escape, IC drift, and founder steering tones', () => {
+    assert.equal(churnTone(null), 'muted')
+    assert.equal(churnTone(15), 'live')
+    assert.equal(churnTone(15.1), 'attn')
+    assert.equal(churnTone(30), 'attn')
+    assert.equal(churnTone(30.1), 'risk')
+
+    assert.equal(defectEscapeTone(null), 'muted')
+    assert.equal(defectEscapeTone(0.05), 'live')
+    assert.equal(defectEscapeTone(0.1), 'attn')
+    assert.equal(defectEscapeTone(0.2), 'risk')
+
+    assert.equal(icDriftTone(null), 'muted')
+    assert.equal(icDriftTone(0.05), 'live')
+    assert.equal(icDriftTone(0.1), 'attn')
+    assert.equal(icDriftTone(0.2), 'risk')
+
+    assert.equal(founderSteerTone(null), 'muted')
+    assert.equal(founderSteerTone(0.5), 'live')
+    assert.equal(founderSteerTone(1.0), 'attn')
+    assert.equal(founderSteerTone(2.0), 'risk')
+  })
+
+  it('builds lead quality hover breakdowns and keeps unknown values as dashes', () => {
+    const lead = {
+      churn_7d_pct: 12.8,
+      churn_7d_fix_pct: 2.1,
+      churn_7d_finalized_rows: 8,
+      merged_beads: 10,
+      lead_defect_escape_rate: 0.08,
+      ic_drift_call_ratio: 0.06,
+      founder_steering_per_10_beads: 1.25,
+      lead_hold_catches_total: 3,
+      companion_hold_catches_total: 1,
+      lead_hold_rate: 0.2,
+      companion_hold_rate: 0.1,
+      escaped_beads: 2,
+      total_defect_beads: 6,
+      steered_beads: 3,
+      founder_steering_count: 4,
+      founder_kickoff_count: 1,
+      founder_steering_unknown_merged: false,
+      post_merge_escape_unknown: false,
+    }
+    assert.equal(
+      leadDefectEscapeDetail(lead),
+      'Defect escape 8.0% · lead HOLD 3 (20.0%) · companion HOLD 1 (10.0%) · escaped 2/6',
+    )
+    assert.match(leadIcDriftDetail(lead), /^IC drift 6\.0% of lead calls/)
+    assert.equal(
+      leadFounderSteeringDetail(lead),
+      'Founder steers 1.3 per 10 merged beads · steered 3/10 · kickoffs excluded (1)',
+    )
+    assert.match(
+      leadDefectEscapeDetail({ ...lead, post_merge_escape_unknown: true }),
+      /post-merge escape unknown/,
+    )
+    assert.match(
+      leadFounderSteeringDetail({ ...lead, founder_steering_unknown_merged: true }),
+      /merged count unknown/,
+    )
+    // Missing fields render dashes, never fabricated 0% / 0.0 values.
+    const empty = {}
+    assert.equal(
+      leadDefectEscapeDetail(empty),
+      'Defect escape — · lead HOLD — (—) · companion HOLD — (—) · escaped —/—',
+    )
+    assert.equal(
+      leadFounderSteeringDetail(empty),
+      'Founder steers — per 10 merged beads · steered —/— · kickoffs excluded (—)',
+    )
+    assert.equal(leadIcDriftDetail(empty).includes('0.0%'), false)
+    assert.equal(leadIcDriftDetail(empty).includes('—'), true)
   })
 })

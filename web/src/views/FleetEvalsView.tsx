@@ -34,13 +34,23 @@ import {
   buildSparkline,
   behavioralUnavailableSources,
   canaryTone,
+  churnCoverage,
+  churnTone,
   computeEvalsVerdict,
+  defectEscapeTone,
   deriveCoverageBanners,
   deriveFounderQueue,
   errorRateTone,
+  formatChurnDetail,
   formatMetricValue,
   formatPairingRole,
+  formatSteersPer10,
   formatTurns,
+  founderSteerTone,
+  icDriftTone,
+  leadDefectEscapeDetail,
+  leadFounderSteeringDetail,
+  leadIcDriftDetail,
   metricVerdictTone,
   pairingRole,
   EVAL_ROLES,
@@ -184,6 +194,8 @@ export function FleetEvalsView({
   const renderWorkerRow = (w: EvalsWorkerScorecard, repoName?: string) => {
     const wCanaryTone = canaryTone(w.canary_verdict)
     const wFpTone = firstPassTone(w.first_pass_pct)
+    const wChurnTone = churnTone(w.churn_7d_pct)
+    const wChurnCov = churnCoverage(w)
     const reworkTone: EvalTone =
       w.rework_tax_avg == null
         ? 'muted'
@@ -240,6 +252,28 @@ export function FleetEvalsView({
           >
             {w.regressions_7d == null ? '—' : w.regressions_7d}
           </span>
+        </TableCell>
+        <TableCell
+          className="text-right font-mono text-xs tabular-nums"
+          data-testid="evals-worker-churn"
+        >
+          <span className={toneToTextClass(wChurnTone)} title={formatChurnDetail(w)}>
+            {formatPct(w.churn_7d_pct)}
+          </span>
+          {typeof w.churn_7d_fix_pct === 'number' && Number.isFinite(w.churn_7d_fix_pct) && (
+            <span className="ml-1.5 text-[11px] text-muted-foreground">
+              fix {formatPct(w.churn_7d_fix_pct)}
+            </span>
+          )}
+          {wChurnCov.finalized === false && wChurnCov.label && (
+            <Badge
+              variant="attn"
+              className="ml-1.5 text-[10px]"
+              title={formatChurnDetail(w)}
+            >
+              {wChurnCov.label}
+            </Badge>
+          )}
         </TableCell>
         <TableCell className="text-right font-mono text-xs tabular-nums">
           {formatDurationCompact(w.med_merge_s)}
@@ -571,6 +605,13 @@ export function FleetEvalsView({
                         Avg Fix Loops
                       </TableHead>
                       <TableHead className="text-right">7d Regr</TableHead>
+                      <TableHead
+                        className="text-right"
+                        title="7-day line churn % on merged output; fix churn is the fix-induced subset; unfinalized rows are flagged"
+                        data-testid="evals-worker-churn-col"
+                      >
+                        7d Churn %
+                      </TableHead>
                       <TableHead className="text-right">Med Merge</TableHead>
                       <TableHead className="text-right">TTFT p50</TableHead>
                       <TableHead className="text-right">Decode TPS</TableHead>
@@ -677,6 +718,34 @@ export function FleetEvalsView({
                         <TableHead className="text-right">TTFT p50 / p90</TableHead>
                         <TableHead className="text-right">Decode TPS</TableHead>
                         <TableHead className="text-right">Cache %</TableHead>
+                        <TableHead
+                          className="text-right"
+                          title="7-day line churn % across lead-overseen merged output (fix churn + coverage on hover)"
+                          data-testid="evals-lead-churn-col"
+                        >
+                          7d Churn %
+                        </TableHead>
+                        <TableHead
+                          className="text-right"
+                          title="Post-merge defect escape rate (hover for lead/companion HOLD breakdown)"
+                          data-testid="evals-lead-defect-escape-col"
+                        >
+                          Defect Escape %
+                        </TableHead>
+                        <TableHead
+                          className="text-right"
+                          title="Share of lead calls running inline builds/tests/edits/heavy greps"
+                          data-testid="evals-lead-ic-drift-col"
+                        >
+                          IC-Drift %
+                        </TableHead>
+                        <TableHead
+                          className="text-right"
+                          title="Founder steering interventions per 10 merged Beads (kickoffs excluded)"
+                          data-testid="evals-lead-founder-steers-col"
+                        >
+                          Founder Steers / 10
+                        </TableHead>
                         <TableHead className="text-right">4xx/5xx %</TableHead>
                         <TableHead className="text-right">Tok / Turn</TableHead>
                         {showLeadCost && <TableHead className="text-right">Cost</TableHead>}
@@ -685,6 +754,7 @@ export function FleetEvalsView({
                     <TableBody>
                       {leads.map((l) => {
                         const errTone = errorRateTone(l.error_rate)
+                        const leadChurnCov = churnCoverage(l)
                         const speedPct = l.decode_tps_p50
                           ? Math.max(8, Math.min(100, Math.round((l.decode_tps_p50 / 240) * 100)))
                           : 0
@@ -738,6 +808,61 @@ export function FleetEvalsView({
                             </TableCell>
                             <TableCell className="text-right font-mono text-xs text-foreground tabular-nums">
                               {formatPct(l.cache_hit_pct)}
+                            </TableCell>
+                            <TableCell
+                              className="text-right font-mono text-xs tabular-nums"
+                              data-testid="evals-lead-churn"
+                            >
+                              <span
+                                className={toneToTextClass(churnTone(l.churn_7d_pct))}
+                                title={formatChurnDetail(l)}
+                              >
+                                {formatPct(l.churn_7d_pct)}
+                              </span>
+                              {leadChurnCov.finalized === false && leadChurnCov.label && (
+                                <Badge
+                                  variant="attn"
+                                  className="ml-1.5 text-[10px]"
+                                  title={formatChurnDetail(l)}
+                                >
+                                  {leadChurnCov.label}
+                                </Badge>
+                              )}
+                            </TableCell>
+                            <TableCell
+                              className="text-right font-mono text-xs tabular-nums"
+                              data-testid="evals-lead-defect-escape"
+                              title={leadDefectEscapeDetail(l)}
+                            >
+                              <span
+                                className={toneToTextClass(
+                                  defectEscapeTone(l.lead_defect_escape_rate),
+                                )}
+                              >
+                                {formatRatePct(l.lead_defect_escape_rate)}
+                              </span>
+                            </TableCell>
+                            <TableCell
+                              className="text-right font-mono text-xs tabular-nums"
+                              data-testid="evals-lead-ic-drift"
+                              title={leadIcDriftDetail(l)}
+                            >
+                              <span className={toneToTextClass(icDriftTone(l.ic_drift_call_ratio))}>
+                                {formatRatePct(l.ic_drift_call_ratio)}
+                              </span>
+                            </TableCell>
+                            <TableCell
+                              className="text-right font-mono text-xs tabular-nums"
+                              data-testid="evals-lead-founder-steers"
+                              title={leadFounderSteeringDetail(l)}
+                            >
+                              <span
+                                className={toneToTextClass(
+                                  founderSteerTone(l.founder_steering_per_10_beads),
+                                )}
+                              >
+                                {formatSteersPer10(l.founder_steering_per_10_beads)}
+                              </span>
                             </TableCell>
                             <TableCell className="text-right font-mono text-xs tabular-nums">
                               <span className={toneToTextClass(errTone)}>

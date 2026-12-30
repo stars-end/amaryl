@@ -108,6 +108,7 @@ excluded from rate denominators instead of being coerced to `0` / `0.0` / `false
 | `regressions_7d` | absent = `0` | known only when reported or `regressions_7d_finalized: true`; otherwise pending |
 | Worker `first_pass_pct`, `ci_fail_rate`, `regressions_7d`, `rework_tax_avg`, latency fields | absent = `0` / derived | `null` when no evidence; pending counts (`first_pass_pending`, `ci_pending`, `regressions_pending`) surface on every worker row |
 | Summary `worker_first_pass_pct` | denominator = merged | denominator = merged minus pending outcomes (`first_pass_pending`) |
+| Quality metrics (`churn_*`, `lead_defect_escape_rate`, `ic_drift_call_ratio`, `founder_steering_per_10_beads`, hold/escape counts, unknown flags) | absent = `0` / omitted | absent or `null` stays `null`; unfinalized churn rows stay `null` and are surfaced as coverage, never `0` / `0.0` / `false` |
 
 Ledger rows opt into the versioned semantics per row via `schema_version: 2` (the shape
 `yolo-eval` emits); mixed documents may contain both legacy and versioned rows.
@@ -125,6 +126,39 @@ banners.
 | `pairing` | `sessions.{lead,agy,worker}` each with `sessions`, `turns_total`, `duration_s_total`, optional `unknown_event_count`. Turns/time across the paired lead + agy + worker harnesses, never dollars; any unknown count stays `null`. |
 | `coverage` | `repos_declared`, `repos_covered`, `pending_unknown`, `repos[]` (`repo`, `pr_count`/`prs`, `covered`, `pending_unknown`, `reason`). Amaryl derives coverage banners from data — repo names are never hard-coded. |
 | `sources` / `warnings` | Optional projection-level diagnostics, surfaced verbatim as strings. |
+| `quality` | Optional quality rollup block (additive): `schema`, `layers[]`, `window`, `status`, `fleet` (quality metric object), and keyed maps `by_repo`, `by_lead`, `by_lead_model`, `by_worker_model` (each value a quality metric object). Known metric keys are normalized; unknown keys are dropped and explicit nulls are preserved. A window-level `quality` block takes precedence over a top-level one. |
+
+### Quality metrics (additive, null-preserving)
+
+Amaryl passes through upstream yolo-eval quality metrics on existing worker and lead
+records without breaking legacy payloads. Every known quality key is always present on
+normalized worker rows, worker rollups, and lead rows; when the producer omits a value (or
+sends `null`), the field stays `null` and the UI renders `—` instead of `0` / `0.0%`.
+
+Worker fields (`workers[]` and `workers[].by_repo[]`):
+
+| Field | Type | Notes |
+| --- | --- | --- |
+| `churn_3d_pct`, `churn_3d_fix_pct`, `churn_7d_pct`, `churn_7d_fix_pct` | number or null | Line churn % and fix-induced subset over the 3d/7d window. |
+| `churn_3d_finalized_rows`, `churn_7d_finalized_rows` | integer or null | Finalized churn rows backing the percentages; unfinalized coverage is surfaced separately from the value. |
+| `lead_defect_escape_rate` | number or null | Rate `0..1` of post-merge defects escaping review. |
+| `ic_drift_call_ratio` | number or null | Rate `0..1` of lead calls running inline builds/tests/edits/heavy greps. |
+| `founder_steering_per_10_beads` | number or null | Founder steering interventions per 10 merged tasks (kickoffs excluded). |
+| `lead_hold_catches_total`, `companion_hold_catches_total` | integer or null | HOLD catch counts by reviewer role. |
+| `post_merge_escape_unknown` | boolean or null | True when post-merge escape outcome is unknown. |
+
+Lead fields (`leads[]`): the worker quality fields above plus `lead_hold_rate`,
+`companion_hold_rate`, `lead_review_verdicts_total`, `companion_review_verdicts_total`,
+`escaped_beads`, `total_defect_beads`, `merged_beads`, `steered_beads`,
+`founder_steering_count`, `founder_kickoff_count`, and
+`founder_steering_unknown_merged`. When multiple producer summary records combine into one
+lead model, counts are summed, rate/churn metrics are weighted by their relevant
+denominator, and boolean flags are conservative (`true` if any record is `true`, `false`
+only if all records are `false`, otherwise `null`).
+
+Fleet-level worker churn uses `quality.by_worker_model[model]` when present, while
+`workers[].by_repo[]` keeps each raw per-repo producer value. The `quality` block itself is
+returned on the snapshot as normalized data (or `null`).
 
 ### Snapshot additions (`/api/evals`)
 
@@ -138,6 +172,8 @@ Every snapshot includes (null/empty when the producer does not supply them):
 - `behavioral_findings` — content-free scanner counts + source coverage (or `null`).
 - `pairing` — paired turns/time by harness role (or `null`).
 - `coverage` — normalized repo coverage (or `null`); `projection_warnings[]`.
+- `quality` — normalized optional quality rollup block (or `null`); additive fields on
+  `workers[]`, `workers[].by_repo[]`, and `leads[]` stay `null` when absent.
 
 The four `sources.ledger` / `sources.summary` / `sources.routing` keys keep their existing
 shape; `sources.summary` additionally reports `projection_sections` availability via the

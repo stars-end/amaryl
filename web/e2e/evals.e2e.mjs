@@ -39,6 +39,37 @@ const VIEWPORTS = [
 ]
 
 const OPTIONAL_MISSING = ['weekly_report', 'founder_questions', 'pairing', 'lead_overhead', 'clobber_events']
+const QUALITY_KEYS = [
+  'churn_3d_pct',
+  'churn_3d_fix_pct',
+  'churn_7d_pct',
+  'churn_7d_fix_pct',
+  'churn_3d_finalized_rows',
+  'churn_7d_finalized_rows',
+  'lead_defect_escape_rate',
+  'ic_drift_call_ratio',
+  'founder_steering_per_10_beads',
+  'lead_hold_catches_total',
+  'companion_hold_catches_total',
+  'lead_review_verdicts_total',
+  'companion_review_verdicts_total',
+  'lead_hold_rate',
+  'companion_hold_rate',
+  'escaped_beads',
+  'total_defect_beads',
+  'merged_beads',
+  'steered_beads',
+  'founder_steering_count',
+  'founder_kickoff_count',
+  'founder_steering_unknown_merged',
+  'post_merge_escape_unknown',
+]
+const stripQuality = (row) => {
+  const copy = { ...row }
+  for (const key of QUALITY_KEYS) delete copy[key]
+  if (Array.isArray(copy.by_repo)) copy.by_repo = copy.by_repo.map(stripQuality)
+  return copy
+}
 
 const browser = await chromium.launch()
 const errors = []
@@ -99,11 +130,25 @@ const activeMissingPayload = {
     },
   ],
 }
+const legacyPayload = {
+  ...unproducedPayload,
+  quality: null,
+  workers: unproducedPayload.workers.map((worker, index) => {
+    const copy = stripQuality(worker)
+    if (index === 1) {
+      // Partial producer: explicitly null quality fields must render dashes, never 0.
+      for (const key of QUALITY_KEYS) copy[key] = null
+    }
+    return copy
+  }),
+  leads: unproducedPayload.leads.map(stripQuality),
+}
 const STATES = [
   { key: 'unproduced', payload: unproducedPayload },
   { key: 'genuine-error', payload: genuinePayload },
   { key: 'stale-summary', payload: stalePayload },
   { key: 'active-missing', payload: activeMissingPayload },
+  { key: 'legacy-null', payload: legacyPayload },
 ]
 
 async function openEvals(viewport, payload) {
@@ -150,9 +195,9 @@ for (const { width, height, tag } of VIEWPORTS) {
 
       const banners = page.locator('[data-testid="evals-coverage-banners"]')
       const bannerCount = await banners.count()
-      if (state.key === 'unproduced') {
-        if (bannerCount !== 0) fail(`${tag} unproduced: amber coverage banner should not render`)
-        else log(`${tag} unproduced: no placeholder chrome, active sections visible, no amber banner`)
+      if (state.key === 'unproduced' || state.key === 'legacy-null') {
+        if (bannerCount !== 0) fail(`${tag} ${state.key}: amber coverage banner should not render`)
+        else log(`${tag} ${state.key}: no placeholder chrome, active sections visible, no amber banner`)
       } else if (state.key === 'active-missing') {
         if (bannerCount !== 1) fail(`${tag} active-missing: expected the amber coverage banner, got ${bannerCount}`)
         else if (!(await banners.isVisible())) fail(`${tag} active-missing: amber coverage banner not visible`)
@@ -183,6 +228,90 @@ for (const { width, height, tag } of VIEWPORTS) {
             fail(`${tag} stale-summary: stale warning text missing: ${bannerText}`)
           } else log(`${tag} stale-summary: stale warning visible, no placeholder chrome`)
         }
+      }
+
+      // Quality columns + repo breakdown: populated values on the fixture, dashes on legacy/null rows.
+      for (const col of [
+        'evals-worker-churn-col',
+        'evals-lead-churn-col',
+        'evals-lead-defect-escape-col',
+        'evals-lead-ic-drift-col',
+        'evals-lead-founder-steers-col',
+      ]) {
+        if ((await page.locator(`[data-testid="${col}"]`).count()) !== 1) {
+          fail(`${tag} ${state.key}: missing quality column ${col}`)
+        }
+      }
+      const byRepoButton = page.getByRole('button', { name: 'By repo' })
+      if ((await byRepoButton.count()) !== 1) {
+        fail(`${tag} ${state.key}: By repo breakdown button missing`)
+      } else {
+        await byRepoButton.click()
+        await page.locator('tr', { hasText: 'repo-alpha' }).waitFor({ state: 'visible', timeout: 4000 })
+      }
+      const workerChurn = page.locator('[data-testid="evals-worker-churn"]')
+      const leadChurn = page.locator('[data-testid="evals-lead-churn"]').first()
+      const leadDefect = page.locator('[data-testid="evals-lead-defect-escape"]').first()
+      const leadDrift = page.locator('[data-testid="evals-lead-ic-drift"]').first()
+      const leadSteers = page.locator('[data-testid="evals-lead-founder-steers"]').first()
+      const repoAlphaChurn = page.locator('tr', { hasText: 'repo-alpha' }).locator('[data-testid="evals-worker-churn"]').first()
+      const repoBetaChurn = page.locator('tr', { hasText: 'repo-beta' }).locator('[data-testid="evals-worker-churn"]').first()
+      const cleanText = async (locator) => (await locator.innerText()).replace(/\s+/g, ' ').trim()
+      if (state.key === 'legacy-null') {
+        const cells = [
+          ['worker churn', workerChurn.first()],
+          ['repo-alpha churn', repoAlphaChurn],
+          ['repo-beta churn', repoBetaChurn],
+          ['lead churn', leadChurn],
+          ['lead defect escape', leadDefect],
+          ['lead IC drift', leadDrift],
+          ['lead founder steers', leadSteers],
+        ]
+        for (const [label, locator] of cells) {
+          const text = await cleanText(locator)
+          if (text !== '—' || /\d|%/.test(text)) {
+            fail(`${tag} legacy-null: ${label} should render only a dash, got ${JSON.stringify(text)}`)
+          }
+        }
+        log(`${tag} legacy-null: legacy/missing quality fields render dashes, no 0% coercion`)
+      } else {
+        const modelChurnText = await cleanText(workerChurn.first())
+        if (!/11\.4%/.test(modelChurnText) || !/fix 1\.9%/.test(modelChurnText) || !/14\/16 finalized/.test(modelChurnText)) {
+          fail(`${tag} ${state.key}: worker churn cell missing expected values: ${modelChurnText}`)
+        }
+        const modelChurnTitle = await workerChurn.first().locator('[title]').first().getAttribute('title')
+        if (modelChurnTitle !== '7d line churn 11.4% · fix churn 1.9% · 14/16 rows finalized') {
+          fail(`${tag} ${state.key}: worker churn hover detail wrong: ${modelChurnTitle}`)
+        }
+        const alphaText = await cleanText(repoAlphaChurn)
+        if (!/9\.8%/.test(alphaText) || !/fix 1\.2%/.test(alphaText)) {
+          fail(`${tag} ${state.key}: repo-alpha churn row missing expected values: ${alphaText}`)
+        }
+        const betaText = await cleanText(repoBetaChurn)
+        if (!/14\.2%/.test(betaText) || !/fix 3\.1%/.test(betaText) || !/5\/7 finalized/.test(betaText)) {
+          fail(`${tag} ${state.key}: repo-beta churn row missing expected values: ${betaText}`)
+        }
+        if ((await cleanText(leadChurn)) !== '12.8%') {
+          fail(`${tag} ${state.key}: lead churn cell wrong: ${await cleanText(leadChurn)}`)
+        }
+        if ((await cleanText(leadDefect)) !== '8.0%') {
+          fail(`${tag} ${state.key}: lead defect escape cell wrong: ${await cleanText(leadDefect)}`)
+        }
+        const defectTitle = await leadDefect.getAttribute('title')
+        if (!/Defect escape 8\.0% · lead HOLD 3 \(20\.0%\) · companion HOLD 1 \(10\.0%\) · escaped 2\/6/.test(defectTitle || '')) {
+          fail(`${tag} ${state.key}: lead defect escape breakdown wrong: ${defectTitle}`)
+        }
+        if ((await cleanText(leadDrift)) !== '6.0%') {
+          fail(`${tag} ${state.key}: lead IC drift cell wrong: ${await cleanText(leadDrift)}`)
+        }
+        if ((await cleanText(leadSteers)) !== '1.3') {
+          fail(`${tag} ${state.key}: lead founder steers cell wrong: ${await cleanText(leadSteers)}`)
+        }
+        const steersTitle = await leadSteers.getAttribute('title')
+        if (!/steered 3\/25 · kickoffs excluded \(1\)/.test(steersTitle || '')) {
+          fail(`${tag} ${state.key}: lead founder steering breakdown wrong: ${steersTitle}`)
+        }
+        log(`${tag} ${state.key}: quality columns, hover breakdowns, and repo churn rows render`)
       }
 
       const overflow = await page.evaluate(() => {
