@@ -3080,8 +3080,10 @@ const server = createServer(async (req, res) => {
         id === strategyFixture.slowDetailId &&
         strategyFixture.slowDetailMs > 0
       ) {
-        const delayMs = strategyFixture.slowDetailMs
-        await new Promise((resolve) => setTimeout(resolve, delayMs))
+        const waitMs = Math.min(Math.max(Number(strategyFixture.slowDetailMs) || 0, 0), 10000)
+        for (let waited = 0; waited < waitMs; waited += 25) {
+          await new Promise((resolve) => setTimeout(resolve, 25))
+        }
       }
       const strategyDetail = strategyDetailFor(id)
       if (strategyDetail?.unavailable) return json(res, { detail: 'Fixture: issue detail unavailable' }, 404)

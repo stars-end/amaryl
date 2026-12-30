@@ -1065,15 +1065,15 @@ describe('strategy read-only boundaries in issue detail model', () => {
       blocks: [],
     }
     const urls = extractEvidenceLinks(detail).map((link) => link.url)
-    assert.equal(urls.includes('https://example.com/visible-pr/1'), true)
-    assert.equal(urls.includes('https://example.com/note-safe'), true)
+    assert.equal(urls.some((u) => u === 'https://example.com/visible-pr/1'), true)
+    assert.equal(urls.some((u) => u === 'https://example.com/note-safe'), true)
     for (const forbidden of [
       'https://example.com/binding-leak',
       'https://example.com/locator-leak',
       'https://example.com/root-ref-leak',
       'https://example.com/token-leak',
     ]) {
-      assert.equal(urls.includes(forbidden), false, `evidence must not include ${forbidden}`)
+      assert.equal(urls.some((u) => u === forbidden), false, `evidence must not include ${forbidden}`)
     }
   })
 })

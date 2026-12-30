@@ -1007,7 +1007,7 @@ const sameMap = (a, b) => {
           !facts.blockedByLabel &&
           !facts.blocksLabel &&
           facts.description.includes('Safe description note.') &&
-          facts.description.includes('https://github.com/example/fixture/pull/12') &&
+          (facts.description.match(/https?:\/\/[^\s"'<>)]+/g) || []).some((url) => url === 'https://github.com/example/fixture/pull/12') &&
           facts.description.includes('[redacted]') &&
           metadataSensitiveOk
         if (!boundaryOk) {
