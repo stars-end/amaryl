@@ -388,7 +388,8 @@ jobs:
     if: github.event_name != 'schedule'
     needs: [changes, web-build]
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # The e2e shards run ~9-11 minutes with the workspaces gate; keep headroom.
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
