@@ -38,13 +38,17 @@ shell) and only with these read-only subcommands:
 - `resume <record-id> --json`
 - `resume <record-id> --json --since-revision <N>`
 - `participants <topic-id> --json`
+- `catchup <topic-id> --json` and `catchup <topic-id> --checkpoint <N> --json`
+- `obligations --json` and `obligations <topic-id> --json`
+- `collaborator --json` and `collaborator <role> --json`
 
-Record and topic ids are validated before invocation. Any other subcommand,
-extra positional argument, non-integer or negative `since_revision`, or
-unconfigured helper is rejected. The helper is never asked to mutate, invite,
-send, bind or approve anything. Overview runs `list` and `voices` concurrently
-and then `resume` for each discovered home concurrently; each call is bounded
-by `timeout_seconds`.
+Record, topic and role ids are validated before invocation. Any other
+subcommand, extra positional argument, unsupported `since_revision`,
+non-integer or negative checkpoint, or unconfigured helper is rejected. The
+helper is never asked to mutate, invite, send, bind or approve anything.
+Overview runs `list` and `voices` concurrently and then `resume` for each
+discovered home concurrently, plus one `obligations` and one `collaborator`
+call per discovered role; each call is bounded by `timeout_seconds`.
 
 ## Endpoints
 
@@ -74,6 +78,17 @@ Runs `list --json`, `voices --json` and `resume <home-id> --json` per home.
   `missing_first_takes`.
 - `preference` is `recorded` when the helper supports it, otherwise an explicit
   `unknown` or `not_recorded` status.
+- `collaborators`: one permanent collaborator per discovered role with
+  `role`, `display`, `slot`, `agent`, `harness`, honest `state`,
+  `available`/`reason`, current and replaced `conversation_history`,
+  retained `positions`, `open_obligations`, `open_questions`, `evidence`,
+  and a capability record. `capability` is one of `board-only`,
+  `open original`, `attach existing`, `continue in Amaryl` or
+  `unavailable`; `live_chat_enabled` is always `false` until a harness is
+  verified for managed hosting, and a failed collaborator projection degrades
+  to `unavailable` with native handoff instructions instead of fabricating a
+  conversation or link. Raw session ids, root refs, transcripts and locators
+  are never forwarded.
 
 If the helper fails for one home `resume` call, that home is still returned with
 `available: false`, a safe `reason` and `state: unavailable`. If `list` or
@@ -104,6 +119,19 @@ Normalized top-level fields:
   `summary`, `revision`, `actor`, `model`, `at`, `first_takes`,
   `first_take_roles`, `missing_first_takes`, `relayed` and `complete`.
 - `memberships`, `invitations`, `invitation_state`.
+- `forum`: the read-only forum projection built from `resume`,
+  `catchup`, `obligations` and `participants`. It carries
+  `original_question`, `current_synthesis` with `through_revision`,
+  `revisions_since_checkpoint`/`captures_since_checkpoint`/
+  `syntheses_since_checkpoint` and `post_synthesis_changes`,
+  `dissent`/`disagreements`, `calls_for_evidence`,
+  `unanswered_obligations` (who still owes a reply), `role_states`,
+  `authoritative_decisions`, `linked_outcomes` (including linked
+  experiments and implementations), `late_corrections`, cursor/state hash and
+  read-only flags. `available: false` with a safe reason keeps the rest of the
+  topic intact. Helper-only fields such as session ids, transcripts, root refs
+  and locators are dropped, and `live_chat_enabled` is never trusted from the
+  helper.
 - `approval` is always `null` and `approval_asserted` is always `false`;
   helper approval hints are never forwarded as approval state.
 
@@ -173,8 +201,9 @@ request validation errors (400/422) because no helper is called for them.
 ## Web destination (`#/strategy`)
 
 The web app exposes the Strategy destination as a first-class top-level route,
-read-only and projection-only. It never writes, enrolls, sends, tracks, or
-caches live owners, statuses or gates.
+read-only and projection-only. It never writes, enrolls, sends or tracks, and
+never persists live owners, statuses or gates in browser storage; only the
+in-memory shared GET cache holds a response while its consumers are mounted.
 
 ### Routes
 
@@ -208,10 +237,11 @@ phone-friendly.
 
 ### Overview
 
-`web/src/views/StrategyView.tsx` owns fetch/loading/error/unavailable/empty
-state and refetches `/api/strategy/overview` (`cache: 'no-store'`) whenever the
-Overview tab is revisited; it clears data when leaving Overview and never
-stores live strategy payloads in `localStorage`. The presentational
+`web/src/views/StrategyView.tsx` reads `/api/strategy/overview`
+(`cache: 'no-store'`) through the shared in-memory GET cache in
+`web/src/components/strategy/strategyReadCache.ts`: consumers of the same key
+share one in-flight GET, revisiting a section refreshes it, and nothing is
+written to `localStorage` or `sessionStorage`. The presentational
 `web/src/components/strategy/StrategyOverview.tsx` renders the pure projection
 from `web/src/components/strategy/strategyModel.ts`:
 
@@ -234,6 +264,13 @@ from `web/src/components/strategy/strategyModel.ts`:
 - Sensitive tokens (session ids, binding aliases, `root_ref` values, paths and
   credential-shaped strings) are redacted before rendering; raw locators are
   never displayed.
+- Permanent collaborators render as read-only cards with their current
+  conversation, replaceable conversation history, retained positions, open
+  questions, unanswered obligations and an honest capability badge
+  (`board-only`, `open original`, `attach existing`, `continue in Amaryl` or
+  `unavailable`) plus native handoff instructions. Managed live chat is never
+  enabled here: cards expose no buttons or anchors, and unavailable
+  projections say so instead of faking a deep link or session.
 - No write, enroll or send controls exist; every request from the destination
   is a GET.
 
@@ -285,6 +322,29 @@ honestly, malformed/ambiguous entries are flagged and never treated as
 agreement, unavailable topics render an unavailable state, and sensitive text
 reuses the shared `redactSensitiveText` and `capturePositionLabel`
 sanitizers.
+
+The reader also renders the forum readback: original question, current forum
+synthesis with its through-revision, changes since the checkpoint (including
+late corrections and post-synthesis changes), dissent and disagreements, calls
+for evidence, who still owes a reply, role states, authority references with
+only `http://`/`https://` links, and linked outcomes (decisions, experiments
+and implementations). When the forum projection is unavailable the reader
+states that honestly and keeps the rest of the topic. The forum section stays
+read-only with no buttons and never renders raw session, transcript, root-ref
+or locator values.
+
+### Workspace panels
+
+`web/src/views/WorkspacePanels.tsx` composes configured workspaces and groups
+from the declarative workspace config, rendering strategy panels through the
+shared `StrategyView` sections (`strategy-overview`, `strategy-discussions`,
+`strategy-decisions`, `strategy-research`) and session panels through the
+shared `SessionCanvas`. Two strategy panels in one workspace (for example an
+Overview and a Discussions panel) share one overview GET through
+`strategyReadCache`, so a topic or collaborator referenced from multiple
+workspaces is not duplicated into a second renderer or separate state tree.
+Switching panels or reloading a workspace never prompts, enrolls, mutates
+execution pins or issues non-GET requests.
 
 ### Compare participants
 
@@ -379,14 +439,18 @@ rows and an unavailable linked record), `XD-106` (relative source), `XD-107`
 (unknown status) and a malformed entry, while `index_mode=empty|malformed|unavailable|unconfigured`
 exercise honest empty and unavailable states. `topic_mode=populated|nosynthesis|ambiguous|unavailable`
 and `delta=1` exercise the topic reader states and the revision-4 delta; topic
-aliases map Issues topic entries to the same reader fixtures.
+aliases map Issues topic entries to the same reader fixtures. The same fixtures
+serve `forum` readback, permanent `collaborators` (board-only and unavailable
+capability states) and `POST /__fixture/workspaces?action=configure` for
+config-driven workspace panels.
 
 - Unit tests: `web/tests/strategyRoute.test.ts` (route parsing/serialization and
   manifest), `web/tests/strategyOverview.test.ts` (pairing states, historical
   authorship, preference normalization and rendered markup),
   `web/tests/strategyDiscussions.test.ts` (discussions aggregation/search/filter/
   checkpoint projection, topic reader/decision matching, compare takes,
-  disagreement/convergence/missing, closed non-dispatch wording and hash query)
+  disagreement/convergence/missing, closed non-dispatch wording, hash query,
+  forum and collaborator readback projections and the shared GET cache)
   and `web/tests/strategyDecisions.test.ts` (index normalization, accepted vs
   superseded vs proposal separation, all five dispositions, unknown/relative
   source handling, linked-record states and entry focus). Backend parsing is
@@ -394,12 +458,14 @@ aliases map Issues topic entries to the same reader fixtures.
   validated `reference_bead`).
 - Behavioural gates: `web/e2e/strategyDestination.e2e.mjs` (appended to
   `web/e2e/run.mjs`) covers direct routes/back-forward, desktop and phone
-  navigation, populated pairing states, discussions list/search/filters/
-  checkpoint catch-up, topic reader direct URLs/refresh delta/tabs/keyboard and
-  honest states, compare within/across domains and phone stacking, Decisions
-  and Research (fresh index read, dispositions, unknowns, linked records,
-  empty/partial/malformed/unavailable recovery, keyboard tabs and Issues
-  direct entries to the same reader), every fixture mode, zero write controls,
+  navigation, populated pairing states, collaborator capability badges/native
+  handoff/history with zero controls, discussions list/search/filters/
+  checkpoint catch-up, topic reader direct URLs/refresh delta/tabs/keyboard,
+  forum readback and honest states, compare within/across domains and phone
+  stacking, Decisions and Research (fresh index read, dispositions, unknowns,
+  linked records, empty/partial/malformed/unavailable recovery, keyboard tabs
+  and Issues direct entries to the same reader), config-driven workspace
+  panels sharing one overview GET, every fixture mode, zero write controls,
   zero non-GET requests, zero console errors and review PNGs at 3440x1440,
   1440x900 and 390x844 (`strategy-destination`, `strategy-discussions`,
   `strategy-topic`, `strategy-compare`, `strategy-decisions` and
