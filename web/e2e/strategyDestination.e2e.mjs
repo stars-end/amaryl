@@ -18,14 +18,27 @@
  *      viewpoints, historical authorship preserved (model/thread replacement
  *      never rewrites old contributions or viewpoints), open requests and
  *      preference states with the not-consent caveat;
- *   4. modes: unknown, mismatch, stale, unbound, unavailable and empty stay
+ *   4. discussions: one entry per question under every linked home, alias/title
+ *      search, domain/participant/mode/open-request/activity filters, honest
+ *      empty/unavailable states and in-memory checkpoint catch-up;
+ *   5. topic reader: direct #/strategy/discussions/<topic-id> URLs, ?since=N
+ *      checkpoint deltas, refresh delta with no checkpoint, synthesis, distinct
+ *      first pass vs informed follow-up, guest/relay provenance, dissent,
+ *      questions, evidence, decisions index matches, history, closed
+ *      non-dispatch never settled/decided, unavailable/nosynthesis/ambiguous
+ *      honesty and keyboard tabs;
+ *   6. compare: within/across domains, every take kept with provenance,
+ *      disagreement/convergence/missing first takes, synthesis version links,
+ *      desktop side-by-side and phone stacked layout;
+ *   7. modes: unknown, mismatch, stale, unbound, unavailable and empty stay
  *      honest and distinct from live; switching fixture state and revisiting
  *      Overview fetches fresh live data (no cached owners/status/gates);
- *   5. read-only: zero write controls in the destination, zero non-GET requests
+ *   8. read-only: zero write controls in the destination, zero non-GET requests
  *      across the whole run, zero browser console/page errors, and no sensitive
  *      session/root/binding values rendered;
- *   6. review PNGs at 3440x1440, 1440x900 and 390x844 in SHOTS_DIR
- *      (strategy-destination-<WxH>.png).
+ *   9. review PNGs at 3440x1440, 1440x900 and 390x844 in SHOTS_DIR
+ *      (strategy-destination-<WxH>.png, strategy-discussions-<WxH>.png,
+ *      strategy-topic-<WxH>.png, strategy-compare-<WxH>.png).
  */
 import { chromium } from 'playwright'
 import { existsSync, mkdirSync, statSync } from 'node:fs'
@@ -43,8 +56,12 @@ const fail = (msg) => {
 const log = (msg) => console.log('  ok ' + msg)
 
 const reset = () => fetch(BASE + '/__fixture/reset', { method: 'POST' })
-const setStrategyDest = (mode = 'populated') =>
-  fetch(`${BASE}/__fixture/strategy-destination?mode=${encodeURIComponent(mode)}`, { method: 'POST' })
+const setStrategyDest = (mode = 'populated', options = {}) => {
+  const params = new URLSearchParams({ mode })
+  if (options.topicMode) params.set('topic_mode', options.topicMode)
+  if (options.delta != null) params.set('delta', options.delta ? '1' : '0')
+  return fetch(`${BASE}/__fixture/strategy-destination?${params}`, { method: 'POST' })
+}
 
 const settle = async (page) => {
   await page.evaluate(async () => {
@@ -202,9 +219,12 @@ const FORBIDDEN = [
   'ses_fixture_dest_focus_must_not_render',
   'fixture_dest_focus_must_not_render',
   'ses_fixture_dest_participant_must_not_render',
+  'ses_fixture_dest_topic_must_not_render',
   'fixture-dest-root-ref-must-not-render',
   'fixture-dest-binding-alias-must-not-render',
   'fixture-related-token',
+  '/var/fixture/secret',
+  '/private/fixture/private',
   '/home/',
   '/Users/',
   'STRATEGY_BINDING',
@@ -221,20 +241,96 @@ async function assertReadOnly(page, tag) {
   const audit = await page.evaluate(() => {
     const view = document.querySelector('[data-testid="strategy-view"]')
     if (!view) return { missing: true }
-    const controls = [...view.querySelectorAll('input, textarea, select, form')].map((el) => el.tagName.toLowerCase())
+    const controls = [...view.querySelectorAll('input, textarea, select, form')]
+      .filter((el) => {
+        const tag = el.tagName.toLowerCase()
+        if (tag === 'input' || tag === 'select') return el.getAttribute('data-readonly-filter') !== 'true'
+        return true
+      })
+      .map((el) => {
+        const testId = el.getAttribute('data-testid')
+        return el.tagName.toLowerCase() + (testId ? `:${testId}` : '')
+      })
+    const filterControls = [...view.querySelectorAll('[data-readonly-filter="true"]')].map((el) => {
+      const tag = el.tagName.toLowerCase()
+      const testId = el.getAttribute('data-testid')
+      return tag + (testId ? `:${testId}` : '')
+    })
     const buttons = [...view.querySelectorAll('button')].map((el) =>
       ((el.getAttribute('aria-label') || el.textContent || '') + '').replace(/\s+/g, ' ').trim(),
     )
     const risky = buttons.filter((label) => /\b(bind|enroll|send|write|save|delete|remove|approve|reject|submit|answer|launch)\b/i.test(label))
     const overviewButtons = [...document.querySelectorAll('[data-testid="strategy-overview"] button')].length
-    return { missing: false, controls, buttons, risky, overviewButtons }
+    return { missing: false, controls, filterControls, buttons, risky, overviewButtons }
   })
   if (audit.missing) fail(`${tag}: strategy view missing for read-only audit`)
   else if (audit.controls.length) fail(`${tag}: strategy view contains write controls: ${audit.controls.join(', ')}`)
   else if (audit.risky.length) fail(`${tag}: strategy view contains bind/enroll/send/write controls: ${audit.risky.join(' | ')}`)
   else if (audit.overviewButtons > 0) fail(`${tag}: overview contains ${audit.overviewButtons} button(s); it must be read-only`)
-  else log(`${tag}: read-only destination has no write/bind/enroll/send controls`)
+  else log(`${tag}: read-only destination has no write/bind/enroll/send controls${audit.filterControls.length ? ` (read-only filters: ${audit.filterControls.length})` : ''}`)
 }
+
+async function waitDiscussionsReady(page, tag, expectedCount = 4) {
+  const ok = await page
+    .waitForFunction(
+      (count) => {
+        if (!document.querySelector('[data-testid="strategy-discussions"]')) return false
+        const entries = [...document.querySelectorAll('[data-testid="strategy-discussion-entry"]')]
+        return entries.length === count && entries.every((entry) => entry.getAttribute('data-state') === 'ready')
+      },
+      expectedCount,
+      { timeout: 10000 },
+    )
+    .then(() => true)
+    .catch(() => false)
+  if (!ok) fail(`${tag}: discussions did not settle into ${expectedCount} ready entries`)
+  return ok
+}
+
+async function waitReaderReady(page, tag) {
+  const ok = await page
+    .waitForFunction(
+      () => {
+        if (document.querySelector('[data-testid="strategy-topic-loading"]')) return false
+        return !!(
+          document.querySelector('[data-testid="strategy-topic-reader"]') ||
+          document.querySelector('[data-testid="strategy-topic-unavailable"]') ||
+          document.querySelector('[data-testid="strategy-topic-error"]')
+        )
+      },
+      null,
+      { timeout: 10000 },
+    )
+    .then(() => true)
+    .catch(() => false)
+  if (!ok) fail(`${tag}: topic reader did not settle`)
+  return ok
+}
+
+const sameIds = (actual, expected) =>
+  actual.length === expected.length && expected.every((id) => actual.includes(id))
+
+const discussionFacts = (page) =>
+  page.evaluate(() => {
+    const clean = (value) => (value || '').replace(/\s+/g, ' ').trim()
+    return {
+      count: clean(document.querySelector('[data-testid="strategy-discussion-count"]')?.textContent),
+      entries: [...document.querySelectorAll('[data-testid="strategy-discussion-entry"]')].map((entry) => ({
+        id: entry.getAttribute('data-topic-id'),
+        state: entry.getAttribute('data-state'),
+        homes: entry.getAttribute('data-homes') || '',
+        modes: entry.getAttribute('data-modes') || '',
+        openRequest: entry.getAttribute('data-open-request'),
+        activity: entry.getAttribute('data-activity'),
+        revision: entry.getAttribute('data-revision'),
+        stateLabel: clean(entry.querySelector('[data-testid="strategy-discussion-state"]')?.textContent),
+        checkpoint: clean(entry.querySelector('[data-testid="strategy-discussion-checkpoint"]')?.textContent),
+        catchup: clean(entry.querySelector('[data-testid="strategy-discussion-catchup"]')?.textContent),
+        text: clean(entry.textContent),
+      })),
+      filteredEmpty: !!document.querySelector('[data-testid="strategy-discussions-filtered-empty"]'),
+    }
+  })
 
 async function assertNoOverflow(page, tag) {
   const overflow = await page.evaluate(() => {
@@ -339,17 +435,52 @@ try {
       else log('routes-forward: browser Forward returns to Decisions')
     }
 
-    // Direct discussion topic route keeps the topic id and shows an honest placeholder.
+    // Direct discussion topic route keeps the topic id, skips the overview fetch and opens the read-only topic reader.
+    const overviewRequestsBeforeTopic = desktop.requests.overview
     await openStrategy(page, '#/strategy/discussions/fx-dest-topic-alpha', 'routes-topic-url')
     {
       const ok = await waitPanelSection(page, 'discussions')
+      await waitReaderReady(page, 'routes-topic-url')
       const facts = await tabFacts(page)
-      const placeholder = await page.locator('[data-testid="strategy-placeholder"]').first().getAttribute('data-topic-id').catch(() => null)
+      const topicId = await page
+        .locator('[data-testid="strategy-topic-reader"]')
+        .getAttribute('data-topic-id')
+        .catch(() => null)
+      const title = (await page.locator('[data-testid="strategy-topic-title"]').innerText().catch(() => '')).trim()
+      const header = (
+        (await page.locator('[data-testid="strategy-topic-reader"] header p').first().innerText().catch(() => '')) || ''
+      )
+        .replace(/\s+/g, ' ')
+        .trim()
+      const placeholders = await page.locator('[data-testid="strategy-placeholder"]').count()
       if (!ok || facts.hash !== '#/strategy/discussions/fx-dest-topic-alpha')
         fail(`routes-topic-url: direct topic route lost its hash (${facts.hash})`)
-      else if (placeholder !== 'fx-dest-topic-alpha')
-        fail(`routes-topic-url: topic placeholder did not keep topic id (${placeholder})`)
-      else log('routes-topic-url: #/strategy/discussions/<topic-id> loads directly with the topic id')
+      else if (topicId !== 'fx-dest-topic-alpha')
+        fail(`routes-topic-url: topic reader did not keep topic id (${topicId})`)
+      else if (
+        !title.includes('Discussion topic for domain-alpha') ||
+        !header.includes('fx-dest-alias-alpha') ||
+        placeholders !== 0
+      )
+        fail(`routes-topic-url: topic reader title/alias/placeholder wrong (${title} / ${header}, placeholders=${placeholders})`)
+      else if (desktop.requests.overview !== overviewRequestsBeforeTopic)
+        fail(
+          `routes-topic-url: direct topic load fetched overview (${overviewRequestsBeforeTopic}->${desktop.requests.overview})`,
+        )
+      else
+        log('routes-topic-url: #/strategy/discussions/<topic-id> loads directly into the topic reader without fetching overview')
+
+      await page.locator('[data-testid="strategy-topic-back"]').click()
+      await waitPanelSection(page, 'discussions')
+      const backReady = await waitDiscussionsReady(page, 'routes-topic-back')
+      const backHash = await page.evaluate(() => location.hash)
+      if (!backReady || backHash !== '#/strategy/discussions')
+        fail(`routes-topic-back: returning to the list failed (${backHash})`)
+      else if (desktop.requests.overview <= overviewRequestsBeforeTopic)
+        fail(
+          `routes-topic-back: returning to the list did not fetch overview (${overviewRequestsBeforeTopic}->${desktop.requests.overview})`,
+        )
+      else log('routes-topic-back: returning to the discussions list fetches the overview')
     }
 
     // Direct Decisions and Research URLs.
@@ -373,6 +504,7 @@ try {
         await link.click()
         const ok = await waitPanelSection(page, 'discussions')
         const facts = await tabFacts(page)
+        await waitReaderReady(page, 'routes-linked-topic')
         if (!ok || facts.hash !== '#/strategy/discussions/fx-dest-topic-alpha')
           fail(`routes-linked-topic: topic link went to ${facts.hash}`)
         else log('routes-linked-topic: linked topic opens #/strategy/discussions/<topic-id>')
@@ -667,7 +799,976 @@ try {
   }
   desktop.report('desktop-routes-nav-overview')
 
-  // ---- 4. Fixture modes stay honest ----
+  // ---- 4. Discussions list, search, filters and checkpoint catch-up ----
+  {
+    const { page } = desktop
+    await setStrategyDest('populated', { topicMode: 'populated', delta: false })
+    if (await openStrategy(page, '#/strategy/discussions', 'discussions-list')) {
+      await waitPanelSection(page, 'discussions')
+      const ready = await waitDiscussionsReady(page, 'discussions-list')
+      if (ready) {
+        let facts = await discussionFacts(page)
+        const byId = Object.fromEntries(facts.entries.map((entry) => [entry.id, entry]))
+        if (facts.entries.length !== 4)
+          fail(`discussions-list: expected 4 entries, got ${facts.entries.length}`)
+        else if (facts.entries.filter((entry) => entry.id === 'fx-dest-topic-shared').length !== 1)
+          fail('discussions-list: shared topic was duplicated per linked home')
+        else if (byId['fx-dest-topic-shared']?.homes !== 'fx-dest-home-alpha,fx-dest-home-beta')
+          fail(`discussions-list: shared entry homes are ${byId['fx-dest-topic-shared']?.homes}`)
+        else if (byId['fx-dest-topic-gamma']?.stateLabel !== 'Closed · not a decision')
+          fail(`discussions-list: closed non-dispatch label is ${byId['fx-dest-topic-gamma']?.stateLabel}`)
+        else if (
+          !byId['fx-dest-topic-alpha']?.text.includes('Discussion topic for domain-alpha') ||
+          !byId['fx-dest-topic-alpha']?.text.includes('fx-dest-alias-alpha')
+        )
+          fail(`discussions-list: alpha title/alias missing (${byId['fx-dest-topic-alpha']?.text})`)
+        else
+          log('discussions-list: four topics aggregate one entry per question under every linked home; closed non-dispatch stays not a decision')
+
+        if (/\b(settled|decided)\b/i.test(byId['fx-dest-topic-gamma']?.text || ''))
+          fail('discussions-list: closed non-dispatch entry claims settled/decided')
+        else log('discussions-list: closed non-dispatch entry never claims settled or decided')
+
+        if (
+          byId['fx-dest-topic-alpha']?.modes !== 'first-pass,followup' ||
+          byId['fx-dest-topic-alpha']?.openRequest !== 'true' ||
+          byId['fx-dest-topic-alpha']?.revision !== '3'
+        )
+          fail(`discussions-list: alpha runtime facts wrong (${JSON.stringify(byId['fx-dest-topic-alpha'])})`)
+        else log('discussions-list: modes, open request and revision render from runtime topic data')
+
+        const search = page.locator('[data-testid="strategy-discussion-search"]')
+        await search.fill('shared')
+        await page.waitForTimeout(150)
+        facts = await discussionFacts(page)
+        if (facts.entries.length !== 1 || facts.entries[0].id !== 'fx-dest-topic-shared')
+          fail(`discussions-search: title search returned ${facts.entries.map((entry) => entry.id).join(',')}`)
+        else log('discussions-search: title search narrows to the shared topic')
+
+        await search.fill('fx-dest-alias-alpha')
+        await page.waitForTimeout(150)
+        facts = await discussionFacts(page)
+        if (facts.entries.length !== 1 || facts.entries[0].id !== 'fx-dest-topic-alpha')
+          fail(`discussions-search: alias search returned ${facts.entries.map((entry) => entry.id).join(',')}`)
+        else log('discussions-search: topic alias search narrows to domain alpha')
+
+        await search.fill('no-such-discussion-token')
+        await page.waitForTimeout(150)
+        facts = await discussionFacts(page)
+        if (!facts.filteredEmpty || facts.entries.length !== 0)
+          fail('discussions-search: unmatched search did not show an honest filtered-empty state')
+        else log('discussions-search: unmatched search shows an honest filtered-empty state')
+        await search.fill('')
+        await page.waitForTimeout(150)
+
+        const domain = page.locator('[data-testid="strategy-discussion-filter-domain"]')
+        await domain.selectOption('domain-beta')
+        await page.waitForTimeout(150)
+        facts = await discussionFacts(page)
+        if (!sameIds(facts.entries.map((entry) => entry.id), ['fx-dest-topic-beta', 'fx-dest-topic-shared']))
+          fail(`discussions-filter: domain-beta returned ${facts.entries.map((entry) => entry.id).join(',')}`)
+        else log('discussions-filter: domain filter keeps topics linked under that home')
+        await domain.selectOption('')
+        await page.waitForTimeout(150)
+
+        const role = page.locator('[data-testid="strategy-discussion-filter-role"]')
+        await role.selectOption('role-beta')
+        await page.waitForTimeout(150)
+        facts = await discussionFacts(page)
+        if (
+          !sameIds(facts.entries.map((entry) => entry.id), [
+            'fx-dest-topic-alpha',
+            'fx-dest-topic-beta',
+            'fx-dest-topic-shared',
+          ])
+        )
+          fail(`discussions-filter: role-beta returned ${facts.entries.map((entry) => entry.id).join(',')}`)
+        else log('discussions-filter: participant/role filter matches runtime participants')
+        await role.selectOption('')
+        await page.waitForTimeout(150)
+
+        const mode = page.locator('[data-testid="strategy-discussion-filter-mode"]')
+        await mode.selectOption('followup')
+        await page.waitForTimeout(150)
+        facts = await discussionFacts(page)
+        if (!sameIds(facts.entries.map((entry) => entry.id), ['fx-dest-topic-alpha']))
+          fail(`discussions-filter: followup mode returned ${facts.entries.map((entry) => entry.id).join(',')}`)
+        else log('discussions-filter: mode filter distinguishes follow-up rounds')
+        await mode.selectOption('')
+        await page.waitForTimeout(150)
+
+        const openRequest = page.locator('[data-testid="strategy-discussion-filter-open-request"]')
+        await openRequest.selectOption('with')
+        await page.waitForTimeout(150)
+        facts = await discussionFacts(page)
+        if (!sameIds(facts.entries.map((entry) => entry.id), ['fx-dest-topic-alpha', 'fx-dest-topic-beta']))
+          fail(`discussions-filter: open request filter returned ${facts.entries.map((entry) => entry.id).join(',')}`)
+        else log('discussions-filter: open-request filter separates open requests')
+        await openRequest.selectOption('all')
+        await page.waitForTimeout(150)
+
+        const activity = page.locator('[data-testid="strategy-discussion-filter-activity"]')
+        await activity.selectOption('idle')
+        await page.waitForTimeout(150)
+        facts = await discussionFacts(page)
+        if (!facts.filteredEmpty || facts.entries.length !== 0)
+          fail('discussions-filter: idle activity filter did not report no idle discussions honestly')
+        else log('discussions-filter: idle activity filter reports no idle discussions honestly')
+        await page.locator('[data-testid="strategy-discussion-clear-filters"]').click()
+        await page.waitForTimeout(150)
+        facts = await discussionFacts(page)
+        if (facts.entries.length !== 4)
+          fail(`discussions-filter: Clear filters restored ${facts.entries.length} entries, expected 4`)
+        else log('discussions-filter: Clear filters restores all discussions')
+
+        const alphaEntry = page.locator(
+          '[data-testid="strategy-discussion-entry"][data-topic-id="fx-dest-topic-alpha"]',
+        )
+        const catchup = alphaEntry.locator('[data-testid="strategy-discussion-catchup"]')
+        const catchupText = ((await catchup.innerText()) || '').trim()
+        if (catchupText !== 'Catch up from revision 3')
+          fail(`discussions-checkpoint: catch-up button reads "${catchupText}"`)
+        else {
+          await catchup.click()
+          await waitPanelSection(page, 'discussions')
+          await waitReaderReady(page, 'discussions-checkpoint')
+          const hash = await page.evaluate(() => location.hash)
+          const checkpoint = await page
+            .locator('[data-testid="strategy-topic-checkpoint"]')
+            .getAttribute('data-checkpoint')
+            .catch(() => null)
+          const checkpointText = (
+            (await page.locator('[data-testid="strategy-topic-checkpoint"]').innerText().catch(() => '')) || ''
+          )
+            .replace(/\s+/g, ' ')
+            .trim()
+          const changesAttr = await page
+            .locator('[data-testid="strategy-topic-checkpoint-changes"]')
+            .getAttribute('data-has-changes')
+            .catch(() => null)
+          const changesText = (
+            (await page.locator('[data-testid="strategy-topic-checkpoint-changes"]').innerText().catch(() => '')) || ''
+          )
+            .replace(/\s+/g, ' ')
+            .trim()
+          if (hash !== '#/strategy/discussions/fx-dest-topic-alpha')
+            fail(`discussions-checkpoint: catch-up navigated to ${hash}`)
+          else if (checkpoint !== '3' || !/Checkpoint revision 3/.test(checkpointText))
+            fail(`discussions-checkpoint: checkpoint is ${checkpoint} / ${checkpointText}`)
+          else if (changesAttr !== 'false' || !/No changes since checkpoint 3/.test(changesText))
+            fail(`discussions-checkpoint: unexpected change block ${changesAttr} / ${changesText}`)
+          else
+            log('discussions-checkpoint: Catch up pins the revision in memory, opens the reader and reports no unseen changes')
+
+          await page.locator('[data-testid="strategy-topic-back"]').click()
+          await waitPanelSection(page, 'discussions')
+          await waitDiscussionsReady(page, 'discussions-checkpoint-back')
+          facts = await discussionFacts(page)
+          const pinned = facts.entries.find((entry) => entry.id === 'fx-dest-topic-alpha')
+          if (!pinned || !/Checkpoint pinned at revision 3/.test(pinned.checkpoint))
+            fail(`discussions-checkpoint: returning to the list did not show pinned checkpoint (${pinned?.checkpoint})`)
+          else log('discussions-checkpoint: returning to the list shows the pinned checkpoint')
+          const cached = await page.evaluate(() => {
+            const dump = JSON.stringify({ ...localStorage })
+            return ['fx-dest-topic-alpha', 'checkpoint', 'Domain Alpha home'].filter((token) => dump.includes(token))
+          })
+          if (cached.length) fail(`discussions-checkpoint: checkpoint/live data cached in localStorage: ${cached.join(', ')}`)
+          else log('discussions-checkpoint: checkpoint state stays in memory, not localStorage')
+          await page
+            .locator(
+              '[data-testid="strategy-discussion-entry"][data-topic-id="fx-dest-topic-alpha"] [data-testid="strategy-discussion-clear-checkpoint"]',
+            )
+            .click()
+          await page.waitForTimeout(150)
+          facts = await discussionFacts(page)
+          const cleared = facts.entries.find((entry) => entry.id === 'fx-dest-topic-alpha')
+          if (!cleared || !/Latest revision 3/.test(cleared.checkpoint))
+            fail(`discussions-checkpoint: Clear checkpoint did not restore latest revision (${cleared?.checkpoint})`)
+          else log('discussions-checkpoint: Clear checkpoint restores the latest revision label')
+        }
+      }
+      await assertReadOnly(page, 'discussions-list')
+      await assertNoSensitiveText(page, 'discussions-list')
+      await assertNoOverflow(page, 'discussions-list')
+    }
+  }
+  desktop.report('discussions-list')
+
+  // ---- 5. Topic reader direct URL, refresh delta, tabs, keyboard and honest states ----
+  {
+    const { page } = desktop
+    await setStrategyDest('populated', { topicMode: 'populated', delta: false })
+    if (await openStrategy(page, '#/strategy/discussions/fx-dest-topic-alpha?since=3', 'reader-direct')) {
+      await waitPanelSection(page, 'discussions')
+      await waitReaderReady(page, 'reader-direct')
+      const facts = await page.evaluate(() => {
+        const clean = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ').trim()
+        return {
+          hash: window.location.hash,
+          topicId: document.querySelector('[data-testid="strategy-topic-reader"]')?.getAttribute('data-topic-id'),
+          title: clean('[data-testid="strategy-topic-title"]'),
+          header: clean('[data-testid="strategy-topic-reader"] header p'),
+          checkpoint: document.querySelector('[data-testid="strategy-topic-checkpoint"]')?.getAttribute('data-checkpoint'),
+          checkpointText: clean('[data-testid="strategy-topic-checkpoint"]'),
+          changesHas: document
+            .querySelector('[data-testid="strategy-topic-checkpoint-changes"]')
+            ?.getAttribute('data-has-changes'),
+          changesText: clean('[data-testid="strategy-topic-checkpoint-changes"]'),
+          synthesis: clean('[data-testid="strategy-topic-synthesis"]'),
+        }
+      })
+      if (
+        facts.hash !== '#/strategy/discussions/fx-dest-topic-alpha?since=3' ||
+        facts.topicId !== 'fx-dest-topic-alpha'
+      )
+        fail(`reader-direct: direct topic URL lost its hash/topic (${facts.hash} / ${facts.topicId})`)
+      else if (facts.title !== 'Discussion topic for domain-alpha' || !facts.header.includes('fx-dest-alias-alpha'))
+        fail(`reader-direct: topic title/alias wrong (${facts.title} / ${facts.header})`)
+      else if (facts.checkpoint !== '3' || !/Checkpoint revision 3/.test(facts.checkpointText))
+        fail(`reader-direct: checkpoint is ${facts.checkpoint} / ${facts.checkpointText}`)
+      else if (facts.changesHas !== 'false' || !/No changes since checkpoint 3/.test(facts.changesText))
+        fail(`reader-direct: unexpected initial delta ${facts.changesHas} / ${facts.changesText}`)
+      else if (!facts.synthesis.includes('Updated alpha synthesis'))
+        fail(`reader-direct: synthesis missing (${facts.synthesis})`)
+      else log('reader-direct: direct topic URL with ?since=3 keeps its hash, checkpoint and synthesis')
+
+      await setStrategyDest('populated', { topicMode: 'populated', delta: true })
+      await page.locator('[data-testid="strategy-topic-refresh"]').click()
+      const deltaReady = await page
+        .waitForFunction(
+          () =>
+            document
+              .querySelector('[data-testid="strategy-topic-checkpoint-changes"]')
+              ?.getAttribute('data-has-changes') === 'true',
+          null,
+          { timeout: 8000 },
+        )
+        .then(() => true)
+        .catch(() => false)
+      const delta = await page.evaluate(() => {
+        const clean = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ').trim()
+        return {
+          header: clean('[data-testid="strategy-topic-reader"] header p'),
+          changesText: clean('[data-testid="strategy-topic-checkpoint-changes"]'),
+          body: clean('[data-testid="strategy-view"]'),
+        }
+      })
+      if (
+        !deltaReady ||
+        !delta.header.includes('revision 4') ||
+        !/1 new contribution/i.test(delta.changesText) ||
+        !delta.changesText.includes('Alpha follow-up after checkpoint')
+      )
+        fail(`reader-refresh-delta: refresh delta missing revision 4 / new contribution (${JSON.stringify(delta)})`)
+      else if (/\b(settled|decided|unanimous|consensus)\b/i.test(delta.body))
+        fail('reader-refresh-delta: reader claims settled/decided/unanimous/consensus')
+      else log('reader-refresh-delta: Refresh topic after fixture delta advances to revision 4 and reports the new contribution')
+
+      await openStrategy(page, '#/strategy/discussions/fx-dest-topic-alpha', 'reader-plain-refresh')
+      await waitReaderReady(page, 'reader-plain-refresh')
+      const plainBefore = await page.evaluate(() => ({
+        checkpoint: document.querySelector('[data-testid="strategy-topic-checkpoint"]')?.getAttribute('data-checkpoint'),
+        checkpointText: (document.querySelector('[data-testid="strategy-topic-checkpoint"]')?.textContent || '')
+          .replace(/\s+/g, ' ')
+          .trim(),
+        changes: document.querySelectorAll('[data-testid="strategy-topic-checkpoint-changes"]').length,
+      }))
+      await page.locator('[data-testid="strategy-topic-refresh"]').click()
+      await page.waitForTimeout(400)
+      const plainAfter = await page.evaluate(() => ({
+        header: (document.querySelector('[data-testid="strategy-topic-reader"] header p')?.textContent || '')
+          .replace(/\s+/g, ' ')
+          .trim(),
+        changes: document.querySelectorAll('[data-testid="strategy-topic-checkpoint-changes"]').length,
+        body: (document.querySelector('[data-testid="strategy-view"]')?.textContent || '').replace(/\s+/g, ' ').trim(),
+      }))
+      if (
+        plainBefore.checkpoint !== '' ||
+        !/No checkpoint pinned/.test(plainBefore.checkpointText) ||
+        plainBefore.changes !== 0 ||
+        plainAfter.changes !== 0 ||
+        !plainAfter.header.includes('revision 4') ||
+        /Changed since checkpoint/.test(plainAfter.body)
+      )
+        fail(`reader-plain-refresh: plain refresh invented a delta (${JSON.stringify({ plainBefore, plainAfter })})`)
+      else log('reader-plain-refresh: plain Refresh topic without a checkpoint shows the live topic without inventing a delta')
+
+      await openStrategy(page, '#/strategy/discussions/fx-dest-topic-alpha?since=3', 'reader-clear-url-checkpoint')
+      await waitPanelSection(page, 'discussions')
+      await waitReaderReady(page, 'reader-clear-url-checkpoint')
+      const clearUrlButton = page.locator('[data-testid="strategy-topic-clear-checkpoint"]')
+      if ((await clearUrlButton.count()) === 0) {
+        fail('reader-clear-url-checkpoint: Clear checkpoint button missing for URL ?since checkpoint')
+      } else {
+        await clearUrlButton.click()
+        const unpinned = await page
+          .waitForFunction(
+            () => {
+              const el = document.querySelector('[data-testid="strategy-topic-checkpoint"]')
+              return (
+                !!el &&
+                el.getAttribute('data-checkpoint') === '' &&
+                /No checkpoint pinned/.test(el.textContent || '')
+              )
+            },
+            null,
+            { timeout: 5000 },
+          )
+          .then(() => true)
+          .catch(() => false)
+        const clearedUrl = await page.evaluate(() => {
+          const clean = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ').trim()
+          return {
+            hash: window.location.hash,
+            checkpoint: document
+              .querySelector('[data-testid="strategy-topic-checkpoint"]')
+              ?.getAttribute('data-checkpoint'),
+            checkpointText: clean('[data-testid="strategy-topic-checkpoint"]'),
+            changes: document.querySelectorAll('[data-testid="strategy-topic-checkpoint-changes"]').length,
+            synthesis: clean('[data-testid="strategy-topic-synthesis"]'),
+            reader: !!document.querySelector('[data-testid="strategy-topic-reader"]'),
+          }
+        })
+        if (
+          !unpinned ||
+          clearedUrl.hash !== '#/strategy/discussions/fx-dest-topic-alpha' ||
+          clearedUrl.checkpoint !== '' ||
+          !/No checkpoint pinned/.test(clearedUrl.checkpointText) ||
+          clearedUrl.changes !== 0 ||
+          !clearedUrl.reader ||
+          !clearedUrl.synthesis.includes('Updated alpha synthesis')
+        )
+          fail(`reader-clear-url-checkpoint: clearing a URL-provided checkpoint did not strip ?since and unpin (${JSON.stringify(clearedUrl)})`)
+        else {
+          log('reader-clear-url-checkpoint: Clear checkpoint strips ?since, unpins the checkpoint and keeps the live topic')
+          await page.reload()
+          await waitPanelSection(page, 'discussions')
+          await waitReaderReady(page, 'reader-clear-url-reload')
+          const reloaded = await page.evaluate(() => {
+            const clean = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ').trim()
+            return {
+              hash: window.location.hash,
+              checkpoint: document
+                .querySelector('[data-testid="strategy-topic-checkpoint"]')
+                ?.getAttribute('data-checkpoint'),
+              checkpointText: clean('[data-testid="strategy-topic-checkpoint"]'),
+            }
+          })
+          if (
+            reloaded.hash !== '#/strategy/discussions/fx-dest-topic-alpha' ||
+            reloaded.checkpoint !== '' ||
+            !/No checkpoint pinned/.test(reloaded.checkpointText)
+          )
+            fail(`reader-clear-url-reload: reload did not stay cleared (${JSON.stringify(reloaded)})`)
+          else log('reader-clear-url-reload: reload after Clear checkpoint stays cleared without ?since')
+        }
+      }
+
+      await setStrategyDest('populated', { topicMode: 'populated', delta: false })
+      await openStrategy(page, '#/strategy/discussions/fx-dest-topic-alpha?since=2', 'reader-later-since')
+      await waitPanelSection(page, 'discussions')
+      await waitReaderReady(page, 'reader-later-since')
+      {
+        const laterSince = await page.evaluate(() => {
+          const clean = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ').trim()
+          return {
+            hash: window.location.hash,
+            checkpoint: document
+              .querySelector('[data-testid="strategy-topic-checkpoint"]')
+              ?.getAttribute('data-checkpoint'),
+            changesHas: document
+              .querySelector('[data-testid="strategy-topic-checkpoint-changes"]')
+              ?.getAttribute('data-has-changes'),
+            changesText: clean('[data-testid="strategy-topic-checkpoint-changes"]'),
+          }
+        })
+        if (
+          laterSince.hash !== '#/strategy/discussions/fx-dest-topic-alpha?since=2' ||
+          laterSince.checkpoint !== '2' ||
+          laterSince.changesHas !== 'true' ||
+          !/2 new contribution/i.test(laterSince.changesText)
+        )
+          fail(`reader-later-since: later ?since=2 deep link did not pin checkpoint 2 (${JSON.stringify(laterSince)})`)
+        else log('reader-later-since: a later ?since=2 deep link pins checkpoint 2 and reports unseen contributions')
+      }
+
+      // Back/Forward between topics clears the previous topic body and restores the target topic.
+      await openStrategy(page, '#/strategy/discussions/fx-dest-topic-alpha', 'reader-history-topics')
+      await waitPanelSection(page, 'discussions')
+      await waitReaderReady(page, 'reader-history-topics')
+      {
+        const readTopic = () =>
+          page.evaluate(() => {
+            const clean = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ').trim()
+            return {
+              title: clean('[data-testid="strategy-topic-title"]'),
+              body: clean('[data-testid="strategy-reader-panel"]'),
+              topic: document.querySelector('[data-testid="strategy-topic-reader"]')?.getAttribute('data-topic-id'),
+              hash: window.location.hash,
+            }
+          })
+        const alphaBefore = await readTopic()
+        await page.evaluate(() => {
+          history.pushState(null, '', '#/strategy/discussions/fx-dest-topic-beta')
+          window.dispatchEvent(new PopStateEvent('popstate'))
+        })
+        const betaReady = await page
+          .waitForFunction(
+            () =>
+              document.querySelector('[data-testid="strategy-topic-reader"]')?.getAttribute('data-topic-id') ===
+                'fx-dest-topic-beta' &&
+              (document.querySelector('[data-testid="strategy-topic-title"]')?.textContent || '').includes(
+                'Discussion topic for domain-beta',
+              ),
+            null,
+            { timeout: 8000 },
+          )
+          .then(() => true)
+          .catch(() => false)
+        const beta = await readTopic()
+        await page.goBack()
+        const backReady = await page
+          .waitForFunction(
+            () =>
+              document.querySelector('[data-testid="strategy-topic-reader"]')?.getAttribute('data-topic-id') ===
+                'fx-dest-topic-alpha' &&
+              (document.querySelector('[data-testid="strategy-topic-title"]')?.textContent || '').includes(
+                'Discussion topic for domain-alpha',
+              ),
+            null,
+            { timeout: 8000 },
+          )
+          .then(() => true)
+          .catch(() => false)
+        const back = await readTopic()
+        await page.goForward()
+        const forwardReady = await page
+          .waitForFunction(
+            () =>
+              document.querySelector('[data-testid="strategy-topic-reader"]')?.getAttribute('data-topic-id') ===
+                'fx-dest-topic-beta' &&
+              (document.querySelector('[data-testid="strategy-topic-title"]')?.textContent || '').includes(
+                'Discussion topic for domain-beta',
+              ),
+            null,
+            { timeout: 8000 },
+          )
+          .then(() => true)
+          .catch(() => false)
+        const forward = await readTopic()
+        const betaMarker = 'Beta first take: independent position on the beta question.'
+        const alphaMarker = 'Updated alpha synthesis'
+        if (
+          alphaBefore.topic !== 'fx-dest-topic-alpha' ||
+          !alphaBefore.title.includes('Discussion topic for domain-alpha') ||
+          !alphaBefore.body.includes(alphaMarker) ||
+          alphaBefore.body.includes(betaMarker)
+        )
+          fail(`reader-history-topics: initial alpha reader wrong (${JSON.stringify(alphaBefore)})`)
+        else if (
+          !betaReady ||
+          beta.topic !== 'fx-dest-topic-beta' ||
+          beta.hash !== '#/strategy/discussions/fx-dest-topic-beta' ||
+          !beta.title.includes('Discussion topic for domain-beta') ||
+          !beta.body.includes(betaMarker) ||
+          beta.body.includes(alphaMarker)
+        )
+          fail(`reader-history-topics: beta topic did not replace alpha body (${JSON.stringify(beta)})`)
+        else if (
+          !backReady ||
+          back.topic !== 'fx-dest-topic-alpha' ||
+          back.hash !== '#/strategy/discussions/fx-dest-topic-alpha' ||
+          !back.body.includes(alphaMarker) ||
+          back.body.includes(betaMarker)
+        )
+          fail(`reader-history-topics: Back to alpha kept stale body (${JSON.stringify(back)})`)
+        else if (
+          !forwardReady ||
+          forward.topic !== 'fx-dest-topic-beta' ||
+          forward.hash !== '#/strategy/discussions/fx-dest-topic-beta' ||
+          !forward.body.includes(betaMarker) ||
+          forward.body.includes(alphaMarker)
+        )
+          fail(`reader-history-topics: Forward to beta kept stale body (${JSON.stringify(forward)})`)
+        else log('reader-history-topics: Back/Forward between topics clears the previous topic body and restores the target')
+      }
+
+      await openStrategy(page, '#/strategy/discussions/fx-dest-topic-alpha', 'reader-summary')
+      await waitReaderReady(page, 'reader-summary')
+      const summary = await page.evaluate(() => {
+        const clean = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ').trim()
+        return {
+          text: clean('[data-testid="strategy-view"]'),
+          synthesis: clean('[data-testid="strategy-topic-synthesis"]'),
+          agreement: clean('[data-testid="strategy-topic-agreement"]'),
+          later: [...document.querySelectorAll('[data-testid="strategy-topic-later-item"]')].map((el) => ({
+            key: el.getAttribute('data-capture-key'),
+            take: el.getAttribute('data-take'),
+            provenance: el.getAttribute('data-provenance'),
+            text: (el.textContent || '').replace(/\s+/g, ' ').trim(),
+          })),
+          questions: clean('[data-testid="strategy-topic-questions"]'),
+        }
+      })
+      if (
+        !summary.synthesis.includes('Updated alpha synthesis') ||
+        !summary.text.includes('Beta informed follow-up after alpha relay') ||
+        !summary.text.includes('First pass (independent)') ||
+        !summary.text.includes('Follow-up (informed response)') ||
+        !summary.text.includes('Guest contribution') ||
+        !summary.text.includes('Relayed from role-alpha') ||
+        !summary.text.includes('Objections, amendments and uncertainty') ||
+        !summary.agreement.includes('actor-standalone') ||
+        !summary.agreement.includes('Alpha standalone contribution attributed only by author actor-standalone.') ||
+        !summary.questions.includes('Which alpha constraint matters most?') ||
+        !summary.questions.includes('Should the rollback path be tested?') ||
+        !summary.later.some((item) => item.take === 'followup' && item.provenance === 'relayed')
+      )
+        fail(`reader-summary: synthesis/provenance/dissent/questions missing (${JSON.stringify(summary)})`)
+      else log('reader-summary: synthesis, distinct first pass vs informed follow-up, guest/relay provenance, dissent and questions render')
+      if (/\b(settled|decided|unanimous|consensus)\b/i.test(summary.text))
+        fail('reader-summary: summary claims settled/decided/unanimous/consensus')
+      else log('reader-summary: summary never claims settled, decided, unanimous or consensus')
+
+      await page.locator('[data-testid="strategy-reader-tab-discussion"]').click()
+      await page.waitForTimeout(150)
+      const discussionTab = await page.evaluate(() => {
+        const clean = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ').trim()
+        return {
+          tab: document.querySelector('[data-testid="strategy-reader-panel"]')?.getAttribute('data-tab'),
+          rounds: [...document.querySelectorAll('[data-testid="strategy-topic-round"]')].map((el) =>
+            (el.textContent || '').replace(/\s+/g, ' ').trim(),
+          ),
+          text: clean('[data-testid="strategy-reader-panel"]'),
+        }
+      })
+      if (
+        discussionTab.tab !== 'discussion' ||
+        discussionTab.rounds.length !== 2 ||
+        !discussionTab.text.includes('Round markers are coordination receipts, not votes') ||
+        !discussionTab.text.includes('actor-standalone') ||
+        !discussionTab.rounds.some((round) => round.includes('followup') && round.includes('relayed') && round.includes('incomplete'))
+      )
+        fail(`reader-discussion: round markers/coordination receipts wrong (${JSON.stringify(discussionTab)})`)
+      else log('reader-discussion: round markers stay coordination receipts (not votes) and keep relayed/incomplete modes distinct')
+
+      await page.locator('[data-testid="strategy-reader-tab-evidence"]').click()
+      await page.waitForTimeout(150)
+      const evidenceTab = await page.evaluate(() => {
+        const clean = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ').trim()
+        return {
+          tab: document.querySelector('[data-testid="strategy-reader-panel"]')?.getAttribute('data-tab'),
+          evidence: clean('[data-testid="strategy-topic-evidence"]'),
+          implications: clean('[data-testid="strategy-topic-implications"]'),
+        }
+      })
+      if (
+        evidenceTab.tab !== 'evidence' ||
+        !evidenceTab.evidence.includes('Alpha evidence one') ||
+        !evidenceTab.implications.includes('Rollback test is the next implication for domain alpha')
+      )
+        fail(`reader-evidence: evidence/implications missing (${JSON.stringify(evidenceTab)})`)
+      else log('reader-evidence: evidence and implications render from the topic projection')
+
+      await page.locator('[data-testid="strategy-reader-tab-decisions"]').click()
+      await page.waitForTimeout(150)
+      const decisionsTab = await page.evaluate(() => {
+        const clean = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ').trim()
+        return {
+          tab: document.querySelector('[data-testid="strategy-reader-panel"]')?.getAttribute('data-tab'),
+          decisions: [...document.querySelectorAll('[data-testid="strategy-topic-decision"]')].map((el) => ({
+            status: el.getAttribute('data-status'),
+            text: (el.textContent || '').replace(/\s+/g, ' ').trim(),
+          })),
+          proposals: clean('[data-testid="strategy-topic-proposals"]'),
+          text: clean('[data-testid="strategy-reader-panel"]'),
+        }
+      })
+      if (
+        decisionsTab.tab !== 'decisions' ||
+        decisionsTab.decisions.length !== 1 ||
+        decisionsTab.decisions[0].status !== 'accepted' ||
+        !decisionsTab.decisions[0].text.includes('Decision — domain alpha rollout') ||
+        !decisionsTab.proposals.includes('No proposals recorded.')
+      )
+        fail(`reader-decisions: accepted index decision missing (${JSON.stringify(decisionsTab)})`)
+      else if (/\b(settled|decided)\b/i.test(decisionsTab.text.replace(/not a decision/gi, '')))
+        fail(`reader-decisions: decisions tab claims settled/decided (${decisionsTab.text})`)
+      else log('reader-decisions: accepted decisions index match renders without claiming settled/decided')
+
+      await page.locator('[data-testid="strategy-reader-tab-history"]').click()
+      await page.waitForTimeout(150)
+      const historyTab = await page.evaluate(() => {
+        const clean = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ').trim()
+        return {
+          tab: document.querySelector('[data-testid="strategy-reader-panel"]')?.getAttribute('data-tab'),
+          text: clean('[data-testid="strategy-reader-panel"]'),
+        }
+      })
+      if (
+        historyTab.tab !== 'history' ||
+        !historyTab.text.includes('Prior synthesis version') ||
+        !historyTab.text.includes('Initial alpha synthesis from first takes.') ||
+        !historyTab.text.includes('Preserved dissent and negative observations')
+      )
+        fail(`reader-history: prior versions/dissent missing (${JSON.stringify(historyTab)})`)
+      else log('reader-history: prior synthesis versions and preserved dissent render')
+
+      await page.locator('[data-testid="strategy-reader-tab-summary"]').focus()
+      await page.keyboard.press('ArrowRight')
+      await page.waitForTimeout(120)
+      const afterRight = await page.evaluate(() => ({
+        selected: [...document.querySelectorAll('[data-testid="strategy-reader-tabs"] [role="tab"]')]
+          .filter((tab) => tab.getAttribute('aria-selected') === 'true')
+          .map((tab) => tab.getAttribute('data-testid')),
+        panel: document.querySelector('[data-testid="strategy-reader-panel"]')?.getAttribute('data-tab'),
+      }))
+      await page.keyboard.press('End')
+      await page.waitForTimeout(120)
+      const afterEnd = await page.evaluate(() => ({
+        selected: [...document.querySelectorAll('[data-testid="strategy-reader-tabs"] [role="tab"]')]
+          .filter((tab) => tab.getAttribute('aria-selected') === 'true')
+          .map((tab) => tab.getAttribute('data-testid')),
+        panel: document.querySelector('[data-testid="strategy-reader-panel"]')?.getAttribute('data-tab'),
+      }))
+      await page.keyboard.press('Home')
+      await page.waitForTimeout(120)
+      await page.keyboard.press('ArrowLeft')
+      await page.waitForTimeout(120)
+      const afterWrap = await page.evaluate(() => ({
+        selected: [...document.querySelectorAll('[data-testid="strategy-reader-tabs"] [role="tab"]')]
+          .filter((tab) => tab.getAttribute('aria-selected') === 'true')
+          .map((tab) => tab.getAttribute('data-testid')),
+        panel: document.querySelector('[data-testid="strategy-reader-panel"]')?.getAttribute('data-tab'),
+      }))
+      if (
+        afterRight.selected.join() !== 'strategy-reader-tab-discussion' ||
+        afterRight.panel !== 'discussion' ||
+        afterEnd.selected.join() !== 'strategy-reader-tab-history' ||
+        afterEnd.panel !== 'history' ||
+        afterWrap.selected.join() !== 'strategy-reader-tab-history' ||
+        afterWrap.panel !== 'history'
+      )
+        fail(`reader-keyboard: arrow/Home/End tab keyboard failed (${JSON.stringify({ afterRight, afterEnd, afterWrap })})`)
+      else log('reader-keyboard: ArrowRight/End/Home/ArrowLeft move and activate reader tabs')
+
+      await assertReadOnly(page, 'reader-summary')
+      await assertNoSensitiveText(page, 'reader-summary')
+      await assertNoOverflow(page, 'reader-summary')
+    }
+
+    await openStrategy(page, '#/strategy/discussions/fx-dest-topic-gamma', 'reader-closed')
+    await waitPanelSection(page, 'discussions')
+    await waitReaderReady(page, 'reader-closed')
+    {
+      const status = ((await page.locator('[data-testid="strategy-topic-status"]').innerText().catch(() => '')) || '').trim()
+      const title = ((await page.locator('[data-testid="strategy-topic-title"]').innerText().catch(() => '')) || '').trim()
+      const headerText = (
+        (await page.locator('[data-testid="strategy-topic-reader"] header p').first().innerText().catch(() => '')) || ''
+      )
+        .replace(/\s+/g, ' ')
+        .trim()
+      const note = await page.locator('[data-testid="strategy-topic-closed-note"]').innerText().catch(() => '')
+      const closedText = ((await page.locator('[data-testid="strategy-view"]').innerText().catch(() => '')) || '')
+      await page.locator('[data-testid="strategy-reader-tab-decisions"]').click()
+      await page.waitForTimeout(150)
+      const closedDecisions = await page.evaluate(() => {
+        const clean = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ').trim()
+        return {
+          decisions: document.querySelectorAll('[data-testid="strategy-topic-decision"]').length,
+          text: clean('[data-testid="strategy-reader-panel"]'),
+        }
+      })
+      if (status !== 'Closed · not a decision' || !/not a decision/i.test(note))
+        fail(`reader-closed: closed non-dispatch status/note wrong (${status} / ${note})`)
+      else if (title !== 'Discussion topic for domain-gamma' || !headerText.includes('fx-dest-alias-gamma'))
+        fail(`reader-closed: closed topic title/alias wrong (${title} / ${headerText})`)
+      else if (closedDecisions.decisions !== 0 || !closedDecisions.text.includes('No accepted decisions recorded for this topic.'))
+        fail(`reader-closed: closed non-dispatch topic rendered accepted decisions (${JSON.stringify(closedDecisions)})`)
+      else if (/\b(settled|decided)\b/i.test(closedText) || /\b(settled|decided)\b/i.test(closedDecisions.text.replace(/not a decision/gi, '')))
+        fail('reader-closed: closed non-dispatch topic claims settled/decided')
+      else log('reader-closed: ordinary closed non-dispatch topic renders as not a decision and never settled/decided')
+      await assertNoSensitiveText(page, 'reader-closed')
+    }
+
+    await setStrategyDest('populated', { topicMode: 'nosynthesis', delta: false })
+    await openStrategy(page, '#/strategy/discussions/fx-dest-topic-alpha', 'reader-nosynthesis')
+    await waitPanelSection(page, 'discussions')
+    await waitReaderReady(page, 'reader-nosynthesis')
+    {
+      const noSynth = await page.locator('[data-testid="strategy-topic-no-synthesis"]').isVisible().catch(() => false)
+      const synthCards = await page.locator('[data-testid="strategy-topic-synthesis"]').count()
+      const text = ((await page.locator('[data-testid="strategy-view"]').innerText().catch(() => '')) || '')
+      if (!noSynth || synthCards !== 0 || !/No synthesis yet\. Nothing is synthesized to fill the space\./.test(text))
+        fail(`reader-nosynthesis: missing synthesis was invented (visible=${noSynth}, cards=${synthCards})`)
+      else log('reader-nosynthesis: missing synthesis is shown honestly and never invented')
+    }
+
+    await setStrategyDest('populated', { topicMode: 'ambiguous', delta: false })
+    await openStrategy(page, '#/strategy/discussions/fx-dest-topic-alpha', 'reader-ambiguous')
+    await waitPanelSection(page, 'discussions')
+    await waitReaderReady(page, 'reader-ambiguous')
+    {
+      const note = await page.locator('[data-testid="strategy-topic-ambiguous-note"]').innerText().catch(() => '')
+      if (!/never treated as agreement/i.test(note))
+        fail(`reader-ambiguous: ambiguous/malformed note missing (${note})`)
+      else log('reader-ambiguous: malformed entries are flagged as ambiguous and never treated as agreement')
+    }
+
+    await setStrategyDest('populated', { topicMode: 'unavailable', delta: false })
+    await openStrategy(page, '#/strategy/discussions/fx-dest-topic-alpha', 'reader-unavailable')
+    await waitPanelSection(page, 'discussions')
+    await waitReaderReady(page, 'reader-unavailable')
+    {
+      const unavailable = await page.locator('[data-testid="strategy-topic-unavailable"]').isVisible().catch(() => false)
+      const text = ((await page.locator('[data-testid="strategy-topic-unavailable"]').innerText().catch(() => '')) || '')
+      if (!unavailable || !/unavailable/i.test(text))
+        fail(`reader-unavailable: unavailable topic state not honest (visible=${unavailable}, text=${text})`)
+      else log('reader-unavailable: unavailable topic renders an honest unavailable state')
+      await assertReadOnly(page, 'reader-unavailable')
+    }
+    await setStrategyDest('populated', { topicMode: 'populated', delta: false })
+  }
+  desktop.report('reader')
+
+  // ---- 6. Compare participants within/across domains and desktop side-by-side layout ----
+  {
+    const { page } = desktop
+    await setStrategyDest('populated', { topicMode: 'populated', delta: false })
+    if (await openStrategy(page, '#/strategy/discussions', 'compare-desktop')) {
+      await waitPanelSection(page, 'discussions')
+      await waitDiscussionsReady(page, 'compare-desktop')
+      const viewState = () =>
+        page.evaluate(() => ({
+          hash: window.location.hash,
+          view: document.querySelector('[data-testid="strategy-discussions"]')?.getAttribute('data-view'),
+        }))
+      const initialView = await viewState()
+      if (initialView.hash !== '#/strategy/discussions' || initialView.view !== 'list')
+        fail(`discussions-view-hash: initial hash/view wrong (${JSON.stringify(initialView)})`)
+      else log('discussions-view-hash: discussions list starts at #/strategy/discussions')
+      await page.locator('[data-testid="strategy-discussions-view-compare"]').click()
+      const compareHashReady = await page
+        .waitForFunction(
+          () =>
+            location.hash === '#/strategy/discussions?view=compare' &&
+            document.querySelector('[data-testid="strategy-discussions"]')?.getAttribute('data-view') === 'compare' &&
+            !!document.querySelector('[data-testid="strategy-compare"]'),
+          null,
+          { timeout: 6000 },
+        )
+        .then(() => true)
+        .catch(() => false)
+      if (!compareHashReady) fail(`discussions-view-hash: compare toggle did not update hash (${JSON.stringify(await viewState())})`)
+      else log('discussions-view-hash: toggling Compare updates the URL hash to ?view=compare')
+      await page.locator('[data-testid="strategy-discussions-view-list"]').click()
+      const listHashReady = await page
+        .waitForFunction(
+          () =>
+            location.hash === '#/strategy/discussions' &&
+            document.querySelector('[data-testid="strategy-discussions"]')?.getAttribute('data-view') === 'list',
+          null,
+          { timeout: 6000 },
+        )
+        .then(() => true)
+        .catch(() => false)
+      if (!listHashReady) fail(`discussions-view-hash: list toggle did not restore hash (${JSON.stringify(await viewState())})`)
+      else log('discussions-view-hash: toggling Discussions list removes ?view')
+      await page.locator('[data-testid="strategy-discussions-view-compare"]').click()
+      await page
+        .waitForFunction(
+          () =>
+            location.hash === '#/strategy/discussions?view=compare' &&
+            document.querySelector('[data-testid="strategy-discussions"]')?.getAttribute('data-view') === 'compare',
+          null,
+          { timeout: 6000 },
+        )
+        .catch(() => {})
+      await page.goBack()
+      const backViewReady = await page
+        .waitForFunction(
+          () =>
+            location.hash === '#/strategy/discussions' &&
+            document.querySelector('[data-testid="strategy-discussions"]')?.getAttribute('data-view') === 'list',
+          null,
+          { timeout: 6000 },
+        )
+        .then(() => true)
+        .catch(() => false)
+      if (!backViewReady) fail(`discussions-view-history: Back did not restore list view (${JSON.stringify(await viewState())})`)
+      else log('discussions-view-history: browser Back returns from Compare to Discussions list')
+      await page.goForward()
+      const forwardViewReady = await page
+        .waitForFunction(
+          () =>
+            location.hash === '#/strategy/discussions?view=compare' &&
+            document.querySelector('[data-testid="strategy-discussions"]')?.getAttribute('data-view') === 'compare' &&
+            !!document.querySelector('[data-testid="strategy-compare"]'),
+          null,
+          { timeout: 6000 },
+        )
+        .then(() => true)
+        .catch(() => false)
+      if (!forwardViewReady) fail(`discussions-view-history: Forward did not restore Compare view (${JSON.stringify(await viewState())})`)
+      else log('discussions-view-history: browser Forward returns to Compare view')
+      const compareReady = await page
+        .locator('[data-testid="strategy-compare"]')
+        .waitFor({ state: 'visible', timeout: 6000 })
+        .then(() => true)
+        .catch(() => false)
+      if (!compareReady) fail('compare-desktop: Compare participants did not render')
+      else {
+        const facts = await page.evaluate(() => {
+          const clean = (sel) => (document.querySelector(sel)?.textContent || '').replace(/\s+/g, ' ').trim()
+          return {
+            view: document.querySelector('[data-testid="strategy-discussions"]')?.getAttribute('data-view'),
+            scope: document.querySelector('[data-testid="strategy-compare"]')?.getAttribute('data-scope'),
+            columns: [...document.querySelectorAll('[data-testid="strategy-compare-participant"]')].map((column) => ({
+              topic: column.getAttribute('data-topic-id'),
+              role: column.getAttribute('data-role'),
+              missing: column.getAttribute('data-missing'),
+              display: (column.querySelector('h3')?.textContent || '').trim(),
+              topicTitle: (column.querySelector('[data-testid="strategy-compare-topic-link"]')?.textContent || '').trim(),
+              takes: [...column.querySelectorAll('[data-testid="strategy-compare-take"]')].map((take) => ({
+                take: take.getAttribute('data-take'),
+                provenance: take.getAttribute('data-provenance'),
+                position: take.getAttribute('data-position'),
+              })),
+            })),
+            synthesis: [...document.querySelectorAll('[data-testid="strategy-compare-synthesis-topic"]')].map((item) => ({
+              topic: item.getAttribute('data-topic-id'),
+              changed: item.getAttribute('data-changed'),
+              links: [...item.querySelectorAll('[data-testid="strategy-compare-synthesis-link"]')].map((link) =>
+                link.getAttribute('href'),
+              ),
+              text: (item.textContent || '').replace(/\s+/g, ' ').trim(),
+            })),
+            disagreement: clean('[data-testid="strategy-compare-disagreement"]'),
+            convergence: clean('[data-testid="strategy-compare-convergence"]'),
+            missingList: clean('[data-testid="strategy-compare-missing-list"]'),
+            text: clean('[data-testid="strategy-view"]'),
+            boxes: [...document.querySelectorAll('[data-testid="strategy-compare-participant"]')]
+              .slice(0, 2)
+              .map((el) => {
+                const r = el.getBoundingClientRect()
+                return { x: r.x, y: r.y, w: r.width, h: r.height }
+              }),
+          }
+        })
+        const alphaBeta = facts.columns.find(
+          (column) => column.topic === 'fx-dest-topic-alpha' && column.role === 'role-beta',
+        )
+        const betaDelta = facts.columns.find(
+          (column) => column.topic === 'fx-dest-topic-beta' && column.role === 'role-delta',
+        )
+        const alphaStandalone = facts.columns.find(
+          (column) => column.topic === 'fx-dest-topic-alpha' && column.role === 'actor-standalone',
+        )
+        const alphaSynth = facts.synthesis.find((item) => item.topic === 'fx-dest-topic-alpha')
+        if (facts.view !== 'compare' || facts.scope !== 'across')
+          fail(`compare-across: view/scope wrong (${facts.view} / ${facts.scope})`)
+        else if (
+          !alphaBeta ||
+          alphaBeta.topicTitle !== 'Discussion topic for domain-alpha' ||
+          alphaBeta.takes.length !== 2 ||
+          !alphaBeta.takes.some((take) => take.take === 'first' && take.provenance === 'Guest contribution') ||
+          !alphaBeta.takes.some((take) => take.take === 'followup' && take.provenance === 'Relayed from role-alpha')
+        )
+          fail(`compare-across: every take/provenance/title not kept (${JSON.stringify(alphaBeta)})`)
+        else if (
+          !alphaStandalone ||
+          alphaStandalone.display !== 'actor-standalone' ||
+          alphaStandalone.topicTitle !== 'Discussion topic for domain-alpha' ||
+          alphaStandalone.takes.length !== 1 ||
+          alphaStandalone.takes[0].take !== 'first' ||
+          alphaStandalone.takes[0].position !== 'agree'
+        )
+          fail(`compare-across: actor-only attributed column missing (${JSON.stringify(alphaStandalone)})`)
+        else if (
+          !betaDelta ||
+          betaDelta.topicTitle !== 'Discussion topic for domain-beta' ||
+          betaDelta.missing !== 'true' ||
+          !/Missing first take/.test(facts.missingList) ||
+          !/Delta Lead \(role-delta\)/.test(facts.missingList)
+        )
+          fail(`compare-across: missing first take/title not explicit (${JSON.stringify({ betaDelta, missing: facts.missingList })})`)
+        else if (!alphaSynth || !alphaSynth.text.includes('Discussion topic for domain-alpha'))
+          fail(`compare-across: synthesis topic title missing (${JSON.stringify(alphaSynth)})`)
+        else if (!/Object/.test(facts.disagreement) || !/Amend/.test(facts.disagreement) || !facts.convergence)
+          fail(`compare-across: disagreement/convergence missing (${facts.disagreement} / ${facts.convergence})`)
+        else if (
+          !alphaSynth ||
+          alphaSynth.changed !== 'true' ||
+          alphaSynth.links[0] !== '#/strategy/discussions/fx-dest-topic-alpha' ||
+          !/Synthesis changed across 2 versions/.test(alphaSynth.text)
+        )
+          fail(`compare-across: synthesis versions/link missing (${JSON.stringify(alphaSynth)})`)
+        else
+          log('compare-across: across-domain compare keeps every take/provenance, disagreement, convergence, missing first takes and synthesis version links')
+        if (/\b(settled|unanimous|consensus)\b/i.test(facts.text))
+          fail('compare-across: compare claims settled/unanimous/consensus')
+        else log('compare-across: compare never claims settled, unanimous or consensus')
+        if (facts.boxes.length < 2 || facts.boxes[1].x <= facts.boxes[0].x + 20)
+          fail(`compare-desktop: first two participant columns are not side-by-side: ${JSON.stringify(facts.boxes)}`)
+        else log('compare-desktop: participant columns sit side-by-side on desktop')
+
+        await page.locator('[data-testid="strategy-compare-scope-within"]').click()
+        await page.waitForTimeout(200)
+        const within = await page.evaluate(() => ({
+          scope: document.querySelector('[data-testid="strategy-compare"]')?.getAttribute('data-scope'),
+          domain: document.querySelector('[data-testid="strategy-compare"]')?.getAttribute('data-domain'),
+          domains: [...document.querySelectorAll('[data-testid="strategy-compare-domain"]')].map((button) =>
+            button.getAttribute('data-domain'),
+          ),
+          columns: [...document.querySelectorAll('[data-testid="strategy-compare-participant"]')].map((column) => ({
+            topic: column.getAttribute('data-topic-id'),
+            role: column.getAttribute('data-role'),
+            missing: column.getAttribute('data-missing'),
+          })),
+        }))
+        if (
+          within.scope !== 'within' ||
+          within.domain !== 'domain-alpha' ||
+          !within.columns.length ||
+          within.columns.some(
+            (column) => column.topic !== 'fx-dest-topic-alpha' && column.topic !== 'fx-dest-topic-shared',
+          )
+        )
+          fail(`compare-within: Within a domain did not scope to domain-alpha (${JSON.stringify(within)})`)
+        else log('compare-within: Within a domain scopes to one home domain')
+
+        await page.locator('[data-testid="strategy-compare-domain"][data-domain="domain-beta"]').click()
+        await page.waitForTimeout(200)
+        const betaWithin = await page.evaluate(() => ({
+          domain: document.querySelector('[data-testid="strategy-compare"]')?.getAttribute('data-domain'),
+          columns: [...document.querySelectorAll('[data-testid="strategy-compare-participant"]')].map((column) => ({
+            topic: column.getAttribute('data-topic-id'),
+            role: column.getAttribute('data-role'),
+            missing: column.getAttribute('data-missing'),
+          })),
+          missing: (document.querySelector('[data-testid="strategy-compare-missing-list"]')?.textContent || '')
+            .replace(/\s+/g, ' ')
+            .trim(),
+        }))
+        if (
+          betaWithin.domain !== 'domain-beta' ||
+          !betaWithin.columns.some(
+            (column) =>
+              column.topic === 'fx-dest-topic-beta' && column.role === 'role-delta' && column.missing === 'true',
+          ) ||
+          !betaWithin.columns.some((column) => column.topic === 'fx-dest-topic-shared') ||
+          !/Missing first take/.test(betaWithin.missing)
+        )
+          fail(`compare-within: domain-beta switch/shared/missing wrong (${JSON.stringify(betaWithin)})`)
+        else log('compare-within: domain switch includes shared topics and reports missing first takes')
+      }
+      await assertReadOnly(page, 'compare-desktop')
+      await assertNoSensitiveText(page, 'compare-desktop')
+      await assertNoOverflow(page, 'compare-desktop')
+    }
+  }
+  desktop.report('compare-desktop')
+  // ---- 7. Fixture modes stay honest ----
   {
     const { page } = desktop
     for (const mode of ['unknown', 'mismatch', 'stale', 'unbound', 'unavailable', 'empty']) {
@@ -762,8 +1863,8 @@ try {
   await desktop.ctx.close()
   desktop = null
 
-  // ---- 5. Phone: five-tab TabBar and Strategy destination ----
-  await setStrategyDest('populated')
+  // ---- 8. Phone: five-tab TabBar, stacked discussions/compare and reader ----
+  await setStrategyDest('populated', { topicMode: 'populated', delta: false })
   phone = await newPage(390, 844)
   {
     const { page } = phone
@@ -808,6 +1909,70 @@ try {
       else log('phone: four section tabs are touch-sized on the phone')
       await page.locator('[data-testid="strategy-tab-discussions"]').click()
       await waitPanelSection(page, 'discussions')
+      await waitDiscussionsReady(page, 'phone-discussions')
+      {
+        const filterBoxes = await page
+          .locator('[data-testid="strategy-discussions"] [data-readonly-filter="true"]')
+          .evaluateAll((els) =>
+            els.map((el) => {
+              const r = el.getBoundingClientRect()
+              return { tag: el.tagName.toLowerCase(), x: r.x, w: r.width, h: r.height }
+            }),
+          )
+        if (filterBoxes.length < 6 || filterBoxes.some((b) => b.x < -1 || b.x + b.w > 391 || b.h < 24))
+          fail(`phone-discussions: filters do not fit the 390px viewport: ${JSON.stringify(filterBoxes)}`)
+        else log('phone-discussions: search and filters stack and fit the 390px viewport')
+        await assertNoOverflow(page, 'phone-discussions')
+
+        await page.locator('[data-testid="strategy-discussions-view-compare"]').click()
+        const compareReady = await page
+          .locator('[data-testid="strategy-compare"]')
+          .waitFor({ state: 'visible', timeout: 6000 })
+          .then(() => true)
+          .catch(() => false)
+        if (!compareReady) fail('phone-compare: Compare participants did not render on the phone')
+        else {
+          const compare = await page.evaluate(() => ({
+            scope: document.querySelector('[data-testid="strategy-compare"]')?.getAttribute('data-scope'),
+            boxes: [...document.querySelectorAll('[data-testid="strategy-compare-participant"]')]
+              .slice(0, 2)
+              .map((el) => {
+                const r = el.getBoundingClientRect()
+                return { x: r.x, y: r.y, w: r.width, h: r.height }
+              }),
+          }))
+          if (
+            compare.scope !== 'across' ||
+            compare.boxes.length < 2 ||
+            compare.boxes[1].y <= compare.boxes[0].y + 20 ||
+            compare.boxes.some((b) => b.x < -1 || b.x + b.w > 391)
+          )
+            fail(`phone-compare: participant columns are not stacked within 390px: ${JSON.stringify(compare)}`)
+          else log('phone-compare: participant columns stack vertically within the 390px viewport')
+          await assertNoOverflow(page, 'phone-compare')
+          await assertReadOnly(page, 'phone-compare')
+        }
+
+        await openStrategy(page, '#/strategy/discussions/fx-dest-topic-alpha', 'phone-reader')
+        await waitPanelSection(page, 'discussions')
+        await waitReaderReady(page, 'phone-reader')
+        const readerTabs = await page.locator('[data-testid="strategy-reader-tabs"] [role="tab"]').evaluateAll((els) =>
+          els.map((el) => {
+            const r = el.getBoundingClientRect()
+            return { w: r.width, h: r.height }
+          }),
+        )
+        if (readerTabs.length !== 5 || readerTabs.some((b) => b.h < 32 || b.w < 48))
+          fail(`phone-reader: reader tabs are not touch-sized on the phone: ${JSON.stringify(readerTabs)}`)
+        else log('phone-reader: five reader tabs are touch-sized on the phone')
+        await assertNoOverflow(page, 'phone-reader')
+        await assertReadOnly(page, 'phone-reader')
+        await assertNoSensitiveText(page, 'phone-reader')
+
+        await openStrategy(page, '#/strategy/discussions', 'phone-return')
+        await waitPanelSection(page, 'discussions')
+        await waitDiscussionsReady(page, 'phone-return')
+      }
       const discussionsHash = (await tabFacts(page)).hash
       await page.locator('nav[aria-label="Primary"] button', { hasText: 'Strategy' }).first().click()
       const returned = await waitPanelSection(page, 'overview')
@@ -825,8 +1990,8 @@ try {
   await phone.ctx.close()
   phone = null
 
-  // ---- 6. Review PNGs at 3440x1440, 1440x900 and 390x844 ----
-  await setStrategyDest('populated')
+  // ---- 9. Review PNGs at 3440x1440, 1440x900 and 390x844 ----
+  await setStrategyDest('populated', { topicMode: 'populated', delta: false })
   for (const [width, height] of [
     [3440, 1440],
     [1440, 900],
@@ -860,6 +2025,61 @@ try {
           if (!existsSync(file) || statSync(file).size === 0) fail(`${tag}: screenshot was not written`)
           else log(`${tag}: review PNG written (${path.basename(file)})`)
         }
+
+        // Discussions list at this viewport
+        await openStrategy(view.page, '#/strategy/discussions', tag)
+        await waitPanelSection(view.page, 'discussions')
+        await waitDiscussionsReady(view.page, tag)
+        await assertNoOverflow(view.page, tag)
+        if (SHOTS) {
+          await settle(view.page)
+          const file = path.join(SHOTS, `strategy-discussions-${width}x${height}.png`)
+          await view.page.screenshot({ path: file })
+          if (!existsSync(file) || statSync(file).size === 0)
+            fail(`${tag}: discussions screenshot was not written`)
+          else log(`${tag}: review PNG written (${path.basename(file)})`)
+        }
+
+        // Topic reader at this viewport
+        await openStrategy(view.page, '#/strategy/discussions/fx-dest-topic-alpha', tag)
+        await waitPanelSection(view.page, 'discussions')
+        await waitReaderReady(view.page, tag)
+        await assertNoOverflow(view.page, tag)
+        if (SHOTS) {
+          await settle(view.page)
+          const file = path.join(SHOTS, `strategy-topic-${width}x${height}.png`)
+          await view.page.screenshot({ path: file })
+          if (!existsSync(file) || statSync(file).size === 0)
+            fail(`${tag}: topic reader screenshot was not written`)
+          else log(`${tag}: review PNG written (${path.basename(file)})`)
+        }
+
+        // Compare participants at this viewport
+        await openStrategy(view.page, '#/strategy/discussions?view=compare', tag)
+        await waitPanelSection(view.page, 'discussions')
+        const compareSettled = await view.page
+          .waitForFunction(
+            () =>
+              document.querySelectorAll('[data-testid="strategy-compare-participant"]').length > 0 &&
+              !document.querySelector('[data-testid="strategy-discussions-loading"]'),
+            null,
+            { timeout: 10000 },
+          )
+          .then(() => true)
+          .catch(() => false)
+        if (!compareSettled) fail(`${tag}: compare view did not settle with participant columns`)
+        else {
+          await assertNoOverflow(view.page, tag)
+          await assertReadOnly(view.page, tag)
+          if (SHOTS) {
+            await settle(view.page)
+            const file = path.join(SHOTS, `strategy-compare-${width}x${height}.png`)
+            await view.page.screenshot({ path: file })
+            if (!existsSync(file) || statSync(file).size === 0)
+              fail(`${tag}: compare screenshot was not written`)
+            else log(`${tag}: review PNG written (${path.basename(file)})`)
+          }
+        }
       }
       view.report(tag)
     } finally {
@@ -867,7 +2087,7 @@ try {
     }
   }
 
-  // ---- 7. Read-only network check across the whole run ----
+  // ---- 10. Read-only network check across the whole run ----
   if (nonGet.length)
     fail(`read-only: non-GET requests issued: ${JSON.stringify(nonGet.slice(0, 8))}`)
   else log('read-only: zero non-GET requests across the whole run')
@@ -882,4 +2102,4 @@ if (failures.length) {
   console.error(`strategy-destination: ${failures.length} failure(s)`)
   process.exit(1)
 }
-console.log('strategy-destination: routes, navigation, pairing states, read-only checks and screenshots passed')
+console.log('strategy-destination: routes, navigation, pairing states, discussions, reader, compare, read-only checks and screenshots passed')

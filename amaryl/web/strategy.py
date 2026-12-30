@@ -757,7 +757,7 @@ def _normalize_ref_items(value: Any) -> list[Any]:
         if not isinstance(entry, dict):
             continue
         item: dict[str, Any] = {}
-        for key in ("id", "key", "title", "name", "label", "slot", "status", "domain", "state", "relation"):
+        for key in ("id", "key", "title", "alias", "name", "label", "slot", "status", "domain", "state", "relation"):
             raw_value = _ci_get(entry, key)
             if raw_value not in (None, ""):
                 text = _text(raw_value)
@@ -1956,10 +1956,21 @@ def _normalize_topic(
     if invitation_state is None:
         invitation_state = _normalize_invitation_state(pick("invitation_state"))
 
+    title = _text(pick("title"))
+    alias = _text(pick("alias"))
+    domain = _text(pick("domain"))
+    status = _text(pick("status"))
+    dispatch = _bool_or_none(pick("dispatch", "is_dispatch"))
+
     return {
         "available": True,
         "observed_at": observed,
         "issue_id": sanitize_text(issue_id),
+        "title": title,
+        "alias": alias,
+        "domain": domain,
+        "status": status,
+        "dispatch": dispatch,
         "revision": revision,
         "since_revision": since_revision,
         "synthesis": synthesis,

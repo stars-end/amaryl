@@ -278,7 +278,9 @@ if cmd == "resume" and len(args) >= 2 and args[1] == "fx-home-alpha":
             "evidence_backed_direction": "Keep alpha simple",
             "open_questions": ["Should alpha ship?", {"text": "What evidence?", "source": SESSION}],
             "evidence": [{"summary": "Alpha evidence", "href": "https://example.com/alpha", "ref": ROOT_REF}],
-            "linked_topics": [{"id": "fx-topic-alpha", "title": "Alpha topic", "status": "open"}],
+            "linked_topics": [
+                {"id": "fx-topic-alpha", "title": "Alpha topic", "alias": "fx-topic-alias-alpha", "status": "open"}
+            ],
             "related_decisions": ["XD-001", {"id": "XD-002", "title": "Beta decision"}],
             "root_ref": ROOT_REF,
         }
@@ -304,7 +306,15 @@ if cmd == "resume" and len(args) >= 2 and args[1] == "fx-home-beta":
 
 if cmd == "resume" and len(args) >= 2 and args[1] == "fx-topic-alpha":
     out({
-        "issue_id": "fx-topic-alpha",
+        "target": {
+            "id": "fx-topic-alpha",
+            "kind": "topic",
+            "title": "Alpha topic title",
+            "status": "open",
+            "labels": ["strategy-topic", "domain-alpha"],
+        },
+        "alias": "fx-topic-alias-alpha",
+        "domain": "domain-alpha",
         "revision": 7,
         "synthesis": {
             "synthesis_key": "syn-2",
@@ -408,6 +418,48 @@ if cmd == "resume" and len(args) >= 2 and args[1] == "fx-topic-alpha":
         "root_ref": ROOT_REF,
         "arbitrary_private_key": "do-not-forward",
         "session": SESSION,
+    })
+
+if cmd == "resume" and len(args) >= 2 and args[1] == "fx-topic-closed":
+    out({
+        "target": {
+            "id": "fx-topic-closed",
+            "kind": "topic",
+            "title": "Closed alpha topic",
+            "status": "closed",
+            "labels": ["strategy-topic", "domain-alpha"],
+        },
+        "alias": "fx-topic-alias-closed",
+        "domain": "domain-alpha",
+        "dispatch": False,
+        "revision": 2,
+        "syntheses": [],
+        "captures": [
+            {
+                "capture_key": "cap-closed",
+                "role": "role-alpha",
+                "actor": "actor-alpha",
+                "model": "model-alpha",
+                "take": "first",
+                "provenance": "direct",
+                "position": "agree",
+                "summary": "Closed topic capture",
+                "created_at": "2026-01-03T00:00:00Z",
+            }
+        ],
+        "homes": [{"id": "fx-home-alpha", "slot": "alpha", "title": "Domain Alpha home"}],
+        "home_slots": ["alpha"],
+        "root_ref": ROOT_REF,
+    })
+
+if cmd == "participants" and len(args) >= 2 and args[1] == "fx-topic-closed":
+    out({
+        "participants": [],
+        "rounds": [],
+        "memberships": [],
+        "invitations": [],
+        "invitation_state": None,
+        "root_ref": ROOT_REF,
     })
 
 if cmd == "resume" and len(args) >= 2 and args[1] == "fx-topic-legacy":
@@ -732,7 +784,15 @@ if cmd == "participants" and len(args) >= 2 and args[1] == "fx-topic-upper":
 
 if cmd == "resume" and len(args) >= 2 and args[1] == "fx-topic-sanitize":
     out({
-        "issue_id": "fx-topic-sanitize",
+        "target": {
+            "id": "fx-topic-sanitize",
+            "kind": "topic",
+            "title": "Sanitize title " + SESSION,
+            "status": "open",
+            "labels": ["strategy-topic"],
+        },
+        "alias": "sanitize-alias-" + SESSION,
+        "domain": "domain-alpha",
         "revision": 2,
         "captures": [
             {
@@ -894,6 +954,9 @@ def test_overview_populated_and_sanitized(tmp_path: Path, fake_helper: Path) -> 
     assert alpha["open_questions"]
     assert alpha["evidence"]
     assert alpha["linked_topics"][0]["id"] == "fx-topic-alpha"
+    assert alpha["linked_topics"][0]["title"] == "Alpha topic"
+    assert alpha["linked_topics"][0]["alias"] == "fx-topic-alias-alpha"
+    assert alpha["linked_topics"][0]["status"] == "open"
     assert alpha["related_decisions"][0] == "XD-001"
     assert alpha["state"] == "live"
     assert alpha["available"] is True
@@ -988,6 +1051,11 @@ def test_topic_populated_relayed_first_followup_and_rounds(tmp_path: Path, fake_
     body = resp.json()
     assert body["available"] is True
     assert body["issue_id"] == "fx-topic-alpha"
+    assert body["title"] == "Alpha topic title"
+    assert body["alias"] == "fx-topic-alias-alpha"
+    assert body["domain"] == "domain-alpha"
+    assert body["status"] == "open"
+    assert body["dispatch"] is None
     assert body["revision"] == 7
     assert body["since_revision"] == 2
     assert body["approval"] is None
@@ -1070,6 +1138,27 @@ def test_topic_populated_relayed_first_followup_and_rounds(tmp_path: Path, fake_
     raw = json.dumps(body)
     _assert_clean(raw)
     assert "[redacted-session]" in raw
+
+
+def test_topic_closed_non_dispatch_real_target_shape(
+    tmp_path: Path, fake_helper: Path
+) -> None:
+    client = _client(tmp_path, helper_cmd=[str(fake_helper)])
+    resp = client.get("/api/strategy/topics/fx-topic-closed")
+    assert resp.status_code == 200
+    assert resp.headers.get("cache-control") == "private, no-store"
+    body = resp.json()
+    assert body["available"] is True
+    assert body["issue_id"] == "fx-topic-closed"
+    assert body["title"] == "Closed alpha topic"
+    assert body["alias"] == "fx-topic-alias-closed"
+    assert body["domain"] == "domain-alpha"
+    assert body["status"] == "closed"
+    assert body["dispatch"] is False
+    assert body["revision"] == 2
+    assert body["captures"][0]["capture_key"] == "cap-closed"
+    assert body["captures"][0]["position"] == "agree"
+    _assert_clean(json.dumps(body))
 
 
 def test_topic_legacy_and_attribution_missing_distinct(tmp_path: Path, fake_helper: Path) -> None:
@@ -1662,6 +1751,10 @@ def test_topic_sanitizes_quoted_refs_locators_and_tokens(
     assert resp.status_code == 200
     body = resp.json()
     assert body["available"] is True
+    assert body["title"] == "Sanitize title [redacted-session]"
+    assert body["alias"] == "sanitize-alias-[redacted-session]"
+    assert body["domain"] == "domain-alpha"
+    assert body["status"] == "open"
     capture = body["captures"][0]
     assert capture["summary"] == (
         'Quoted [redacted]: "[redacted]" and JSON '

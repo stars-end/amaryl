@@ -2,6 +2,9 @@ import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 
 import type { Route, StrategySection } from '../app/route'
 import { getStrategyOverview } from '../api'
 import { StrategyOverview } from '../components/strategy/StrategyOverview'
+import { StrategyDiscussions } from '../components/strategy/StrategyDiscussions'
+import { StrategyTopicReader } from '../components/strategy/StrategyTopicReader'
+import { parseStrategyHashQuery, resolveStrategyCheckpoint } from '../components/strategy/strategyModel'
 import type { StrategyOverviewResponse } from '../types'
 
 const SECTIONS: Array<{ id: StrategySection; label: string }> = [
@@ -27,21 +30,33 @@ function unavailableCopy(reason: string | null | undefined): string {
   return 'The strategy helper is unavailable right now.'
 }
 
-function StrategyPlaceholder({ section, topicId }: { section: Exclude<StrategySection, 'overview'>; topicId?: string }) {
+function updateStrategyHash(mutate: (params: URLSearchParams) => void, mode: 'push' | 'replace'): string {
+  if (typeof window === 'undefined') return ''
+  const current = window.location.hash || '#/strategy'
+  const queryIndex = current.indexOf('?')
+  const path = queryIndex >= 0 ? current.slice(0, queryIndex) : current
+  const query = queryIndex >= 0 ? current.slice(queryIndex + 1) : ''
+  const params = new URLSearchParams(query)
+  mutate(params)
+  const nextQuery = params.toString()
+  const next = nextQuery ? `${path}?${nextQuery}` : path
+  if (next !== current) {
+    if (mode === 'replace') window.history.replaceState(null, '', next)
+    else window.history.pushState(null, '', next)
+  }
+  return next
+}
+
+function StrategyPlaceholder({ section }: { section: Exclude<StrategySection, 'overview' | 'discussions'> }) {
   const title = SECTIONS.find((item) => item.id === section)?.label || 'Strategy'
   const detail =
-    section === 'discussions'
-      ? topicId
-        ? 'Topic discussions are not available in this read-only destination yet.'
-        : 'Discussions are not available in this read-only destination yet.'
-      : section === 'decisions'
-        ? 'The cross-domain decisions index is not available in this read-only destination yet.'
-        : 'Research is not available in this read-only destination yet.'
+    section === 'decisions'
+      ? 'The cross-domain decisions index is not available in this read-only destination yet.'
+      : 'Research is not available in this read-only destination yet.'
   return (
     <section
       data-testid="strategy-placeholder"
       data-section={section}
-      data-topic-id={topicId || undefined}
       className="mx-auto flex max-w-xl flex-col gap-1.5 rounded-lg border border-border bg-card p-4"
     >
       <h2 className="text-[13px] font-semibold text-foreground">{title}</h2>
@@ -56,13 +71,56 @@ function StrategyPlaceholder({ section, topicId }: { section: Exclude<StrategySe
 export function StrategyView({ section, topicId, onNavigate }: Props) {
   const activeSection: StrategySection = section || 'overview'
   const [data, setData] = useState<StrategyOverviewResponse | null>(null)
-  const [loading, setLoading] = useState(activeSection === 'overview')
+  const [loading, setLoading] = useState(activeSection === 'overview' || activeSection === 'discussions')
   const [error, setError] = useState<string | null>(null)
   const [tick, setTick] = useState(0)
+  const [checkpoints, setCheckpoints] = useState<Record<string, number | null>>({})
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([])
+  const [hash, setHash] = useState(() => (typeof window !== 'undefined' ? window.location.hash : ''))
+  const hashQuery = parseStrategyHashQuery(hash)
+  const needsOverview = activeSection === 'overview' || (activeSection === 'discussions' && !topicId)
+
+  const setCheckpoint = (targetTopicId: string, revision: number | null) => {
+    if (revision == null) {
+      setCheckpoints((current) => {
+        if (!Object.prototype.hasOwnProperty.call(current, targetTopicId)) return current
+        const next = { ...current }
+        delete next[targetTopicId]
+        return next
+      })
+      const next = updateStrategyHash((params) => {
+        params.delete('since')
+      }, 'replace')
+      setHash(next)
+      return
+    }
+    setCheckpoints((current) => ({ ...current, [targetTopicId]: revision }))
+  }
+
+  const onViewChange = (view: 'list' | 'compare') => {
+    const next = updateStrategyHash((params) => {
+      if (view === 'compare') params.set('view', 'compare')
+      else params.delete('view')
+    }, 'push')
+    setHash(next)
+  }
 
   useEffect(() => {
-    if (activeSection !== 'overview') {
+    const syncHash = () => setHash(window.location.hash)
+    window.addEventListener('hashchange', syncHash)
+    window.addEventListener('popstate', syncHash)
+    return () => {
+      window.removeEventListener('hashchange', syncHash)
+      window.removeEventListener('popstate', syncHash)
+    }
+  }, [])
+
+  useEffect(() => {
+    setHash(window.location.hash)
+  }, [activeSection, topicId])
+
+  useEffect(() => {
+    if (!needsOverview) {
       setData(null)
       setError(null)
       setLoading(false)
@@ -86,7 +144,7 @@ export function StrategyView({ section, topicId, onNavigate }: Props) {
     return () => {
       cancelled = true
     }
-  }, [activeSection, tick])
+  }, [needsOverview, activeSection, topicId, tick])
 
   const goSection = (next: StrategySection) => {
     if (next === activeSection) return
@@ -107,8 +165,37 @@ export function StrategyView({ section, topicId, onNavigate }: Props) {
   }
 
   let body: ReactNode
-  if (activeSection !== 'overview') {
-    body = <StrategyPlaceholder section={activeSection} topicId={topicId} />
+  if (activeSection === 'discussions') {
+    if (topicId) {
+      const checkpoint = resolveStrategyCheckpoint(checkpoints, topicId, hashQuery.since)
+      body = (
+        <StrategyTopicReader
+          key={topicId}
+          topicId={topicId}
+          checkpoint={checkpoint}
+          onSetCheckpoint={setCheckpoint}
+          onBack={() => onNavigate({ name: 'strategy', section: 'discussions' })}
+        />
+      )
+    } else {
+      body = (
+        <StrategyDiscussions
+          overview={data}
+          overviewLoading={loading}
+          overviewError={error}
+          onRetryOverview={() => setTick((value) => value + 1)}
+          checkpoints={checkpoints}
+          onSetCheckpoint={setCheckpoint}
+          onOpenTopic={(nextTopicId) =>
+            onNavigate({ name: 'strategy', section: 'discussions', topicId: nextTopicId })
+          }
+          initialView={hashQuery.view}
+          onViewChange={onViewChange}
+        />
+      )
+    }
+  } else if (activeSection !== 'overview') {
+    body = <StrategyPlaceholder section={activeSection} />
   } else if (loading || (!data && !error)) {
     body = (
       <div

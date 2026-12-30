@@ -54,7 +54,8 @@ Runs `list --json`, `voices --json` and `resume <home-id> --json` per home.
 
 - `homes`: `id`, `slot`, `title`, `status`, `updated_at`, `description`,
   `current_focus`, `direction` (also `evidence_backed_direction`),
-  `open_questions`, `evidence`, `linked_topics`, `related_decisions`, plus
+  `open_questions`, `evidence`, `linked_topics` (each topic keeps `id`,
+  `title`, `alias` and `status` when present), `related_decisions`, plus
   `available`, `reason`, `stale` and `state`.
 - `participants`: runtime participants (never hardcoded) with intended pairing
   (`role`, `display`, `agent`, `slot`, `harness`, `host`, `apps`,
@@ -87,6 +88,10 @@ Validates `issue_id` (invalid ids return HTTP 400) and `since_revision`
 
 Normalized top-level fields:
 
+- `title`, `alias`, `domain`, `status` and `dispatch` (nullable boolean from
+  `dispatch` or `is_dispatch`; `title`/`alias`/`domain`/`status` sanitize to
+  empty string when absent). Closed topics without dispatch are projected as
+  closed non-dispatch and are never treated as decisions.
 - `synthesis`, `current_synthesis`, `syntheses` and `new_syntheses`.
 - `captures`, `deltas`, `uncovered_deltas`, `later_deltas`, `new_captures`.
 - `dissent`, `open_questions`, `uncertainties`, `evidence`,
@@ -174,8 +179,8 @@ Parsed in `web/src/app/route.ts` and listed in `web/src/routes.manifest.json`:
 | --- | --- | --- |
 | `#/strategy` | `{ name: 'strategy' }` | Overview (default) |
 | `#/strategy/overview` | `{ name: 'strategy', section: 'overview' }` | Overview |
-| `#/strategy/discussions` | `{ name: 'strategy', section: 'discussions' }` | Discussions placeholder |
-| `#/strategy/discussions/<topic-id>` | `{ name: 'strategy', section: 'discussions', topicId }` | Discussions placeholder with topic id |
+| `#/strategy/discussions` | `{ name: 'strategy', section: 'discussions' }` | Discussions list (add `?view=compare` for Compare participants) |
+| `#/strategy/discussions/<topic-id>` | `{ name: 'strategy', section: 'discussions', topicId }` | Topic reader (add `?since=N` for an in-memory checkpoint) |
 | `#/strategy/decisions` | `{ name: 'strategy', section: 'decisions' }` | Decisions placeholder |
 | `#/strategy/research` | `{ name: 'strategy', section: 'research' }` | Research placeholder |
 
@@ -227,8 +232,75 @@ from `web/src/components/strategy/strategyModel.ts`:
 - No write, enroll or send controls exist; every request from the destination
   is a GET.
 
-Discussions, Decisions and Research are honest placeholders: they state that
-the section is not available yet and never synthesize records, owners, gates or
+### Discussions list
+
+`web/src/components/strategy/StrategyDiscussions.tsx` builds one entry per
+linked topic from the overview and fetches every linked topic with
+`getStrategyTopic` (`cache: 'no-store'`); entries are deduplicated by topic id,
+merge every linked home and keep pending, error and unavailable topics with
+their honest state. Titles, aliases, domains and statuses prefer loaded topic
+metadata, then overview `linked_topics`/existing metadata; an overview status
+that is known (for example `closed`) is never downgraded to unknown when a
+loaded topic omits it. Search matches aliases and titles; filters narrow by
+home domain, runtime participant/role, mode (first pass vs follow-up), open
+request and activity, and unmatched filters show an explicit empty state. Round
+markers are coordination receipts, not votes; ordinary closed non-dispatch
+topics are labelled `Closed · not a decision` and are never rendered as settled
+or decided. "Catch up from revision N" pins the current revision for that topic
+in React state only (never `localStorage`) and opens the reader; returning to
+the list shows the pinned checkpoint until cleared. The list/compare toggle is
+URL-backed via `?view=compare` (pushed with `pushState`, preserved across
+Back/Forward), and clearing a checkpoint removes the stored entry and strips
+`?since` from the hash with `replaceState` while preserving other query
+parameters. Direct topic URLs skip the overview fetch until the user returns
+to the discussions list.
+
+### Topic reader
+
+`web/src/components/strategy/StrategyTopicReader.tsx` renders one topic from
+`GET /api/strategy/topics/<topic-id>` plus the decisions index
+(`GET /api/strategy/index`). The header shows the sanitized topic title
+(falling back to the issue id, never a home title), alias when it differs from
+the id, status label and closed non-dispatch note; changing topics remounts the
+reader keyed by topic id and clears the previous topic's data/tab. Direct URLs
+and `?since=N` checkpoints are supported; the checkpoint is sent as
+`since_revision` and the reader reports changed-since-checkpoint contributions
+and synthesis versions (or states that nothing changed) without inventing a
+delta when no checkpoint is pinned. Capture identity uses the shared
+`captureIdentityLabel`: first non-empty display, role or actor, with
+`Unattributed` only when attribution is missing or all three are empty.
+Summary, Discussion, Evidence, Decisions and History tabs are keyboard
+accessible (arrow/Home/End) and phone-friendly. The reader keeps direct vs
+relayed provenance and first pass vs informed follow-up takes distinct, shows
+synthesis, agreement, objections/amendments/uncertainty, open questions,
+evidence, round markers/coordination receipts, memberships, warnings and prior
+synthesis versions. Accepted decisions are matched from the index by normalized
+domain and shown separately from proposals; missing synthesis is stated
+honestly, malformed/ambiguous entries are flagged and never treated as
+agreement, unavailable topics render an unavailable state, and sensitive text
+reuses the shared `redactSensitiveText` and `capturePositionLabel`
+sanitizers.
+
+### Compare participants
+
+`web/src/components/strategy/StrategyCompare.tsx` (reachable from the
+Discussions view toggle or `?view=compare`) compares participants `within` one
+home domain or `across` domains using the pure `buildStrategyCompare`
+projection. Every take is kept separately with its take/provenance labels
+(first pass, informed follow-up, direct, guest, relayed); columns are keyed by
+topic and participant role, falling back to the capture identity for
+role-less captures so actor-only contributors get distinct columns instead of
+being merged or dropped. Topic titles in compare links and synthesis changes
+use the sanitized topic title, falling back to the issue id or
+`Strategy topic`. Disagreement, convergence, missing first takes and synthesis
+version changes are listed explicitly with links to the source topic reader;
+missing responses show role parentheses only when the role is non-empty and
+differs from the display identity. The UI never claims unanimity, consensus or
+settlement and never substitutes a single latest opinion per domain. Columns
+sit side-by-side on desktop and stack on phones.
+
+Decisions and Research remain honest placeholders: they state that the section
+is not available yet and never synthesize records, owners, gates or
 preferences. The API client (`web/src/api.ts`) exposes `getStrategyOverview`,
 `getStrategyTopic(issueId, sinceRevision?)` and `getStrategyIndex`, all GET with
 `cache: 'no-store'`.
@@ -241,13 +313,25 @@ preferences. The API client (`web/src/api.ts`) exposes `getStrategyOverview`,
 `populated`, `unknown`, `mismatch`, `stale`, `unbound`, `unavailable` and
 `empty`; `off=1` disables the fixture and `/__fixture/reset` clears it. In
 `populated` mode the payload mixes live, mismatch, stale, unbound, unknown and
-ambiguous participants so each state is rendered explicitly.
+ambiguous participants so each state is rendered explicitly. Topic and index
+fixtures back `GET /api/strategy/topics/<topic-id>` and
+`GET /api/strategy/index` (synthetic `XD-101` accepted domain-alpha and
+`XD-102` proposal domain-beta decisions, shared topic linked from alpha and
+beta homes). `topic_mode=populated|nosynthesis|ambiguous|unavailable` and
+`delta=1` exercise the topic reader states and the revision-4 delta.
 
 - Unit tests: `web/tests/strategyRoute.test.ts` (route parsing/serialization and
-  manifest) and `web/tests/strategyOverview.test.ts` (pairing states, historical
-  authorship, preference normalization and rendered markup).
+  manifest), `web/tests/strategyOverview.test.ts` (pairing states, historical
+  authorship, preference normalization and rendered markup) and
+  `web/tests/strategyDiscussions.test.ts` (discussions aggregation/search/filter/
+  checkpoint projection, topic reader/decision matching, compare takes,
+  disagreement/convergence/missing, closed non-dispatch wording and hash query).
 - Behavioural gate: `web/e2e/strategyDestination.e2e.mjs` (appended to
   `web/e2e/run.mjs`) covers direct routes/back-forward, desktop and phone
-  navigation, populated pairing states, every fixture mode, zero write controls,
-  zero non-GET requests, zero console errors and review PNGs at 3440x1440,
-  1440x900 and 390x844.
+  navigation, populated pairing states, discussions list/search/filters/
+  checkpoint catch-up, topic reader direct URLs/refresh delta/tabs/keyboard and
+  honest states, compare within/across domains and phone stacking, every
+  fixture mode, zero write controls, zero non-GET requests, zero console errors
+  and review PNGs at 3440x1440, 1440x900 and 390x844
+  (`strategy-destination`, `strategy-discussions`, `strategy-topic` and
+  `strategy-compare`).

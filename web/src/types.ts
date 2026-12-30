@@ -2648,6 +2648,7 @@ export interface StrategyParticipant {
 export interface StrategyHomeRef {
   id?: string
   title?: string
+  alias?: string
   status?: string
   href?: string
   [key: string]: unknown
@@ -2689,6 +2690,11 @@ export interface StrategyTopicResponse {
   reason?: string | null
   observed_at?: string | null
   issue_id?: string
+  title?: string
+  alias?: string
+  domain?: string
+  status?: string
+  dispatch?: boolean | null
   revision?: number | null
   since_revision?: number | null
   [key: string]: unknown

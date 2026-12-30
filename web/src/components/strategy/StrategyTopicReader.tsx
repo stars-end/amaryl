@@ -1,0 +1,977 @@
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { getStrategyIndex, getStrategyTopic } from '../../api'
+import type { StrategyIndexResponse, StrategyTopicResponse } from '../../types'
+import {
+  buildStrategyDecisions,
+  buildStrategyTopic,
+  captureIdentityLabel,
+  strategyTakeLabel,
+  type StrategyCaptureView,
+  type StrategySynthesisView,
+  type StrategyTopicView,
+} from './strategyModel'
+
+const TABS = [
+  { id: 'summary', label: 'Summary' },
+  { id: 'discussion', label: 'Discussion' },
+  { id: 'evidence', label: 'Evidence' },
+  { id: 'decisions', label: 'Decisions' },
+  { id: 'history', label: 'History' },
+] as const
+
+type ReaderTab = (typeof TABS)[number]['id']
+
+interface ReaderProps {
+  topicId: string
+  checkpoint: number | null
+  onSetCheckpoint: (topicId: string, revision: number | null) => void
+  onBack: () => void
+}
+
+function unavailableCopy(reason: string | null | undefined): string {
+  const code = String(reason || '').trim().toLowerCase()
+  if (code === 'helper_unconfigured') return 'The strategy helper is not configured.'
+  if (code === 'helper_timeout') return 'The strategy helper timed out.'
+  if (code === 'invalid_json') return 'The strategy helper returned an unreadable projection.'
+  if (code === 'helper_not_found') return 'The strategy helper is not installed.'
+  if (code === 'helper_failed') return 'The strategy helper failed to answer.'
+  return 'The strategy helper is unavailable right now.'
+}
+
+function joinParts(parts: Array<string | null | undefined>): string {
+  return parts.filter((part) => !!part && String(part).trim().length > 0).join(' · ')
+}
+
+function SynthesisCard({
+  synthesis,
+  title,
+  testId,
+}: {
+  synthesis: StrategySynthesisView
+  title: string
+  testId: string
+}) {
+  return (
+    <article
+      data-testid={testId}
+      data-synthesis-key={synthesis.key || undefined}
+      data-provenance={synthesis.provenance.provenance}
+      className="min-w-0 rounded-lg border border-border bg-card p-3"
+    >
+      <header className="mb-1.5 flex flex-wrap items-baseline justify-between gap-2">
+        <h3 className="text-[12px] font-semibold text-foreground">{title}</h3>
+        <span className="text-[11px] text-muted-foreground">
+          {synthesis.provenance.label}
+          {synthesis.commentRevision != null ? ` · revision ${synthesis.commentRevision}` : ''}
+          {synthesis.revision != null && synthesis.revision !== synthesis.commentRevision ? ` · v${synthesis.revision}` : ''}
+        </span>
+      </header>
+      <p className="break-words text-[12px] text-foreground">{synthesis.text}</p>
+      <dl className="mt-2 grid gap-1 text-[11px] text-muted-foreground sm:grid-cols-2">
+        {synthesis.role ? (
+          <div>
+            <dt className="inline font-medium text-foreground">Role: </dt>
+            <dd className="inline break-words">{synthesis.role}</dd>
+          </div>
+        ) : null}
+        {synthesis.actor ? (
+          <div>
+            <dt className="inline font-medium text-foreground">Author: </dt>
+            <dd className="inline break-words">{synthesis.actor}</dd>
+          </div>
+        ) : null}
+        {synthesis.model ? (
+          <div>
+            <dt className="inline font-medium text-foreground">Model: </dt>
+            <dd className="inline break-words">{synthesis.model}</dd>
+          </div>
+        ) : null}
+        {synthesis.at ? (
+          <div>
+            <dt className="inline font-medium text-foreground">At: </dt>
+            <dd className="inline break-words">{synthesis.at}</dd>
+          </div>
+        ) : null}
+        {synthesis.coverage ? (
+          <div>
+            <dt className="inline font-medium text-foreground">Coverage: </dt>
+            <dd className="inline break-words">{synthesis.coverage}</dd>
+          </div>
+        ) : null}
+        {synthesis.through != null ? (
+          <div>
+            <dt className="inline font-medium text-foreground">Through: </dt>
+            <dd className="inline break-words">comment #{synthesis.through}</dd>
+          </div>
+        ) : null}
+      </dl>
+      {synthesis.evidence.length ? (
+        <div className="mt-2">
+          <h4 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Evidence</h4>
+          <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-foreground">
+            {synthesis.evidence.map((item, index) => (
+              <li key={`${testId}-e-${index}`} className="break-words">
+                {item}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      {synthesis.openQuestions.length ? (
+        <div className="mt-2">
+          <h4 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Open questions</h4>
+          <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-foreground">
+            {synthesis.openQuestions.map((item, index) => (
+              <li key={`${testId}-q-${index}`} className="break-words">
+                {item}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      {synthesis.uncertainties.length ? (
+        <div className="mt-2">
+          <h4 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Uncertainties</h4>
+          <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-foreground">
+            {synthesis.uncertainties.map((item, index) => (
+              <li key={`${testId}-u-${index}`} className="break-words">
+                {item}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      {synthesis.implications.length ? (
+        <div className="mt-2">
+          <h4 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Implications</h4>
+          <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-foreground">
+            {synthesis.implications.map((item, index) => (
+              <li key={`${testId}-i-${index}`} className="break-words">
+                {item}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      {synthesis.warning ? <p className="mt-2 text-[11px] text-muted-foreground">{synthesis.warning}</p> : null}
+      {synthesis.legacy ? <p className="mt-1 text-[11px] text-muted-foreground">Legacy entry · kept separate from current attribution.</p> : null}
+      {synthesis.attributionMissing ? (
+        <p className="mt-1 text-[11px] text-muted-foreground">Attribution missing · authorship is not inferred.</p>
+      ) : null}
+      {synthesis.malformed ? <p className="mt-1 text-[11px] text-muted-foreground">Malformed synthesis entry.</p> : null}
+    </article>
+  )
+}
+
+function ContributionCard({ capture, testId }: { capture: StrategyCaptureView; testId: string }) {
+  const attribution = joinParts([
+    capture.role ? `role ${capture.role}` : '',
+    capture.actor ? `author ${capture.actor}` : '',
+    capture.model ? `model ${capture.model}` : '',
+    capture.client ? `client ${capture.client}` : '',
+  ])
+  return (
+    <article
+      data-testid={testId}
+      data-capture-key={capture.key || undefined}
+      data-role={capture.role || undefined}
+      data-take={capture.take}
+      data-provenance={capture.provenance.provenance}
+      data-position={capture.position}
+      className="min-w-0 rounded-md border border-border bg-background p-2.5"
+    >
+      <header className="mb-1 flex flex-wrap items-baseline justify-between gap-1.5">
+        <div className="flex min-w-0 flex-wrap items-baseline gap-1.5">
+          <span className="text-[12px] font-medium text-foreground">{captureIdentityLabel(capture)}</span>
+          <span className="rounded-sm border border-border bg-card px-1.5 py-0.5 text-[10px] text-muted-foreground">
+            {capture.positionLabel}
+          </span>
+          <span className="rounded-sm border border-border bg-card px-1.5 py-0.5 text-[10px] text-muted-foreground">
+            {capture.takeLabel}
+          </span>
+          <span className="rounded-sm border border-border bg-card px-1.5 py-0.5 text-[10px] text-muted-foreground">
+            {capture.provenance.label}
+          </span>
+        </div>
+        <span className="text-[10px] text-muted-foreground">
+          {capture.commentRevision != null ? `revision ${capture.commentRevision}` : ''}
+          {capture.at ? `${capture.commentRevision != null ? ' · ' : ''}${capture.at}` : ''}
+        </span>
+      </header>
+      <p className="break-words text-[12px] text-foreground">{capture.text}</p>
+      {attribution ? <p className="mt-1 break-words text-[11px] text-muted-foreground">{attribution}</p> : null}
+      {capture.roundKey ? (
+        <p className="mt-1 text-[11px] text-muted-foreground">Round marker: {capture.roundKey} (coordination receipt, not a vote)</p>
+      ) : null}
+      {capture.evidence.length ? (
+        <ul className="mt-1.5 list-disc space-y-0.5 pl-4 text-[11px] text-foreground">
+          {capture.evidence.map((item, index) => (
+            <li key={`${testId}-e-${index}`} className="break-words">
+              {item}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {capture.openQuestion ? <p className="mt-1 text-[11px] text-muted-foreground">Open question: {capture.openQuestion}</p> : null}
+      {capture.uncertainty ? <p className="mt-1 text-[11px] text-muted-foreground">Uncertainty: {capture.uncertainty}</p> : null}
+      {capture.warning ? <p className="mt-1 text-[11px] text-muted-foreground">{capture.warning}</p> : null}
+      {capture.legacy ? <p className="mt-1 text-[11px] text-muted-foreground">Legacy entry.</p> : null}
+      {capture.attributionMissing ? (
+        <p className="mt-1 text-[11px] text-muted-foreground">Attribution missing · not treated as agreement.</p>
+      ) : null}
+      {capture.malformed || capture.position === 'unknown' ? (
+        <p className="mt-1 text-[11px] text-muted-foreground">Malformed or unknown position · never treated as agreement.</p>
+      ) : null}
+    </article>
+  )
+}
+
+function uniqueCaptures(topic: StrategyTopicView): StrategyCaptureView[] {
+  const seen = new Set<string>()
+  const out: StrategyCaptureView[] = []
+  for (const capture of [
+    ...topic.captures,
+    ...topic.laterDeltas,
+    ...topic.uncoveredDeltas,
+    ...topic.deltas,
+    ...topic.newCaptures,
+  ]) {
+    const key = capture.key || `${captureIdentityLabel(capture)}|${capture.commentRevision ?? ''}|${capture.summary}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(capture)
+  }
+  return out.sort((a, b) => {
+    const ar = a.commentRevision ?? -1
+    const br = b.commentRevision ?? -1
+    return ar - br
+  })
+}
+
+export interface StrategyTopicReaderViewProps {
+  topic: StrategyTopicView
+  index: StrategyIndexResponse | null
+  checkpoint: number | null
+  initialTab?: ReaderTab
+  onRefresh?: () => void
+  onBack?: () => void
+  onSetCheckpoint?: (revision: number | null) => void
+  refreshing?: boolean
+}
+
+export function StrategyTopicReaderView({
+  topic,
+  index,
+  checkpoint,
+  initialTab = 'summary',
+  onRefresh,
+  onBack,
+  onSetCheckpoint,
+  refreshing = false,
+}: StrategyTopicReaderViewProps) {
+  const [tab, setTab] = useState<ReaderTab>(initialTab)
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([])
+  useEffect(() => {
+    setTab(initialTab)
+  }, [topic.issueId, initialTab])
+  const decisions = useMemo(() => buildStrategyDecisions(topic, index), [topic, index])
+  const allCaptures = useMemo(() => uniqueCaptures(topic), [topic])
+  const changes = topic.checkpointChanges
+
+  const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, indexValue: number) => {
+    let nextIndex = -1
+    if (event.key === 'ArrowRight') nextIndex = (indexValue + 1) % TABS.length
+    else if (event.key === 'ArrowLeft') nextIndex = (indexValue - 1 + TABS.length) % TABS.length
+    else if (event.key === 'Home') nextIndex = 0
+    else if (event.key === 'End') nextIndex = TABS.length - 1
+    if (nextIndex < 0) return
+    event.preventDefault()
+    const next = TABS[nextIndex]
+    setTab(next.id)
+    tabRefs.current[nextIndex]?.focus()
+  }
+
+  const title = topic.title || topic.issueId || 'Strategy topic'
+
+  return (
+    <div data-testid="strategy-topic-reader" data-topic-id={topic.issueId} className="flex min-w-0 flex-col gap-3">
+      <header className="flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-card p-3">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0">
+            <a
+              data-testid="strategy-topic-back"
+              href="#/strategy/discussions"
+              onClick={(event) => {
+                if (!onBack) return
+                event.preventDefault()
+                onBack()
+              }}
+              className="text-[11px] text-muted-foreground underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            >
+              ← Back to discussions
+            </a>
+            <h2 data-testid="strategy-topic-title" className="mt-1 break-words text-[14px] font-semibold text-foreground">
+              {title}
+            </h2>
+            <p className="break-words text-[11px] text-muted-foreground">
+              {topic.issueId || 'Unknown topic'}
+              {topic.alias && topic.alias !== topic.issueId ? ` · ${topic.alias}` : ''}
+              {topic.revision != null ? ` · revision ${topic.revision}` : ''}
+              {topic.observedAt ? ` · observed ${topic.observedAt}` : ''}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span
+              data-testid="strategy-topic-status"
+              data-closed-non-dispatch={topic.closedNonDispatch ? 'true' : 'false'}
+              className="rounded-sm border border-border bg-background px-1.5 py-0.5 text-[11px] text-foreground"
+            >
+              {topic.statusLabel}
+            </span>
+            {onRefresh ? (
+              <button
+                type="button"
+                data-testid="strategy-topic-refresh"
+                onClick={onRefresh}
+                className="min-h-8 cursor-pointer rounded-md border border-border bg-background px-2.5 text-[11px] font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              >
+                {refreshing ? 'Refreshing…' : 'Refresh topic'}
+              </button>
+            ) : null}
+          </div>
+        </div>
+        {topic.homes.length ? (
+          <ul data-testid="strategy-topic-homes" className="flex flex-wrap gap-1.5 text-[11px]">
+            {topic.homes.map((home) => (
+              <li
+                key={home.id}
+                data-testid="strategy-topic-home"
+                data-home-id={home.id}
+                className="rounded-sm border border-border bg-background px-1.5 py-0.5 text-foreground"
+              >
+                {home.title}
+                {home.domain ? ` · ${home.domain}` : ''}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-[11px] text-muted-foreground">No linked home recorded for this topic.</p>
+        )}
+        {topic.closedNonDispatch ? (
+          <p
+            data-testid="strategy-topic-closed-note"
+            className="rounded-md border border-border bg-muted px-2.5 py-1.5 text-[11px] text-muted-foreground"
+          >
+            Ordinary closed topic — closure is not a decision and this topic is never treated as one.
+          </p>
+        ) : null}
+        <div
+          data-testid="strategy-topic-checkpoint"
+          data-checkpoint={checkpoint != null ? String(checkpoint) : ''}
+          className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-background px-2.5 py-1.5 text-[11px] text-muted-foreground"
+        >
+          <span>
+            {checkpoint != null
+              ? `Checkpoint revision ${checkpoint}`
+              : 'No checkpoint pinned — refresh shows the live topic without inventing a new delta.'}
+          </span>
+          {onSetCheckpoint && topic.revision != null && checkpoint !== topic.revision ? (
+            <button
+              type="button"
+              data-testid="strategy-topic-set-checkpoint"
+              onClick={() => onSetCheckpoint(topic.revision)}
+              className="min-h-8 cursor-pointer rounded-md border border-border bg-card px-2 text-[11px] font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            >
+              Set checkpoint at revision {topic.revision}
+            </button>
+          ) : null}
+          {onSetCheckpoint && checkpoint != null ? (
+            <button
+              type="button"
+              data-testid="strategy-topic-clear-checkpoint"
+              onClick={() => onSetCheckpoint(null)}
+              className="min-h-8 cursor-pointer rounded-md border border-border bg-card px-2 text-[11px] font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            >
+              Clear checkpoint
+            </button>
+          ) : null}
+        </div>
+        {checkpoint != null && changes ? (
+          <div
+            data-testid="strategy-topic-checkpoint-changes"
+            data-has-changes={changes.hasChanges ? 'true' : 'false'}
+            className="rounded-md border border-border bg-background p-2.5"
+          >
+            <h3 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+              Changed since checkpoint {checkpoint}
+            </h3>
+            <p data-testid="strategy-topic-checkpoint-summary" className="mt-0.5 text-[11px] text-foreground">
+              {changes.summary}
+            </p>
+            {changes.captures.length ? (
+              <ul data-testid="strategy-topic-checkpoint-captures" className="mt-1.5 flex flex-col gap-1.5">
+                {changes.captures.map((capture, indexValue) => (
+                  <li key={`cp-c-${capture.key || indexValue}`} className="text-[11px] text-foreground">
+                    <span className="font-medium">{captureIdentityLabel(capture)}</span>
+                    {` · ${capture.takeLabel} · ${capture.provenance.label} · ${capture.positionLabel}: ${capture.summary}`}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+            {changes.syntheses.length ? (
+              <ul data-testid="strategy-topic-checkpoint-syntheses" className="mt-1.5 flex flex-col gap-1.5">
+                {changes.syntheses.map((entry, indexValue) => (
+                  <li key={`cp-s-${entry.key || indexValue}`} className="text-[11px] text-foreground">
+                    Synthesis changed: {entry.summary || entry.warning}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
+          </div>
+        ) : null}
+        {topic.ambiguous ? (
+          <p
+            data-testid="strategy-topic-ambiguous-note"
+            role="status"
+            className="rounded-md border border-border bg-muted px-2.5 py-1.5 text-[11px] text-muted-foreground"
+          >
+            Some entries are ambiguous or malformed; they are shown explicitly and never treated as agreement.
+          </p>
+        ) : null}
+      </header>
+
+      <div
+        data-testid="strategy-reader-tabs"
+        role="tablist"
+        aria-label="Topic reader sections"
+        className="flex w-full flex-wrap gap-1 rounded-md border border-border bg-muted p-0.5 sm:w-fit"
+      >
+        {TABS.map((item, indexValue) => {
+          const active = tab === item.id
+          return (
+            <button
+              key={item.id}
+              ref={(el) => {
+                tabRefs.current[indexValue] = el
+              }}
+              type="button"
+              role="tab"
+              id={`strategy-reader-tab-${item.id}`}
+              aria-selected={active}
+              aria-controls="strategy-reader-panel"
+              tabIndex={active ? 0 : -1}
+              data-testid={`strategy-reader-tab-${item.id}`}
+              className={
+                active
+                  ? 'min-h-11 flex-1 cursor-pointer rounded-sm border border-border bg-card px-2.5 text-xs font-medium text-foreground shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring sm:min-h-9 sm:flex-none'
+                  : 'min-h-11 flex-1 cursor-pointer rounded-sm border border-transparent bg-transparent px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring sm:min-h-9 sm:flex-none'
+              }
+              onClick={() => setTab(item.id)}
+              onKeyDown={(event) => onTabKeyDown(event, indexValue)}
+            >
+              {item.label}
+            </button>
+          )
+        })}
+      </div>
+
+      <div
+        id="strategy-reader-panel"
+        data-testid="strategy-reader-panel"
+        data-tab={tab}
+        role="tabpanel"
+        aria-labelledby={`strategy-reader-tab-${tab}`}
+        className="flex min-w-0 flex-col gap-3"
+      >
+        {tab === 'summary' ? (
+          <>
+            {topic.currentSynthesis ? (
+              <section aria-label="Current synthesis" className="min-w-0">
+                <SynthesisCard synthesis={topic.currentSynthesis} title="Current synthesis" testId="strategy-topic-synthesis" />
+              </section>
+            ) : (
+              <section
+                data-testid="strategy-topic-no-synthesis"
+                className="rounded-lg border border-border bg-card p-3 text-[12px] text-foreground"
+              >
+                No synthesis yet. Nothing is synthesized to fill the space.
+              </section>
+            )}
+            <section aria-label="Subsequent contributions" className="flex min-w-0 flex-col gap-2">
+              <h3 className="text-[12px] font-semibold tracking-tight text-foreground">Subsequent contributions</h3>
+              <div data-testid="strategy-topic-later" className="flex min-w-0 flex-col gap-2">
+                {topic.subsequent.length ? (
+                  topic.subsequent.map((capture, indexValue) => (
+                    <ContributionCard key={`later-${capture.key || indexValue}`} capture={capture} testId="strategy-topic-later-item" />
+                  ))
+                ) : (
+                  <p className="text-[11px] text-muted-foreground">No subsequent contributions recorded.</p>
+                )}
+              </div>
+            </section>
+            <div className="grid min-w-0 gap-3 lg:grid-cols-2">
+              <section aria-label="Agreement" className="min-w-0 rounded-lg border border-border bg-card p-3">
+                <h3 className="mb-1.5 text-[12px] font-semibold tracking-tight text-foreground">Agreement</h3>
+                <div data-testid="strategy-topic-agreement" className="flex min-w-0 flex-col gap-1.5">
+                  {topic.agreement.length ? (
+                    topic.agreement.map((item, indexValue) => (
+                      <p key={`agree-${indexValue}`} className="break-words text-[11px] text-foreground">
+                        <span className="font-medium">
+                          {item.display || item.role || item.actor ? captureIdentityLabel(item) : 'Participant'}
+                        </span>
+                        {` · ${item.takeLabel} · ${item.provenanceLabel}: ${item.text}`}
+                      </p>
+                    ))
+                  ) : (
+                    <p className="text-[11px] text-muted-foreground">No agreement recorded.</p>
+                  )}
+                </div>
+              </section>
+              <section aria-label="Dissent and uncertainty" className="min-w-0 rounded-lg border border-border bg-card p-3">
+                <h3 className="mb-1.5 text-[12px] font-semibold tracking-tight text-foreground">Objections, amendments and uncertainty</h3>
+                <div data-testid="strategy-topic-dissent" className="flex min-w-0 flex-col gap-1.5">
+                  {topic.dissent.length ? (
+                    topic.dissent.map((item, indexValue) => (
+                      <p key={`dissent-${indexValue}`} className="break-words text-[11px] text-foreground">
+                        <span className="font-medium">{item.positionLabel}</span>
+                        {item.display || item.role || item.actor ? ` · ${captureIdentityLabel(item)}` : ''}
+                        {` · ${item.takeLabel} · ${item.provenanceLabel}: ${item.text}`}
+                      </p>
+                    ))
+                  ) : (
+                    <p className="text-[11px] text-muted-foreground">No dissent or objections recorded.</p>
+                  )}
+                </div>
+              </section>
+            </div>
+            <div className="grid min-w-0 gap-3 lg:grid-cols-2">
+              <section aria-label="Open questions" className="min-w-0 rounded-lg border border-border bg-card p-3">
+                <h3 className="mb-1.5 text-[12px] font-semibold tracking-tight text-foreground">Open questions</h3>
+                <ul data-testid="strategy-topic-questions" className="list-disc space-y-0.5 pl-4 text-[11px] text-foreground">
+                  {topic.openQuestions.length ? (
+                    topic.openQuestions.map((item, indexValue) => (
+                      <li key={`q-${indexValue}`} className="break-words">
+                        {item}
+                      </li>
+                    ))
+                  ) : (
+                    <li className="list-none text-muted-foreground">No open questions recorded.</li>
+                  )}
+                </ul>
+              </section>
+              <section aria-label="Uncertainties" className="min-w-0 rounded-lg border border-border bg-card p-3">
+                <h3 className="mb-1.5 text-[12px] font-semibold tracking-tight text-foreground">Uncertainties</h3>
+                <ul data-testid="strategy-topic-uncertainties" className="list-disc space-y-0.5 pl-4 text-[11px] text-foreground">
+                  {topic.uncertainties.length ? (
+                    topic.uncertainties.map((item, indexValue) => (
+                      <li key={`u-${indexValue}`} className="break-words">
+                        {item}
+                      </li>
+                    ))
+                  ) : (
+                    <li className="list-none text-muted-foreground">No uncertainties recorded.</li>
+                  )}
+                </ul>
+              </section>
+            </div>
+          </>
+        ) : null}
+
+        {tab === 'discussion' ? (
+          <>
+            <section aria-label="Contributions" className="flex min-w-0 flex-col gap-2">
+              <h3 className="text-[12px] font-semibold tracking-tight text-foreground">All contributions</h3>
+              <div data-testid="strategy-topic-contributions" className="flex min-w-0 flex-col gap-2">
+                {allCaptures.length ? (
+                  allCaptures.map((capture, indexValue) => (
+                    <ContributionCard key={`all-${capture.key || indexValue}`} capture={capture} testId="strategy-topic-contribution" />
+                  ))
+                ) : (
+                  <p className="text-[11px] text-muted-foreground">No contributions yet.</p>
+                )}
+              </div>
+            </section>
+            <section aria-label="Rounds" className="min-w-0 rounded-lg border border-border bg-card p-3">
+              <h3 className="mb-1 text-[12px] font-semibold tracking-tight text-foreground">Round markers and coordination receipts</h3>
+              <p className="mb-2 text-[11px] text-muted-foreground">
+                Round markers are coordination receipts, not votes; they never count as agreement or dissent.
+              </p>
+              <div data-testid="strategy-topic-rounds" className="flex min-w-0 flex-col gap-2">
+                {topic.rounds.length ? (
+                  topic.rounds.map((round, indexValue) => (
+                    <article
+                      key={`round-${round.roundKey || indexValue}`}
+                      data-testid="strategy-topic-round"
+                      data-round-key={round.roundKey || undefined}
+                      className="min-w-0 rounded-md border border-border bg-background p-2.5 text-[11px] text-foreground"
+                    >
+                      <p className="font-medium">
+                        {round.roundKey || 'Round'}
+                        {round.mode ? ` · mode ${round.mode}` : ''}
+                        {round.complete ? ' · complete' : ' · incomplete'}
+                        {round.relayed ? ' · relayed' : ''}
+                      </p>
+                      {round.question ? <p className="mt-0.5 text-muted-foreground">Question: {round.question}</p> : null}
+                      {round.summary ? <p className="mt-0.5">{round.summary}</p> : null}
+                      <p className="mt-0.5 text-muted-foreground">
+                        Participants: {round.participants.length ? round.participants.join(', ') : 'none recorded'}
+                      </p>
+                      <p className="mt-0.5 text-muted-foreground">
+                        First takes: {round.firstTakeRoles.length ? round.firstTakeRoles.join(', ') : 'none recorded'}
+                      </p>
+                      <p className="mt-0.5 text-muted-foreground">
+                        Missing first takes: {round.missingFirstTakes.length ? round.missingFirstTakes.join(', ') : 'none'}
+                      </p>
+                      {round.warning ? <p className="mt-0.5 text-muted-foreground">{round.warning}</p> : null}
+                    </article>
+                  ))
+                ) : (
+                  <p className="text-[11px] text-muted-foreground">No round markers recorded.</p>
+                )}
+              </div>
+            </section>
+            <section aria-label="Memberships and invitations" className="min-w-0 rounded-lg border border-border bg-card p-3">
+              <h3 className="mb-1 text-[12px] font-semibold tracking-tight text-foreground">Memberships and invitations</h3>
+              <p data-testid="strategy-topic-memberships" className="break-words text-[11px] text-muted-foreground">
+                {joinParts([
+                  topic.memberships.length ? `memberships ${topic.memberships.join(', ')}` : '',
+                  topic.invitations.length ? `invitations ${topic.invitations.join(', ')}` : '',
+                  topic.invitationState ? `invitation state ${topic.invitationState}` : '',
+                ]) || 'No memberships or invitations recorded.'}
+              </p>
+            </section>
+            {topic.warnings.length ? (
+              <section
+                data-testid="strategy-topic-warnings"
+                className="min-w-0 rounded-lg border border-border bg-muted p-3 text-[11px] text-muted-foreground"
+              >
+                <h3 className="mb-1 text-[12px] font-semibold text-foreground">Data notes</h3>
+                <ul className="list-disc space-y-0.5 pl-4">
+                  {topic.warnings.map((warning, indexValue) => (
+                    <li key={`warn-${indexValue}`} className="break-words">
+                      {warning}
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            ) : null}
+          </>
+        ) : null}
+
+        {tab === 'evidence' ? (
+          <>
+            <section aria-label="Evidence" className="min-w-0 rounded-lg border border-border bg-card p-3">
+              <h3 className="mb-1.5 text-[12px] font-semibold tracking-tight text-foreground">Evidence</h3>
+              <div data-testid="strategy-topic-evidence" className="flex min-w-0 flex-col gap-1.5">
+                {topic.evidence.length ? (
+                  topic.evidence.map((item, indexValue) => (
+                    <p key={`ev-${indexValue}`} className="break-words text-[11px] text-foreground">
+                      {item.text}
+                      <span className="text-muted-foreground"> · source: {item.source}</span>
+                    </p>
+                  ))
+                ) : (
+                  <p className="text-[11px] text-muted-foreground">No evidence recorded.</p>
+                )}
+              </div>
+            </section>
+            <section aria-label="Implications" className="min-w-0 rounded-lg border border-border bg-card p-3">
+              <h3 className="mb-1.5 text-[12px] font-semibold tracking-tight text-foreground">Implications</h3>
+              <ul data-testid="strategy-topic-implications" className="list-disc space-y-0.5 pl-4 text-[11px] text-foreground">
+                {topic.implications.length ? (
+                  topic.implications.map((item, indexValue) => (
+                    <li key={`imp-${indexValue}`} className="break-words">
+                      {item}
+                    </li>
+                  ))
+                ) : (
+                  <li className="list-none text-muted-foreground">No implications recorded.</li>
+                )}
+              </ul>
+            </section>
+            <section aria-label="Open questions and uncertainties" className="min-w-0 rounded-lg border border-border bg-card p-3">
+              <h3 className="mb-1.5 text-[12px] font-semibold tracking-tight text-foreground">Open questions and uncertainties</h3>
+              <ul data-testid="strategy-topic-evidence-questions" className="list-disc space-y-0.5 pl-4 text-[11px] text-foreground">
+                {[...topic.openQuestions, ...topic.uncertainties].length ? (
+                  [...topic.openQuestions, ...topic.uncertainties].map((item, indexValue) => (
+                    <li key={`eq-${indexValue}`} className="break-words">
+                      {item}
+                    </li>
+                  ))
+                ) : (
+                  <li className="list-none text-muted-foreground">No open questions or uncertainties recorded.</li>
+                )}
+              </ul>
+            </section>
+          </>
+        ) : null}
+
+        {tab === 'decisions' ? (
+          <>
+            <section aria-label="Accepted decisions" className="min-w-0 rounded-lg border border-border bg-card p-3">
+              <h3 className="mb-1 text-[12px] font-semibold tracking-tight text-foreground">Accepted decisions</h3>
+              <p className="mb-2 text-[11px] text-muted-foreground">
+                Only accepted decisions from the decisions index or recorded topic decisions appear here. Closed non-dispatch topics are not decisions.
+              </p>
+              <div data-testid="strategy-topic-decisions" className="flex min-w-0 flex-col gap-2">
+                {decisions.accepted.length ? (
+                  decisions.accepted.map((decision, indexValue) => (
+                    <article
+                      key={`dec-${decision.id || indexValue}`}
+                      data-testid="strategy-topic-decision"
+                      data-status={decision.status}
+                      className="min-w-0 rounded-md border border-border bg-background p-2.5"
+                    >
+                      <p className="text-[12px] font-medium text-foreground">
+                        {decision.title}
+                        {decision.id ? <span className="ml-1 text-[11px] text-muted-foreground">({decision.id})</span> : null}
+                      </p>
+                      <p className="mt-0.5 break-words text-[11px] text-foreground">{decision.summary}</p>
+                      <p className="mt-0.5 text-[11px] text-muted-foreground">
+                        {decision.statusLabel}
+                        {decision.sourceVersion ? ` · version ${decision.sourceVersion}` : ''}
+                        {decision.domains.length ? ` · domains ${decision.domains.join(', ')}` : ''}
+                      </p>
+                      {decision.sourceHref ? (
+                        <a
+                          href={decision.sourceHref}
+                          target="_blank"
+                          rel="noreferrer noopener"
+                          className="mt-0.5 inline-block text-[11px] text-foreground underline underline-offset-2"
+                        >
+                          {decision.sourceLabel || 'Decision source'}
+                        </a>
+                      ) : decision.sourceLabel ? (
+                        <p className="mt-0.5 text-[11px] text-muted-foreground">{decision.sourceLabel}</p>
+                      ) : null}
+                    </article>
+                  ))
+                ) : (
+                  <p className="text-[11px] text-muted-foreground">No accepted decisions recorded for this topic.</p>
+                )}
+              </div>
+            </section>
+            <section aria-label="Proposals" className="min-w-0 rounded-lg border border-border bg-card p-3">
+              <h3 className="mb-1.5 text-[12px] font-semibold tracking-tight text-foreground">Proposals (not accepted)</h3>
+              <div data-testid="strategy-topic-proposals" className="flex min-w-0 flex-col gap-1.5">
+                {decisions.proposals.length ? (
+                  decisions.proposals.map((decision, indexValue) => (
+                    <p key={`prop-${decision.id || indexValue}`} className="break-words text-[11px] text-foreground">
+                      <span className="font-medium">{decision.title}</span>
+                      {decision.id ? ` (${decision.id})` : ''} · {decision.statusLabel}: {decision.summary}
+                    </p>
+                  ))
+                ) : (
+                  <p className="text-[11px] text-muted-foreground">No proposals recorded.</p>
+                )}
+              </div>
+              {!decisions.indexAvailable && decisions.indexReason ? (
+                <p className="mt-1.5 text-[11px] text-muted-foreground">
+                  Decisions index unavailable ({decisions.indexReason}); no decisions were inferred.
+                </p>
+              ) : null}
+            </section>
+          </>
+        ) : null}
+
+        {tab === 'history' ? (
+          <>
+            <section aria-label="Version history" className="flex min-w-0 flex-col gap-2">
+              <h3 className="text-[12px] font-semibold tracking-tight text-foreground">Full version history</h3>
+              <div data-testid="strategy-topic-history" className="flex min-w-0 flex-col gap-2">
+                {topic.syntheses.length ? (
+                  topic.syntheses.map((entry, indexValue) => {
+                    const isCurrent =
+                      topic.currentSynthesis &&
+                      (entry.key || entry.summary) === (topic.currentSynthesis.key || topic.currentSynthesis.summary)
+                    return (
+                      <SynthesisCard
+                        key={`hist-syn-${entry.key || indexValue}`}
+                        synthesis={entry}
+                        title={isCurrent ? 'Current synthesis' : `Prior synthesis version ${entry.revision ?? indexValue + 1}`}
+                        testId="strategy-topic-history-synthesis"
+                      />
+                    )
+                  })
+                ) : topic.currentSynthesis ? (
+                  <SynthesisCard synthesis={topic.currentSynthesis} title="Current synthesis" testId="strategy-topic-history-synthesis" />
+                ) : (
+                  <p className="text-[11px] text-muted-foreground">No synthesis versions recorded.</p>
+                )}
+              </div>
+              <div data-testid="strategy-topic-history-entries" className="flex min-w-0 flex-col gap-1.5">
+                {topic.history.length ? (
+                  topic.history.map((entry, indexValue) => (
+                    <p
+                      key={`hist-${entry.kind}-${entry.key || indexValue}`}
+                      data-testid="strategy-topic-history-entry"
+                      data-kind={entry.kind}
+                      className="break-words text-[11px] text-foreground"
+                    >
+                      <span className="font-medium uppercase">{entry.kind}</span>
+                      {entry.revision != null ? ` · revision ${entry.revision}` : ''}
+                      {entry.at ? ` · ${entry.at}` : ''}
+                      {entry.role ? ` · role ${entry.role}` : ''}
+                      {entry.actor ? ` · author ${entry.actor}` : ''}
+                      {entry.model ? ` · model ${entry.model}` : ''}
+                      {entry.positionLabel ? ` · ${entry.positionLabel}` : ''}
+                      {entry.takeLabel ? ` · ${entry.takeLabel}` : ''}
+                      {` · ${entry.provenanceLabel}: ${entry.summary}`}
+                    </p>
+                  ))
+                ) : (
+                  <p className="text-[11px] text-muted-foreground">No version history recorded.</p>
+                )}
+              </div>
+            </section>
+            <section aria-label="Preserved dissent" className="min-w-0 rounded-lg border border-border bg-card p-3">
+              <h3 className="mb-1.5 text-[12px] font-semibold tracking-tight text-foreground">Preserved dissent and negative observations</h3>
+              <div data-testid="strategy-topic-history-dissent" className="flex min-w-0 flex-col gap-1.5">
+                {topic.dissent.length ? (
+                  topic.dissent.map((item, indexValue) => (
+                    <p key={`hd-${indexValue}`} className="break-words text-[11px] text-foreground">
+                      <span className="font-medium">{item.positionLabel}</span>
+                      {item.display || item.role || item.actor ? ` · ${captureIdentityLabel(item)}` : ''}: {item.text}
+                    </p>
+                  ))
+                ) : (
+                  <p className="text-[11px] text-muted-foreground">No dissent or negative observations recorded.</p>
+                )}
+              </div>
+            </section>
+          </>
+        ) : null}
+      </div>
+      <p className="text-[11px] text-muted-foreground">
+        Read-only projection · no writes, enrollment or sends · first pass ({strategyTakeLabel('first')}) and follow-up ({strategyTakeLabel('followup')}) are kept distinct.
+      </p>
+    </div>
+  )
+}
+
+export function StrategyTopicReader({ topicId, checkpoint, onSetCheckpoint, onBack }: ReaderProps) {
+  const [data, setData] = useState<StrategyTopicResponse | null>(null)
+  const [index, setIndex] = useState<StrategyIndexResponse | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const [tick, setTick] = useState(0)
+  const loadedTopicRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    if (loadedTopicRef.current !== topicId) {
+      loadedTopicRef.current = topicId
+      setData(null)
+      setIndex(null)
+    }
+    setLoading(true)
+    setError(null)
+    getStrategyTopic(topicId, checkpoint != null ? checkpoint : undefined)
+      .then((response) => {
+        if (cancelled) return
+        setData(response)
+        setLoading(false)
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return
+        setError(err instanceof Error && err.message ? err.message : 'Could not load strategy topic.')
+        setLoading(false)
+      })
+    getStrategyIndex()
+      .then((response) => {
+        if (cancelled) return
+        setIndex(response)
+      })
+      .catch(() => {
+        if (cancelled) return
+        setIndex(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [topicId, checkpoint, tick])
+
+  const topic = useMemo(() => buildStrategyTopic(data, { checkpoint }), [data, checkpoint])
+
+  if (loading && !data) {
+    return (
+      <div
+        data-testid="strategy-topic-loading"
+        role="status"
+        className="mx-auto flex max-w-xl flex-col gap-1.5 rounded-lg border border-border bg-card p-4"
+      >
+        <h2 className="text-[13px] font-semibold text-foreground">Topic discussion</h2>
+        <p className="text-[12px] text-muted-foreground">Loading topic discussion…</p>
+      </div>
+    )
+  }
+  if (error) {
+    return (
+      <div
+        data-testid="strategy-topic-error"
+        role="alert"
+        className="mx-auto flex max-w-xl flex-col gap-2 rounded-lg border border-border bg-card p-4"
+      >
+        <h2 className="text-[13px] font-semibold text-foreground">Topic discussion</h2>
+        <p className="text-[12px] text-foreground">Could not load this topic discussion.</p>
+        <p className="break-words text-[11px] text-muted-foreground">{error}</p>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            className="min-h-8 cursor-pointer rounded-md border border-border bg-background px-2.5 text-[11px] font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            onClick={() => setTick((value) => value + 1)}
+          >
+            Retry
+          </button>
+          <a
+            href="#/strategy/discussions"
+            onClick={(event) => {
+              event.preventDefault()
+              onBack()
+            }}
+            className="inline-flex min-h-8 items-center rounded-md border border-border bg-background px-2.5 text-[11px] font-medium text-foreground underline-offset-2 hover:underline"
+          >
+            Back to discussions
+          </a>
+        </div>
+      </div>
+    )
+  }
+  if (!data || data.available !== true) {
+    return (
+      <div
+        data-testid="strategy-topic-unavailable"
+        role="status"
+        data-reason={data?.reason || undefined}
+        className="mx-auto flex max-w-xl flex-col gap-1.5 rounded-lg border border-border bg-card p-4"
+      >
+        <h2 className="text-[13px] font-semibold text-foreground">Topic discussion</h2>
+        <p className="text-[12px] text-foreground">This topic discussion is unavailable.</p>
+        <p className="text-[11px] text-muted-foreground">{unavailableCopy(data?.reason)}</p>
+        <div className="mt-1">
+          <a
+            href="#/strategy/discussions"
+            onClick={(event) => {
+              event.preventDefault()
+              onBack()
+            }}
+            className="text-[11px] text-foreground underline underline-offset-2"
+          >
+            Back to discussions
+          </a>
+        </div>
+      </div>
+    )
+  }
+  return (
+    <StrategyTopicReaderView
+      topic={topic}
+      index={index}
+      checkpoint={checkpoint}
+      refreshing={loading}
+      onRefresh={() => setTick((value) => value + 1)}
+      onBack={onBack}
+      onSetCheckpoint={(revision) => onSetCheckpoint(topicId, revision)}
+    />
+  )
+}

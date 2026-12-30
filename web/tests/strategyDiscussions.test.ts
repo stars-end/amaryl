@@ -1,0 +1,1070 @@
+import { describe, it } from 'node:test'
+import assert from 'node:assert/strict'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+
+import {
+  EMPTY_STRATEGY_DISCUSSION_FILTERS,
+  buildStrategyCompare,
+  buildStrategyDecisions,
+  buildStrategyDiscussions,
+  buildStrategyTopic,
+  captureIdentityLabel,
+  filterStrategyDiscussions,
+  normalizeDomainKey,
+  parseStrategyHashQuery,
+  resolveStrategyCheckpoint,
+  strategyDiscussionFacets,
+  strategyTakeLabel,
+} from '../src/components/strategy/strategyModel.ts'
+import type { StrategyIndexResponse, StrategyOverviewResponse, StrategyTopicResponse } from '../src/types.ts'
+import { loadTsx } from './helpers/loadTsx.ts'
+
+const { StrategyDiscussionsView } = (await loadTsx('src/components/strategy/StrategyDiscussions.tsx')) as {
+  StrategyDiscussionsView: (props: Record<string, unknown>) => unknown
+}
+const { StrategyTopicReaderView } = (await loadTsx('src/components/strategy/StrategyTopicReader.tsx')) as {
+  StrategyTopicReaderView: (props: Record<string, unknown>) => unknown
+}
+const { StrategyCompare } = (await loadTsx('src/components/strategy/StrategyCompare.tsx')) as {
+  StrategyCompare: (props: Record<string, unknown>) => unknown
+}
+
+const AT = '2030-06-01T00:00:00.000Z'
+
+function stripTags(text: string): string {
+  let out = ''
+  let inTag = false
+  for (const char of text) {
+    if (char === '<') {
+      inTag = true
+      continue
+    }
+    if (char === '>' && inTag) {
+      inTag = false
+      continue
+    }
+    if (!inTag) out += char
+  }
+  return out.trim()
+}
+
+function capture(key: string, role: string, extra: Record<string, unknown> = {}) {
+  return {
+    capture_key: key,
+    role,
+    display: role.replace(/^role-/, '').replace(/^./, (c) => c.toUpperCase()) + ' Lead',
+    actor: 'actor-' + role,
+    model: 'model-' + role,
+    client: 'client-' + role,
+    round_key: 'round-1',
+    take: 'first',
+    provenance: 'direct',
+    relayed_from: null,
+    position: 'agree',
+    summary: 'Summary ' + key,
+    created_at: AT,
+    comment_revision: 1,
+    legacy: false,
+    attribution_missing: false,
+    attributed: true,
+    malformed: false,
+    evidence: [],
+    ...extra,
+  }
+}
+
+function synthesis(key: string, extra: Record<string, unknown> = {}) {
+  return {
+    synthesis_key: key,
+    summary: 'Synthesis ' + key,
+    through: 2,
+    coverage: 'Covers comments through #2',
+    actor: 'actor-alpha',
+    model: 'model-alpha-synth',
+    role: 'role-alpha',
+    created_at: AT,
+    revision: 1,
+    comment_revision: 1,
+    provenance: 'direct',
+    relayed_from: null,
+    legacy: false,
+    attribution_missing: false,
+    attributed: true,
+    malformed: false,
+    evidence: [],
+    open_questions: [],
+    uncertainties: [],
+    implications: [],
+    ...extra,
+  }
+}
+
+function topicResponse(extra: Record<string, unknown> = {}): StrategyTopicResponse {
+  const alphaFirst = capture('alpha-first', 'role-alpha', {
+    comment_revision: 1,
+    evidence: ['Alpha evidence one'],
+    open_question: 'Which alpha constraint matters most?',
+  })
+  const betaFirst = capture('beta-first', 'role-beta', {
+    actor: 'guest-beta',
+    take: 'first',
+    provenance: 'guest',
+    guest: true,
+    position: 'object',
+    summary: 'Beta first take objects on cost grounds.',
+    comment_revision: 2,
+    evidence: ['Beta evidence one'],
+    uncertainty: 'Cost range unverified',
+  })
+  const betaFollow = capture('beta-follow', 'role-beta', {
+    take: 'followup',
+    provenance: 'relayed',
+    relayed_from: 'role-alpha',
+    position: 'amend',
+    summary: 'Beta informed follow-up after relay.',
+    comment_revision: 3,
+    evidence: ['Alpha evidence one'],
+    open_question: 'Should the rollback path be tested?',
+  })
+  const syn1 = synthesis('syn-1', {
+    summary: 'Initial synthesis.',
+    through: 2,
+    revision: 1,
+    comment_revision: 1,
+    evidence: ['Alpha evidence one'],
+    open_question: 'Which alpha constraint matters most?',
+    implications: ['Initial implication'],
+  })
+  const syn2 = synthesis('syn-2', {
+    summary: 'Updated synthesis.',
+    through: 3,
+    revision: 2,
+    comment_revision: 3,
+    evidence: ['Alpha evidence one', 'Beta evidence one'],
+    open_questions: ['Should the rollback path be tested?'],
+    implications: ['Rollback test implication'],
+  })
+  return {
+    available: true,
+    observed_at: AT,
+    issue_id: 'fx-dest-topic-alpha',
+    title: 'Discussion topic for domain-alpha',
+    alias: 'fx-dest-alias-alpha',
+    domain: 'domain-alpha',
+    revision: 3,
+    since_revision: null,
+    status: 'open',
+    synthesis: syn2,
+    current_synthesis: syn2,
+    syntheses: [syn1, syn2],
+    captures: [alphaFirst, betaFirst, betaFollow],
+    deltas: [betaFollow],
+    uncovered_deltas: [betaFollow],
+    later_deltas: [betaFollow],
+    new_captures: [],
+    new_syntheses: [],
+    dissent: [betaFirst, betaFollow],
+    open_questions: ['Which alpha constraint matters most?', 'Should the rollback path be tested?'],
+    uncertainties: ['Cost range unverified'],
+    evidence: ['Alpha evidence one', 'Beta evidence one'],
+    version_history: [{ version: 1, revision: 1, at: AT, summary: 'First version recorded.', actor: 'actor-alpha', model: 'model-alpha-synth' }],
+    homes: [
+      { id: 'fx-dest-home-alpha', title: 'Domain Alpha home', domain: 'domain-alpha', slot: 'alpha', status: 'open' },
+    ],
+    home_slots: ['alpha'],
+    participants: [
+      {
+        role: 'role-alpha',
+        display: 'Alpha Lead',
+        bound: true,
+        binding: { slot: 'alpha-slot', revision: 3, state: 'live', harness: 'harness-alpha', host: 'host-alpha' },
+        state: 'live',
+        membership: 'joined',
+        revision: 3,
+        checkpoint: 2,
+        comment_revision: 3,
+        open_request: { rounds: [], invitations: [], pending: [], missing_first_takes: [] },
+        preference: { status: 'recorded', summary: 'Option A' },
+      },
+      {
+        role: 'role-beta',
+        display: 'Beta Lead',
+        bound: true,
+        binding: { slot: 'beta-slot', revision: 3, state: 'live', harness: 'harness-beta', host: 'host-beta' },
+        state: 'live',
+        membership: 'joined',
+        revision: 3,
+        checkpoint: 2,
+        comment_revision: 3,
+        open_request: { rounds: [], invitations: [], pending: [], missing_first_takes: [] },
+        preference: { status: 'unknown' },
+      },
+    ],
+    rounds: [
+      {
+        round_key: 'round-alpha-1',
+        mode: 'first-pass',
+        participants: ['role-alpha', 'role-beta'],
+        question: 'Should domain alpha roll out first?',
+        summary: 'First-pass round.',
+        revision: 1,
+        first_takes: [alphaFirst, betaFirst],
+        first_take_roles: ['role-alpha', 'role-beta'],
+        missing_first_takes: [],
+        relayed: false,
+        complete: true,
+      },
+      {
+        round_key: 'round-alpha-2',
+        mode: 'followup',
+        participants: ['role-alpha', 'role-beta'],
+        question: 'What should the rollback test cover?',
+        summary: 'Follow-up round.',
+        revision: 2,
+        first_takes: [],
+        first_take_roles: [],
+        missing_first_takes: [],
+        relayed: true,
+        complete: false,
+      },
+    ],
+    memberships: ['role-alpha (joined)'],
+    invitations: ['role-beta (accepted)'],
+    invitation_state: 'accepted',
+    approval: null,
+    approval_asserted: false,
+    ...extra,
+  }
+}
+
+function overview(): StrategyOverviewResponse {
+  return {
+    available: true,
+    observed_at: AT,
+    homes: [
+      {
+        id: 'fx-dest-home-alpha',
+        slot: 'alpha',
+        domain: 'domain-alpha',
+        title: 'Domain Alpha home',
+        status: 'open',
+        state: 'live',
+        linked_topics: [
+          {
+            id: 'fx-dest-topic-alpha',
+            title: 'Discussion topic for domain-alpha',
+            alias: 'fx-dest-alias-alpha',
+            status: 'open',
+          },
+          {
+            id: 'fx-dest-topic-shared',
+            title: 'Shared discussion topic',
+            alias: 'fx-dest-alias-shared',
+            status: 'open',
+          },
+        ],
+      },
+      {
+        id: 'fx-dest-home-beta',
+        slot: 'beta',
+        domain: 'domain-beta',
+        title: 'Domain Beta home',
+        status: 'open',
+        state: 'live',
+        linked_topics: [
+          {
+            id: 'fx-dest-topic-beta',
+            title: 'Discussion topic for domain-beta',
+            alias: 'fx-dest-alias-beta',
+            status: 'open',
+          },
+          {
+            id: 'fx-dest-topic-shared',
+            title: 'Shared discussion topic',
+            alias: 'fx-dest-alias-shared',
+            status: 'open',
+          },
+        ],
+      },
+    ],
+    participants: [],
+  }
+}
+
+function indexResponse(): StrategyIndexResponse {
+  return {
+    available: true,
+    observed_at: AT,
+    entries: [
+      {
+        id: 'XD-101',
+        title: 'Decision — domain alpha rollout',
+        status: 'accepted',
+        source: { label: 'Fixture decision record', href: 'https://example.com/decisions/XD-101', version: 'v2' },
+        what_it_decides: 'Accept the domain alpha rollout with a rollback test.',
+        domains: [{ domain: 'domain-alpha', disposition: 'adopted' }],
+      },
+      {
+        id: 'XD-102',
+        title: 'Proposal — domain beta budget',
+        status: 'proposal',
+        source: { label: 'Fixture decision record', href: 'https://example.com/decisions/XD-102', version: 'v1' },
+        what_it_proposes: 'Propose the domain beta budget line.',
+        domains: [{ domain: 'domain-beta', disposition: 'not applicable' }],
+      },
+    ],
+  }
+}
+
+describe('strategy topic reader projection', () => {
+  it('projects synthesis, subsequent contributions, dissent, questions, evidence and history', () => {
+    const topic = buildStrategyTopic(topicResponse())
+    assert.equal(topic.available, true)
+    assert.equal(topic.currentSynthesis?.summary, 'Updated synthesis.')
+    assert.equal(topic.syntheses.length, 2)
+    assert.equal(topic.subsequent.length, 1)
+    assert.equal(topic.subsequent[0].key, 'beta-follow')
+    assert.equal(topic.agreement.length, 1)
+    assert.equal(topic.dissent.length, 2)
+    assert.equal(topic.dissent[0].positionLabel, 'Object')
+    assert.deepEqual(topic.openQuestions, [
+      'Which alpha constraint matters most?',
+      'Should the rollback path be tested?',
+    ])
+    assert.deepEqual(topic.uncertainties, ['Cost range unverified'])
+    assert.ok(topic.evidence.some((item) => item.text === 'Alpha evidence one'))
+    assert.deepEqual(topic.implications, ['Rollback test implication'])
+    assert.equal(topic.history.filter((entry) => entry.kind === 'synthesis').length, 2)
+    assert.equal(topic.history.filter((entry) => entry.kind === 'version').length, 1)
+    assert.equal(topic.rounds.length, 2)
+    assert.equal(topic.rounds[1].relayed, true)
+    assert.equal(topic.rounds[1].complete, false)
+    assert.equal(topic.hasOpenRequest, true)
+  })
+
+  it('carries topic title, alias, domain and dispatch-aware status with fallbacks', () => {
+    const topic = buildStrategyTopic(topicResponse())
+    assert.equal(topic.title, 'Discussion topic for domain-alpha')
+    assert.equal(topic.alias, 'fx-dest-alias-alpha')
+    assert.equal(topic.domain, 'domain-alpha')
+    assert.equal(topic.status, 'open')
+    assert.equal(topic.statusLabel, 'Open')
+    assert.equal(topic.closedNonDispatch, false)
+
+    const fallback = buildStrategyTopic(
+      topicResponse({ title: '', alias: '', domain: '', status: '' }),
+      { title: 'Fallback topic', alias: 'fallback-alias', domain: 'domain-gamma', status: 'closed', dispatch: false },
+    )
+    assert.equal(fallback.title, 'Fallback topic')
+    assert.equal(fallback.alias, 'fallback-alias')
+    assert.equal(fallback.domain, 'domain-gamma')
+    assert.equal(fallback.status, 'closed')
+    assert.equal(fallback.closedNonDispatch, true)
+    assert.equal(fallback.statusLabel, 'Closed · not a decision')
+
+    const absentDispatch = buildStrategyTopic(topicResponse({ status: 'closed', dispatch: undefined }))
+    assert.equal(absentDispatch.closedNonDispatch, true)
+    assert.equal(absentDispatch.statusLabel, 'Closed · not a decision')
+
+    const noTitle = buildStrategyTopic(topicResponse({ title: '', alias: '', domain: '' }))
+    assert.equal(noTitle.title, 'fx-dest-topic-alpha')
+    assert.equal(noTitle.alias, '')
+    assert.equal(noTitle.domain, '')
+
+    const unavailable = buildStrategyTopic(
+      { available: false, reason: 'helper_timeout' },
+      { title: 'Fallback topic', alias: 'fallback-alias', domain: 'domain-gamma', status: 'closed', dispatch: false },
+    )
+    assert.equal(unavailable.title, 'Fallback topic')
+    assert.equal(unavailable.alias, 'fallback-alias')
+    assert.equal(unavailable.domain, 'domain-gamma')
+    assert.equal(unavailable.closedNonDispatch, true)
+    assert.equal(unavailable.statusLabel, 'Closed · not a decision')
+  })
+
+  it('derives capture identity from display, role or actor without inventing attribution', () => {
+    assert.equal(captureIdentityLabel({ display: 'Alpha Lead', role: 'role-alpha', actor: 'actor-alpha' }), 'Alpha Lead')
+    assert.equal(captureIdentityLabel({ display: '', role: 'role-alpha', actor: 'actor-alpha' }), 'role-alpha')
+    assert.equal(captureIdentityLabel({ display: '', role: '', actor: 'actor-standalone' }), 'actor-standalone')
+    assert.equal(captureIdentityLabel({ display: '', role: '', actor: '' }), 'Unattributed')
+    assert.equal(
+      captureIdentityLabel({ display: 'Alpha Lead', role: 'role-alpha', actor: 'actor-alpha', attributionMissing: true }),
+      'Unattributed',
+    )
+  })
+
+  it('shows an actor-only attributed capture in reader agreement/contributions and compare columns', () => {
+    const raw = topicResponse()
+    raw.captures = [
+      ...(raw.captures as Array<Record<string, unknown>>),
+      capture('standalone', '', {
+        display: '',
+        actor: 'actor-standalone',
+        position: 'agree',
+        take: 'first',
+        comment_revision: 4,
+        summary: 'Actor-only attributed contribution.',
+      }),
+    ]
+    const topic = buildStrategyTopic(raw)
+    const standalone = topic.captures.find((item) => item.key === 'standalone')
+    assert.equal(standalone?.role, '')
+    assert.equal(standalone?.display, '')
+    assert.equal(standalone?.actor, 'actor-standalone')
+    assert.equal(standalone?.attributed, true)
+    assert.equal(standalone ? captureIdentityLabel(standalone) : '', 'actor-standalone')
+    assert.ok(topic.agreement.some((item) => item.display === 'actor-standalone' && item.actor === 'actor-standalone'))
+    const summaryHtml = renderToStaticMarkup(
+      createElement(StrategyTopicReaderView, {
+        topic,
+        index: indexResponse(),
+        checkpoint: null,
+        initialTab: 'summary',
+      }),
+    )
+    assert.match(summaryHtml, /actor-standalone/)
+    const discussionHtml = renderToStaticMarkup(
+      createElement(StrategyTopicReaderView, {
+        topic,
+        index: indexResponse(),
+        checkpoint: null,
+        initialTab: 'discussion',
+      }),
+    )
+    assert.match(discussionHtml, /actor-standalone/)
+    const view = buildStrategyCompare([topic], { scope: 'across' })
+    const column = view.columns.find((item) => item.role === 'actor-standalone')
+    assert.ok(column)
+    assert.equal(column?.display, 'actor-standalone')
+    assert.equal(column?.takes.length, 1)
+    const compareHtml = renderToStaticMarkup(createElement(StrategyCompare, { topics: [topic] }))
+    assert.match(compareHtml, /data-role="actor-standalone"/)
+    assert.match(compareHtml, /actor-standalone/)
+  })
+
+  it('keeps first pass vs informed follow-up, guest and relayed provenance distinct', () => {
+    const topic = buildStrategyTopic(topicResponse())
+    const first = topic.captures[0]
+    const guest = topic.captures[1]
+    const followup = topic.captures[2]
+    assert.equal(first.take, 'first')
+    assert.equal(first.takeLabel, 'First pass (independent)')
+    assert.equal(first.provenance.label, 'Direct')
+    assert.equal(guest.take, 'first')
+    assert.equal(guest.provenance.isGuest, true)
+    assert.equal(guest.provenance.label, 'Guest contribution')
+    assert.equal(followup.take, 'followup')
+    assert.equal(followup.takeLabel, 'Follow-up (informed response)')
+    assert.equal(followup.provenance.isRelay, true)
+    assert.equal(followup.provenance.label, 'Relayed from role-alpha')
+    assert.equal(strategyTakeLabel('first'), 'First pass (independent)')
+  })
+
+  it('never treats malformed positions as agreement and preserves legacy/attribution flags', () => {
+    const raw = topicResponse()
+    raw.captures = [
+      ...(raw.captures as Array<Record<string, unknown>>),
+      capture('bad', 'role-alpha', {
+        position: 'maybe',
+        malformed: true,
+        attribution_missing: true,
+        actor: '',
+        model: '',
+        summary: 'Malformed contribution.',
+        comment_revision: 4,
+      }),
+      capture('legacy', 'role-beta', { legacy: true, summary: 'Legacy contribution.', comment_revision: 5 }),
+    ]
+    const topic = buildStrategyTopic(raw)
+    assert.equal(topic.ambiguous, true)
+    assert.equal(topic.dissent.length, 2)
+    assert.equal(topic.agreement.length, 1)
+    const malformed = topic.captures.find((item) => item.key === 'bad')
+    assert.equal(malformed?.position, 'unknown')
+    assert.equal(malformed?.positionLabel, 'Unknown')
+    assert.equal(malformed?.malformed, true)
+    assert.equal(malformed?.attributionMissing, true)
+    const legacy = topic.captures.find((item) => item.key === 'legacy')
+    assert.equal(legacy?.legacy, true)
+    assert.ok(topic.warnings.some((warning) => /unknown or malformed/i.test(warning)))
+    assert.ok(topic.warnings.some((warning) => /legacy/i.test(warning)))
+    assert.ok(topic.warnings.some((warning) => /missing attribution/i.test(warning)))
+  })
+
+  it('redacts session ids, home paths and binding aliases from all displayed strings', () => {
+    const raw = topicResponse({
+      captures: [
+        capture('sensitive', 'role-alpha', {
+          summary: 'See ses_fixture_dest_topic_must_not_render and /var/fixture/secret and root_ref: fixture-root',
+          evidence: ['Path /private/fixture/private'],
+        }),
+      ],
+      session_id: 'ses_fixture_dest_topic_must_not_render',
+      root_ref: 'fixture-dest-root-ref-must-not-render',
+    })
+    const topic = buildStrategyTopic(raw)
+    const serialized = JSON.stringify(topic)
+    assert.ok(!serialized.includes('ses_fixture_dest_topic_must_not_render'))
+    assert.ok(!serialized.includes('/var/fixture/secret'))
+    assert.ok(!serialized.includes('/private/fixture/private'))
+  })
+
+  it('reports checkpoint changes by comment revision and no changes when nothing is newer', () => {
+    const changed = buildStrategyTopic(topicResponse(), { checkpoint: 2 })
+    assert.equal(changed.checkpointChanges?.hasChanges, true)
+    assert.deepEqual(changed.checkpointChanges?.captures.map((item) => item.key), ['beta-follow'])
+    assert.equal(changed.checkpointChanges?.revisionAdvanced, true)
+    assert.match(changed.checkpointChanges?.summary || '', /1 new contribution/i)
+
+    const quietRaw = topicResponse()
+    const quiet = buildStrategyTopic(quietRaw, { checkpoint: 3 })
+    assert.equal(quiet.checkpointChanges?.hasChanges, false)
+    assert.equal(quiet.checkpointChanges?.captures.length, 0)
+    assert.match(quiet.checkpointChanges?.summary || '', /No changes since checkpoint 3/)
+    assert.equal(quiet.synthesis?.summary, 'Updated synthesis.')
+  })
+
+  it('shows closed non-dispatch topics as not a decision and never settled', () => {
+    const closed = buildStrategyTopic(topicResponse({ status: 'closed', dispatch: false }))
+    assert.equal(closed.closedNonDispatch, true)
+    assert.equal(closed.statusLabel, 'Closed · not a decision')
+    const dispatch = buildStrategyTopic(topicResponse({ status: 'closed', dispatch: true }))
+    assert.equal(dispatch.closedNonDispatch, false)
+    assert.equal(dispatch.statusLabel, 'Closed dispatch')
+  })
+
+  it('keeps unavailable topics honest and never synthesizes content', () => {
+    const topic = buildStrategyTopic({ available: false, reason: 'helper_timeout', observed_at: AT })
+    assert.equal(topic.available, false)
+    assert.equal(topic.reason, 'helper_timeout')
+    assert.equal(topic.synthesis, null)
+    assert.equal(topic.captures.length, 0)
+  })
+
+  it('matches accepted decisions from the index by domain without inventing decisions', () => {
+    const topic = buildStrategyTopic(topicResponse())
+    const decisions = buildStrategyDecisions(topic, indexResponse())
+    assert.equal(decisions.accepted.length, 1)
+    assert.equal(decisions.accepted[0].id, 'XD-101')
+    assert.equal(decisions.proposals.length, 0)
+    const betaTopic = buildStrategyTopic(
+      topicResponse({
+        issue_id: 'fx-dest-topic-beta',
+        homes: [{ id: 'fx-dest-home-beta', title: 'Domain Beta home', domain: 'domain-beta', slot: 'beta' }],
+      }),
+    )
+    const betaDecisions = buildStrategyDecisions(betaTopic, indexResponse())
+    assert.equal(betaDecisions.accepted.length, 0)
+    assert.equal(betaDecisions.proposals.length, 1)
+    assert.equal(normalizeDomainKey('domain-alpha'), 'alpha')
+  })
+})
+
+describe('strategy discussions list projection', () => {
+  const alphaTopic = buildStrategyTopic(topicResponse())
+  const betaTopic = buildStrategyTopic(
+    topicResponse({
+      issue_id: 'fx-dest-topic-beta',
+      title: 'Discussion topic for domain-beta',
+      alias: 'fx-dest-alias-beta',
+      domain: 'domain-beta',
+      revision: 2,
+      homes: [{ id: 'fx-dest-home-beta', title: 'Domain Beta home', domain: 'domain-beta', slot: 'beta' }],
+      participants: [],
+      rounds: [
+        {
+          round_key: 'round-beta-1',
+          mode: 'first-pass',
+          participants: ['role-beta', 'role-delta'],
+          first_takes: [capture('beta-first', 'role-beta')],
+          first_take_roles: ['role-beta'],
+          missing_first_takes: ['role-delta'],
+          complete: false,
+          relayed: false,
+        },
+      ],
+    }),
+  )
+  const sharedTopic = buildStrategyTopic(
+    topicResponse({
+      issue_id: 'fx-dest-topic-shared',
+      title: 'Shared discussion topic',
+      alias: 'fx-dest-alias-shared',
+      domain: 'domain-alpha, domain-beta',
+      homes: [
+        { id: 'fx-dest-home-alpha', title: 'Domain Alpha home', domain: 'domain-alpha', slot: 'alpha' },
+        { id: 'fx-dest-home-beta', title: 'Domain Beta home', domain: 'domain-beta', slot: 'beta' },
+      ],
+      rounds: [
+        {
+          round_key: 'round-shared-1',
+          mode: 'followup',
+          participants: ['role-alpha', 'role-beta'],
+          question: 'Shared follow-up question?',
+          summary: 'Shared follow-up round.',
+          revision: 2,
+          first_takes: [],
+          first_take_roles: [],
+          missing_first_takes: [],
+          relayed: true,
+          complete: true,
+        },
+      ],
+    }),
+  )
+
+  it('aggregates one entry per question under every linked home', () => {
+    const entries = buildStrategyDiscussions(overview(), {
+      'fx-dest-topic-alpha': alphaTopic,
+      'fx-dest-topic-beta': betaTopic,
+      'fx-dest-topic-shared': sharedTopic,
+    })
+    assert.equal(entries.length, 3)
+    const shared = entries.find((entry) => entry.id === 'fx-dest-topic-shared')
+    assert.ok(shared)
+    assert.deepEqual(shared?.homes.map((home) => home.id).sort(), ['fx-dest-home-alpha', 'fx-dest-home-beta'])
+    assert.equal(entries.filter((entry) => entry.id === 'fx-dest-topic-shared').length, 1)
+    const alpha = entries.find((entry) => entry.id === 'fx-dest-topic-alpha')
+    assert.equal(alpha?.hasOpenRequest, true)
+    assert.equal(alpha?.modes.join(','), 'first-pass,followup')
+    assert.equal(alpha?.activityKind, 'active')
+    assert.equal(alpha?.revision, 3)
+    assert.equal(alpha?.title, 'Discussion topic for domain-alpha')
+    assert.equal(alpha?.alias, 'fx-dest-alias-alpha')
+    assert.equal(alpha?.status, 'open')
+    assert.equal(alpha?.stateLabel, 'Open')
+    assert.equal(shared?.title, 'Shared discussion topic')
+    assert.equal(shared?.alias, 'fx-dest-alias-shared')
+  })
+
+  it('prefers loaded topic metadata and overview fallbacks without downgrading closed to unknown', () => {
+    const overviewData = overview()
+    const alphaHome = overviewData.homes?.[0] as Record<string, unknown>
+    alphaHome.linked_topics = [
+      { id: 'fx-dest-topic-alpha', title: 'Overview alpha title', alias: 'overview-alias-alpha', status: 'open' },
+      { id: 'fx-dest-topic-closed', title: 'Overview closed title', alias: 'overview-alias-closed', status: 'closed' },
+      {
+        id: 'fx-dest-topic-unavailable',
+        title: 'Overview unavailable title',
+        alias: 'overview-alias-unavailable',
+        status: 'open',
+      },
+    ]
+    const loadedAlpha = buildStrategyTopic(topicResponse())
+    const unknownClosed = buildStrategyTopic(
+      topicResponse({
+        issue_id: 'fx-dest-topic-closed',
+        title: '',
+        alias: '',
+        domain: '',
+        status: 'unknown',
+        dispatch: undefined,
+      }),
+    )
+    const unavailableTopic = buildStrategyTopic({ available: false, reason: 'helper_timeout' })
+    const entries = buildStrategyDiscussions(
+      overviewData,
+      {
+        'fx-dest-topic-alpha': loadedAlpha,
+        'fx-dest-topic-closed': unknownClosed,
+        'fx-dest-topic-unavailable': unavailableTopic,
+      },
+      {},
+    )
+    const alphaEntry = entries.find((entry) => entry.id === 'fx-dest-topic-alpha')
+    assert.equal(alphaEntry?.title, 'Discussion topic for domain-alpha')
+    assert.equal(alphaEntry?.alias, 'fx-dest-alias-alpha')
+    assert.equal(alphaEntry?.status, 'open')
+    const closedEntry = entries.find((entry) => entry.id === 'fx-dest-topic-closed')
+    assert.equal(closedEntry?.title, 'Overview closed title')
+    assert.equal(closedEntry?.alias, 'overview-alias-closed')
+    assert.equal(closedEntry?.status, 'closed')
+    assert.equal(closedEntry?.stateLabel, 'Closed · not a decision')
+    assert.ok(!/Status unknown/.test(closedEntry?.stateLabel || ''))
+    const unavailableEntry = entries.find((entry) => entry.id === 'fx-dest-topic-unavailable')
+    assert.equal(unavailableEntry?.title, 'Overview unavailable title')
+    assert.equal(unavailableEntry?.alias, 'overview-alias-unavailable')
+    assert.equal(unavailableEntry?.status, 'open')
+    assert.equal(unavailableEntry?.state, 'unavailable')
+    assert.equal(unavailableEntry?.stateLabel, 'Topic unavailable')
+  })
+
+  it('keeps entries with pending or failed topic reads instead of dropping them', () => {
+    const entries = buildStrategyDiscussions(overview(), {}, { 'fx-dest-topic-beta': 'Network down' })
+    assert.equal(entries.length, 3)
+    const beta = entries.find((entry) => entry.id === 'fx-dest-topic-beta')
+    assert.equal(beta?.state, 'error')
+    assert.equal(beta?.reason, 'Network down')
+    const alpha = entries.find((entry) => entry.id === 'fx-dest-topic-alpha')
+    assert.equal(alpha?.state, 'pending')
+  })
+
+  it('searches by alias/title and filters by domain, participant, mode, open request and activity', () => {
+    const entries = buildStrategyDiscussions(overview(), {
+      'fx-dest-topic-alpha': alphaTopic,
+      'fx-dest-topic-beta': betaTopic,
+      'fx-dest-topic-shared': sharedTopic,
+    })
+    const facets = strategyDiscussionFacets(entries)
+    assert.ok(facets.domains.some((item) => item.value === 'domain-alpha'))
+    assert.ok(facets.roles.some((item) => item.value === 'role-beta'))
+    assert.ok(facets.modes.includes('followup'))
+    assert.deepEqual(
+      filterStrategyDiscussions(entries, { ...EMPTY_STRATEGY_DISCUSSION_FILTERS, query: 'shared' }).map((entry) => entry.id),
+      ['fx-dest-topic-shared'],
+    )
+    assert.deepEqual(
+      filterStrategyDiscussions(entries, { ...EMPTY_STRATEGY_DISCUSSION_FILTERS, query: 'fx-dest-topic-alpha' }).map(
+        (entry) => entry.id,
+      ),
+      ['fx-dest-topic-alpha'],
+    )
+    assert.deepEqual(
+      filterStrategyDiscussions(entries, { ...EMPTY_STRATEGY_DISCUSSION_FILTERS, query: 'fx-dest-alias-alpha' }).map(
+        (entry) => entry.id,
+      ),
+      ['fx-dest-topic-alpha'],
+    )
+    assert.deepEqual(
+      filterStrategyDiscussions(entries, { ...EMPTY_STRATEGY_DISCUSSION_FILTERS, domain: 'domain-beta' }).map(
+        (entry) => entry.id,
+      ),
+      ['fx-dest-topic-shared', 'fx-dest-topic-beta'],
+    )
+    assert.deepEqual(
+      filterStrategyDiscussions(entries, { ...EMPTY_STRATEGY_DISCUSSION_FILTERS, role: 'role-beta' }).map(
+        (entry) => entry.id,
+      ),
+      ['fx-dest-topic-alpha', 'fx-dest-topic-shared'],
+    )
+    assert.deepEqual(
+      filterStrategyDiscussions(entries, { ...EMPTY_STRATEGY_DISCUSSION_FILTERS, mode: 'followup' }).map(
+        (entry) => entry.id,
+      ),
+      ['fx-dest-topic-alpha', 'fx-dest-topic-shared'],
+    )
+    assert.deepEqual(
+      filterStrategyDiscussions(entries, { ...EMPTY_STRATEGY_DISCUSSION_FILTERS, openRequest: 'with' }).map(
+        (entry) => entry.id,
+      ),
+      ['fx-dest-topic-alpha', 'fx-dest-topic-beta'],
+    )
+    assert.deepEqual(
+      filterStrategyDiscussions(entries, { ...EMPTY_STRATEGY_DISCUSSION_FILTERS, activity: 'idle' }).map(
+        (entry) => entry.id,
+      ),
+      [],
+    )
+  })
+
+  it('parses hash query checkpoint and view without changing routes', () => {
+    assert.deepEqual(parseStrategyHashQuery('#/strategy/discussions/fx-dest-topic-alpha?since=2'), {
+      since: 2,
+      view: 'list',
+      topicId: null,
+    })
+    assert.deepEqual(parseStrategyHashQuery('#/strategy/discussions?view=compare&since=bad'), {
+      since: null,
+      view: 'compare',
+      topicId: null,
+    })
+    assert.deepEqual(parseStrategyHashQuery('#/strategy/discussions'), { since: null, view: 'list', topicId: null })
+  })
+
+  it('resolves checkpoints with own-property semantics so a cleared URL checkpoint stays cleared', () => {
+    assert.equal(resolveStrategyCheckpoint({}, 'fx-dest-topic-alpha', 3), 3)
+    assert.equal(resolveStrategyCheckpoint({ 'fx-dest-topic-alpha': 2 }, 'fx-dest-topic-alpha', 3), 2)
+    assert.equal(resolveStrategyCheckpoint({ 'fx-dest-topic-alpha': null }, 'fx-dest-topic-alpha', 3), null)
+    assert.equal(resolveStrategyCheckpoint({ 'fx-dest-topic-alpha': 0 }, 'fx-dest-topic-alpha', 3), 0)
+    assert.equal(resolveStrategyCheckpoint({}, 'fx-dest-topic-alpha', null), null)
+  })
+})
+
+describe('strategy participant compare projection', () => {
+  const alpha = buildStrategyTopic(topicResponse())
+  const beta = buildStrategyTopic(
+    topicResponse({
+      issue_id: 'fx-dest-topic-beta',
+      title: 'Discussion topic for domain-beta',
+      alias: 'fx-dest-alias-beta',
+      domain: 'domain-beta',
+      homes: [{ id: 'fx-dest-home-beta', title: 'Domain Beta home', domain: 'domain-beta', slot: 'beta' }],
+      captures: [
+        capture('beta-only', 'role-beta', {
+          summary: 'Beta unique take on the beta question.',
+          evidence: ['Beta unique evidence'],
+          position: 'agree',
+          comment_revision: 1,
+        }),
+      ],
+      deltas: [],
+      uncovered_deltas: [],
+      later_deltas: [],
+      rounds: [
+        {
+          round_key: 'round-beta-1',
+          mode: 'first-pass',
+          participants: ['role-beta', 'role-delta'],
+          first_takes: [capture('beta-only', 'role-beta')],
+          first_take_roles: ['role-beta'],
+          missing_first_takes: ['role-delta'],
+          complete: false,
+          relayed: false,
+        },
+      ],
+      participants: [
+        { role: 'role-beta', display: 'Beta Lead', state: 'live', binding: { state: 'live' } },
+        { role: 'role-delta', display: 'Delta Lead', state: 'unbound' },
+      ],
+      synthesis: synthesis('beta-syn', { summary: 'Beta synthesis.' }),
+      current_synthesis: synthesis('beta-syn', { summary: 'Beta synthesis.' }),
+      syntheses: [synthesis('beta-syn', { summary: 'Beta synthesis.' })],
+    }),
+  )
+
+  it('compares across domains with all takes, unique additions, disagreement, convergence and synthesis changes', () => {
+    const view = buildStrategyCompare([alpha, beta], { scope: 'across' })
+    assert.equal(view.scope, 'across')
+    assert.ok(view.columns.length >= 3)
+    const betaColumn = view.columns.find((column) => column.topicId === 'fx-dest-topic-beta' && column.role === 'role-beta')
+    assert.ok(betaColumn)
+    assert.equal(betaColumn?.takes.length, 1)
+    assert.equal(betaColumn?.missing, false)
+    assert.ok(betaColumn?.uniqueAdditions.includes('Beta unique take on the beta question.'))
+    assert.ok(betaColumn?.uniqueAdditions.includes('Beta unique evidence'))
+    const alphaBetaColumn = view.columns.find((column) => column.topicId === 'fx-dest-topic-alpha' && column.role === 'role-beta')
+    assert.equal(alphaBetaColumn?.topicTitle, 'Discussion topic for domain-alpha')
+    assert.equal(betaColumn?.topicTitle, 'Discussion topic for domain-beta')
+    assert.equal(alphaBetaColumn?.takes.length, 2)
+    assert.ok(alphaBetaColumn?.takes.some((take) => take.take === 'first' && take.isGuest))
+    assert.ok(alphaBetaColumn?.takes.some((take) => take.take === 'followup' && take.isRelay))
+    assert.ok(view.disagreement.some((item) => item.positionLabel === 'Object'))
+    assert.ok(view.disagreement.some((item) => item.positionLabel === 'Amend'))
+    assert.ok(view.convergence.some((item) => item === 'Alpha evidence one'))
+    assert.ok(view.questions.some((item) => item.includes('Should domain alpha roll out first?')))
+    assert.ok(view.evidence.includes('Alpha evidence one'))
+    assert.equal(view.synthesis.length, 2)
+    const alphaSynth = view.synthesis.find((item) => item.topicId === 'fx-dest-topic-alpha')
+    assert.equal(alphaSynth?.changed, true)
+    assert.equal(alphaSynth?.versions.length, 2)
+    assert.equal(alphaSynth?.href, '#/strategy/discussions/fx-dest-topic-alpha')
+    assert.equal(alphaSynth?.topicTitle, 'Discussion topic for domain-alpha')
+  })
+
+  it('compares within one domain and reports missing first takes clearly', () => {
+    const within = buildStrategyCompare([alpha, beta], { scope: 'within', domain: 'domain-beta' })
+    assert.equal(within.columns.every((column) => column.topicId === 'fx-dest-topic-beta'), true)
+    const deltaColumn = within.columns.find((column) => column.role === 'role-delta')
+    assert.equal(deltaColumn?.missing, true)
+    assert.match(deltaColumn?.missingLabel || '', /Missing first take/)
+    const missingDelta = within.missing.find((item) => item.role === 'role-delta')
+    assert.equal(missingDelta?.display, 'Delta Lead')
+    assert.ok(within.roles.some((item) => item.role === 'role-beta'))
+    const html = stripTags(renderToStaticMarkup(createElement(StrategyCompare, { topics: [alpha, beta] })))
+    assert.match(html, /Delta Lead \(role-delta\)/)
+  })
+
+  it('keeps actor-only captures in distinct columns and formats missing role parentheses without duplicates', () => {
+    const raw = topicResponse()
+    raw.captures = [
+      ...(raw.captures as Array<Record<string, unknown>>),
+      capture('standalone-one', '', {
+        display: '',
+        actor: 'actor-standalone',
+        position: 'agree',
+        take: 'first',
+        comment_revision: 4,
+        summary: 'Actor-only one.',
+      }),
+      capture('standalone-two', '', {
+        display: '',
+        actor: 'actor-other',
+        position: 'agree',
+        take: 'first',
+        comment_revision: 5,
+        summary: 'Actor-only two.',
+      }),
+    ]
+    raw.rounds = [
+      ...(raw.rounds as Array<Record<string, unknown>>),
+      {
+        round_key: 'round-actor-missing',
+        mode: 'first-pass',
+        participants: ['actor-standalone', 'actor-other', 'actor-missing'],
+        first_takes: [],
+        first_take_roles: [],
+        missing_first_takes: ['actor-missing'],
+        relayed: false,
+        complete: false,
+      },
+    ]
+    const topic = buildStrategyTopic(raw)
+    const view = buildStrategyCompare([topic], { scope: 'across' })
+    const standalone = view.columns.find((column) => column.role === 'actor-standalone')
+    const other = view.columns.find((column) => column.role === 'actor-other')
+    assert.ok(standalone)
+    assert.ok(other)
+    assert.notEqual(standalone?.key, other?.key)
+    assert.equal(standalone?.display, 'actor-standalone')
+    assert.equal(other?.display, 'actor-other')
+    const missing = view.missing.find((item) => item.role === 'actor-missing')
+    assert.ok(missing)
+    assert.equal(missing?.display, 'actor-missing')
+    const rawHtml = renderToStaticMarkup(createElement(StrategyCompare, { topics: [topic] }))
+    const html = stripTags(rawHtml)
+    assert.match(rawHtml, /data-role="actor-standalone"/)
+    assert.match(rawHtml, /data-role="actor-other"/)
+    assert.match(html, /actor-missing: Missing first take/)
+    assert.ok(!/actor-missing \(actor-missing\)/.test(html))
+  })
+
+  it('never fabricates unanimity or conflict when no positions or dissent are recorded', () => {
+    const quiet = buildStrategyTopic(
+      topicResponse({
+        captures: [],
+        deltas: [],
+        uncovered_deltas: [],
+        later_deltas: [],
+        dissent: [],
+        rounds: [],
+        participants: [{ role: 'role-alpha', display: 'Alpha Lead', state: 'live', binding: { state: 'live' } }],
+      }),
+    )
+    const view = buildStrategyCompare([quiet], { scope: 'across' })
+    assert.equal(view.disagreement.length, 0)
+    assert.equal(view.convergence.length, 0)
+    assert.equal(view.columns.length, 1)
+    assert.equal(view.columns[0].missing, true)
+  })
+})
+
+describe('strategy discussions and reader markup', () => {
+  const alpha = buildStrategyTopic(topicResponse())
+  const shared = buildStrategyTopic(
+    topicResponse({
+      issue_id: 'fx-dest-topic-shared',
+      homes: [
+        { id: 'fx-dest-home-alpha', title: 'Domain Alpha home', domain: 'domain-alpha', slot: 'alpha' },
+        { id: 'fx-dest-home-beta', title: 'Domain Beta home', domain: 'domain-beta', slot: 'beta' },
+      ],
+    }),
+  )
+  const entries = buildStrategyDiscussions(overview(), {
+    'fx-dest-topic-alpha': alpha,
+    'fx-dest-topic-shared': shared,
+  })
+
+  it('renders the discussions list with one entry per question under every linked home and filter controls', () => {
+    const html = renderToStaticMarkup(
+      createElement(StrategyDiscussionsView, {
+        entries,
+        topics: [alpha, shared],
+        checkpoints: { 'fx-dest-topic-alpha': 2 },
+        onSetCheckpoint: () => {},
+        onOpenTopic: () => {},
+      }),
+    )
+    assert.equal((html.match(/data-testid="strategy-discussion-entry"/g) || []).length, 3)
+    assert.match(html, /data-homes="fx-dest-home-alpha,fx-dest-home-beta"/)
+    assert.match(html, /data-testid="strategy-discussion-search"/)
+    assert.match(html, /data-testid="strategy-discussion-filter-domain"/)
+    assert.match(html, /data-testid="strategy-discussion-filter-role"/)
+    assert.match(html, /data-testid="strategy-discussion-filter-mode"/)
+    assert.match(html, /data-testid="strategy-discussion-filter-open-request"/)
+    assert.match(html, /data-testid="strategy-discussion-filter-activity"/)
+    assert.match(html, /Catch up from revision 3/)
+    assert.match(html, /Checkpoint pinned at revision 2/)
+    assert.ok(!/data-testid="strategy-discussion-entry"[^>]*data-topic-id="fx-dest-topic-alpha"[\s\S]*data-topic-id="fx-dest-topic-alpha"/.test(html))
+  })
+
+  it('renders the reader summary with synthesis, later contributions, dissent, questions and no write controls', () => {
+    const html = renderToStaticMarkup(
+      createElement(StrategyTopicReaderView, {
+        topic: buildStrategyTopic(topicResponse(), { checkpoint: 2 }),
+        index: indexResponse(),
+        checkpoint: 2,
+        initialTab: 'summary',
+        onRefresh: () => {},
+        onSetCheckpoint: () => {},
+        onBack: () => {},
+      }),
+    )
+    assert.match(html, /Updated synthesis\./)
+    assert.match(html, /Beta informed follow-up after relay\./)
+    assert.match(html, /First pass \(independent\)/)
+    assert.match(html, /Follow-up \(informed response\)/)
+    assert.match(html, /Guest contribution/)
+    assert.match(html, /Relayed from role-alpha/)
+    assert.match(html, /Objections, amendments and uncertainty/)
+    assert.match(html, /Which alpha constraint matters most\?/)
+    assert.match(html, /Changed since checkpoint 2/)
+    assert.match(html, /1 new contribution/i)
+    assert.match(html, /data-testid="strategy-topic-questions"/)
+    assert.match(html, /data-testid="strategy-topic-synthesis"/)
+    assert.ok(!/data-testid="strategy-topic-error"/.test(html))
+    assert.ok(!/\b(settled|unanimous|consensus)\b/i.test(html))
+    const buttons = [...html.matchAll(/<button[^>]*>([\s\S]*?)<\/button>/g)].map((match) => stripTags(match[1]))
+    assert.ok(buttons.length > 0)
+    assert.ok(buttons.every((label) => !/\b(bind|enroll|send|write|save|delete|remove|approve|reject|submit|answer|launch)\b/i.test(label)))
+  })
+
+  it('renders evidence, decisions, history and closed non-dispatch states without claiming decided', () => {
+    const closed = buildStrategyTopic(topicResponse({ status: 'closed', dispatch: false }))
+    const decisionsHtml = renderToStaticMarkup(
+      createElement(StrategyTopicReaderView, {
+        topic: closed,
+        index: indexResponse(),
+        checkpoint: null,
+        initialTab: 'decisions',
+      }),
+    )
+    assert.match(decisionsHtml, /Closed · not a decision/)
+    assert.match(decisionsHtml, /Decision — domain alpha rollout/)
+    assert.match(decisionsHtml, /Accepted/)
+    assert.ok(!/\b(settled|decided)\b/i.test(decisionsHtml.replace(/not a decision/gi, '')))
+    const evidenceHtml = renderToStaticMarkup(
+      createElement(StrategyTopicReaderView, {
+        topic: alpha,
+        index: indexResponse(),
+        checkpoint: null,
+        initialTab: 'evidence',
+      }),
+    )
+    assert.match(evidenceHtml, /Alpha evidence one/)
+    assert.match(evidenceHtml, /Rollback test implication/)
+    const historyHtml = renderToStaticMarkup(
+      createElement(StrategyTopicReaderView, {
+        topic: alpha,
+        index: indexResponse(),
+        checkpoint: null,
+        initialTab: 'history',
+      }),
+    )
+    assert.match(historyHtml, /Prior synthesis version/)
+    assert.match(historyHtml, /Initial synthesis\./)
+    assert.match(historyHtml, /Preserved dissent and negative observations/)
+    const discussionHtml = renderToStaticMarkup(
+      createElement(StrategyTopicReaderView, {
+        topic: alpha,
+        index: indexResponse(),
+        checkpoint: null,
+        initialTab: 'discussion',
+      }),
+    )
+    assert.match(discussionHtml, /Round markers are coordination receipts, not votes/)
+    assert.match(discussionHtml, /data-testid="strategy-topic-round"/)
+  })
+
+  it('renders compare columns side-by-side on desktop and stacked on phone with missing responses and synthesis links', () => {
+    const html = renderToStaticMarkup(createElement(StrategyCompare, { topics: [alpha, shared] }))
+    assert.match(html, /data-testid="strategy-compare-grid" class="grid grid-cols-1 gap-3 lg:grid-cols-2"/)
+    assert.match(html, /data-testid="strategy-compare-question-evidence" class="grid grid-cols-1 gap-3 lg:grid-cols-2"/)
+    assert.match(html, /data-testid="strategy-compare-synthesis-link"/)
+    assert.match(html, /Discussion topic for domain-alpha/)
+    assert.match(html, /data-testid="strategy-compare-disagreement"/)
+    assert.match(html, /data-testid="strategy-compare-convergence"/)
+    assert.match(html, /data-testid="strategy-compare-missing-list"/)
+    assert.ok(!/\b(settled|unanimous|consensus)\b/i.test(html))
+  })
+})

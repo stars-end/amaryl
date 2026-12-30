@@ -2616,8 +2616,9 @@ const strategyDetailFor = (id) => {
  * Modes: populated, unknown, mismatch, stale, unbound, unavailable, empty.
  */
 const STRATEGY_DEST_OBSERVED_AT = '2030-06-01T00:00:00.000Z'
-const strategyDestinationFixture = { on: false, mode: 'populated' }
+const strategyDestinationFixture = { on: false, mode: 'populated', topicMode: 'populated', delta: false }
 const STRATEGY_DEST_MODES = ['populated', 'unknown', 'mismatch', 'stale', 'unbound', 'unavailable', 'empty']
+const STRATEGY_DEST_TOPIC_MODES = ['populated', 'nosynthesis', 'ambiguous', 'unavailable']
 const strategyDestPreference = (status, summary) => ({
   status,
   state: status === 'recorded' ? 'prefers' : 'unknown',
@@ -2643,8 +2644,24 @@ const strategyDestHome = (key, index, extra = {}) => {
       { summary: 'Evidence for domain-' + key, href: 'https://example.com/strategy/domain-' + key },
       'Second evidence line for domain-' + key,
     ],
+    domain: 'domain-' + key,
     linked_topics: [
-      { id: 'fx-dest-topic-' + key, title: 'Discussion topic for domain-' + key, status: 'open' },
+      {
+        id: 'fx-dest-topic-' + key,
+        title: 'Discussion topic for domain-' + key,
+        alias: 'fx-dest-alias-' + key,
+        status: key === 'gamma' ? 'closed' : 'open',
+      },
+      ...(key === 'alpha' || key === 'beta'
+        ? [
+            {
+              id: 'fx-dest-topic-shared',
+              title: 'Shared discussion topic — alpha and beta',
+              alias: 'fx-dest-alias-shared',
+              status: 'open',
+            },
+          ]
+        : []),
     ],
     related_decisions: [
       { id: 'XD-00' + index, title: 'Decision for domain-' + key, status: 'accepted' },
@@ -2918,6 +2935,585 @@ const strategyDestinationOverview = () => {
     homes,
     participants: strategyDestParticipants(mode),
   }
+}
+const STRATEGY_DEST_TOPIC_AT = STRATEGY_DEST_OBSERVED_AT
+const strategyDestTopicHome = (key) => ({
+  id: 'fx-dest-home-' + key,
+  title: 'Domain ' + key[0].toUpperCase() + key.slice(1) + ' home',
+  domain: 'domain-' + key,
+  slot: key,
+  status: key === 'beta' ? 'deferred' : 'open',
+})
+const strategyDestTopicParticipant = (key, counterpart, extra = {}) => ({
+  ...strategyDestParticipant(key, counterpart),
+  revision: 2,
+  checkpoint: 1,
+  comment_revision: 2,
+  ...extra,
+})
+const strategyDestCapture = (id, key, extra = {}) => ({
+  capture_key: 'fx-dest-cap-' + id,
+  role: 'role-' + key,
+  display: key[0].toUpperCase() + key.slice(1) + ' Lead',
+  actor: 'actor-' + key,
+  model: 'model-' + key + '-first',
+  client: 'client-' + key,
+  round_key: 'round-' + key + '-1',
+  take: 'first',
+  provenance: 'direct',
+  relayed_from: null,
+  position: 'agree',
+  summary: 'Synthetic contribution ' + id + ' for domain-' + key + '.',
+  created_at: STRATEGY_DEST_TOPIC_AT,
+  comment_revision: 1,
+  binding_revision: null,
+  legacy: false,
+  attribution_missing: false,
+  attributed: true,
+  malformed: false,
+  evidence: [],
+  ...extra,
+})
+const strategyDestSynthesis = (id, key, extra = {}) => ({
+  synthesis_key: 'fx-dest-syn-' + id,
+  summary: 'Synthetic synthesis ' + id + ' for domain-' + key + '.',
+  through: 2,
+  coverage: 'Covers comments through #2',
+  actor: 'actor-' + key,
+  model: 'model-' + key + '-synth',
+  role: 'role-' + key,
+  created_at: STRATEGY_DEST_TOPIC_AT,
+  revision: 1,
+  comment_revision: 1,
+  provenance: 'direct',
+  relayed_from: null,
+  legacy: false,
+  attribution_missing: false,
+  attributed: true,
+  malformed: false,
+  evidence: [],
+  open_questions: [],
+  uncertainties: [],
+  implications: [],
+  ...extra,
+})
+const strategyDestRound = (id, key, extra = {}) => ({
+  round_key: 'round-' + id,
+  mode: 'first-pass',
+  participants: ['role-' + key],
+  evidence: [],
+  question: 'Synthetic question ' + id + ' for domain-' + key + '?',
+  summary: 'Synthetic round marker ' + id + '.',
+  revision: 1,
+  actor: 'actor-' + key,
+  model: 'model-' + key + '-synth',
+  at: STRATEGY_DEST_TOPIC_AT,
+  first_takes: [],
+  first_take_roles: [],
+  missing_first_takes: [],
+  relayed: false,
+  complete: true,
+  ...extra,
+})
+const strategyDestTopicFixtures = () => {
+  const alphaFirstAlpha = strategyDestCapture('alpha-first-alpha', 'alpha', {
+    summary:
+      'Alpha first take: independent position on the alpha question. Note ses_fixture_dest_topic_must_not_render /var/fixture/secret',
+    comment_revision: 1,
+    evidence: ['Alpha evidence one'],
+    open_question: 'Which alpha constraint matters most?',
+  })
+  const alphaFirstBeta = strategyDestCapture('alpha-first-beta', 'beta', {
+    actor: 'guest-beta',
+    model: 'model-beta-first',
+    take: 'first',
+    provenance: 'guest',
+    guest: true,
+    position: 'object',
+    summary: 'Beta first take: objects to the alpha rollout on cost grounds (guest note).',
+    comment_revision: 2,
+    evidence: ['Beta evidence one'],
+    uncertainty: 'Cost range unverified',
+  })
+  const alphaFollowupBeta = strategyDestCapture('alpha-followup-beta', 'beta', {
+    actor: 'actor-beta',
+    model: 'model-beta-follow',
+    round_key: 'round-alpha-2',
+    take: 'followup',
+    provenance: 'relayed',
+    relayed_from: 'role-alpha',
+    position: 'amend',
+    summary: 'Beta informed follow-up after alpha relay: amend the rollout with a rollback test.',
+    comment_revision: 3,
+    evidence: ['Alpha evidence one'],
+    open_question: 'Should the rollback path be tested?',
+  })
+  const alphaDelta = strategyDestCapture('alpha-delta', 'alpha', {
+    model: 'model-alpha-follow',
+    round_key: 'round-alpha-2',
+    take: 'followup',
+    provenance: 'direct',
+    position: 'agree',
+    summary: 'Alpha follow-up after checkpoint: accepts the rollback test.',
+    comment_revision: 4,
+    evidence: ['Alpha delta evidence'],
+  })
+  const alphaStandalone = strategyDestCapture('alpha-standalone', 'alpha', {
+    role: '',
+    display: '',
+    actor: 'actor-standalone',
+    model: 'model-standalone',
+    position: 'agree',
+    take: 'first',
+    summary: 'Alpha standalone contribution attributed only by author actor-standalone.',
+    comment_revision: 3,
+    evidence: ['Standalone evidence'],
+  })
+  const alphaSyn1 = strategyDestSynthesis('alpha-1', 'alpha', {
+    summary: 'Initial alpha synthesis from first takes.',
+    through: 2,
+    coverage: 'Covers comments through #2',
+    revision: 1,
+    comment_revision: 1,
+    evidence: ['Alpha evidence one'],
+    open_question: 'Which alpha constraint matters most?',
+    implications: ['Initial alpha implication'],
+  })
+  const alphaSyn2 = strategyDestSynthesis('alpha-2', 'alpha', {
+    summary: 'Updated alpha synthesis: first takes diverge on cost and a rollback test is open.',
+    through: 3,
+    coverage: 'Covers comments through #3',
+    revision: 2,
+    comment_revision: 3,
+    evidence: ['Alpha evidence one', 'Beta evidence one'],
+    open_questions: ['Should the rollback path be tested?'],
+    implications: ['Rollback test is the next implication for domain alpha'],
+  })
+  const alphaRound1 = strategyDestRound('alpha-1', 'alpha', {
+    mode: 'first-pass',
+    participants: ['role-alpha', 'role-beta'],
+    question: 'Should domain alpha roll out first?',
+    summary: 'First-pass round collected independent takes.',
+    revision: 1,
+    first_takes: [alphaFirstAlpha, alphaFirstBeta],
+    first_take_roles: ['role-alpha', 'role-beta'],
+    missing_first_takes: [],
+    relayed: false,
+    complete: true,
+  })
+  const alphaRound2 = strategyDestRound('alpha-2', 'alpha', {
+    mode: 'followup',
+    participants: ['role-alpha', 'role-beta'],
+    question: 'What should the rollback test cover?',
+    summary: 'Informed follow-up round after relay.',
+    revision: 2,
+    actor: 'actor-beta',
+    model: 'model-beta-follow',
+    first_takes: [],
+    first_take_roles: [],
+    missing_first_takes: [],
+    relayed: true,
+    complete: false,
+  })
+
+  const betaFirstBeta = strategyDestCapture('beta-first-beta', 'beta', {
+    summary: 'Beta first take: independent position on the beta question.',
+    comment_revision: 1,
+    evidence: ['Beta shared evidence'],
+    open_question: 'Which beta budget line is fixed?',
+  })
+  const betaFollowupBeta = strategyDestCapture('beta-followup-beta', 'beta', {
+    actor: 'actor-beta',
+    model: 'model-beta-follow',
+    round_key: 'round-beta-2',
+    take: 'followup',
+    provenance: 'relayed',
+    relayed_from: 'role-gamma',
+    position: 'agree',
+    summary: 'Beta informed follow-up after gamma relay.',
+    comment_revision: 2,
+    evidence: ['Beta shared evidence'],
+    uncertainty: 'Beta timing uncertain',
+  })
+  const betaSyn = strategyDestSynthesis('beta-1', 'beta', {
+    summary: 'Beta synthesis: one first take received, one participant missing.',
+    through: 1,
+    coverage: 'Covers comments through #1',
+    revision: 1,
+    comment_revision: 1,
+    evidence: ['Beta shared evidence'],
+    open_questions: ['What does delta add?'],
+    implications: ['Delta missing first take blocks beta synthesis'],
+  })
+  const betaRound = strategyDestRound('beta-1', 'beta', {
+    mode: 'first-pass',
+    participants: ['role-beta', 'role-delta'],
+    question: 'Should domain beta adopt the shared option?',
+    summary: 'Beta first-pass round with a missing first take.',
+    revision: 1,
+    first_takes: [betaFirstBeta],
+    first_take_roles: ['role-beta'],
+    missing_first_takes: ['role-delta'],
+    relayed: false,
+    complete: false,
+  })
+
+  const gammaFirstGamma = strategyDestCapture('gamma-first-gamma', 'gamma', {
+    summary: 'Gamma first take: independent position on the gamma question.',
+    comment_revision: 1,
+    evidence: ['Gamma evidence one'],
+    open_question: 'Which gamma risk is accepted?',
+  })
+  const gammaFirstZeta = strategyDestCapture('gamma-first-zeta', 'zeta', {
+    actor: 'actor-zeta',
+    model: 'model-zeta-first',
+    position: 'uncertain',
+    summary: 'Gamma zeta first take: uncertain about gamma sequencing.',
+    comment_revision: 2,
+    evidence: ['Gamma evidence two'],
+    uncertainty: 'Sequencing risk',
+  })
+  const gammaSyn = strategyDestSynthesis('gamma-1', 'gamma', {
+    summary: 'Gamma synthesis: first takes agree on sequencing with one uncertainty.',
+    through: 2,
+    coverage: 'Covers comments through #2',
+    revision: 1,
+    comment_revision: 2,
+    evidence: ['Gamma evidence one', 'Gamma evidence two'],
+    open_question: 'Which gamma risk is accepted?',
+    implications: ['Gamma sequencing implication'],
+  })
+  const gammaRound = strategyDestRound('gamma-1', 'gamma', {
+    mode: 'first-pass',
+    participants: ['role-gamma', 'role-zeta'],
+    question: 'Should domain gamma sequence the change?',
+    summary: 'Gamma first-pass round complete.',
+    revision: 1,
+    first_takes: [gammaFirstGamma, gammaFirstZeta],
+    first_take_roles: ['role-gamma', 'role-zeta'],
+    missing_first_takes: [],
+    relayed: false,
+    complete: true,
+  })
+
+  const sharedFirstAlpha = strategyDestCapture('shared-first-alpha', 'alpha', {
+    summary: 'Shared first take alpha: independent position on the shared question.',
+    comment_revision: 1,
+    evidence: ['Shared evidence alpha'],
+  })
+  const sharedFirstBeta = strategyDestCapture('shared-first-beta', 'beta', {
+    summary: 'Shared first take beta: independent position on the shared question.',
+    comment_revision: 2,
+    evidence: ['Shared evidence beta'],
+  })
+  const sharedFollowupAlpha = strategyDestCapture('shared-followup-alpha', 'alpha', {
+    model: 'model-alpha-follow',
+    round_key: 'round-shared-2',
+    take: 'followup',
+    provenance: 'relayed',
+    relayed_from: 'role-beta',
+    position: 'amend',
+    summary: 'Shared follow-up alpha after beta relay: amend the shared option.',
+    comment_revision: 3,
+    evidence: ['Shared evidence beta'],
+  })
+  const sharedSyn = strategyDestSynthesis('shared-1', 'alpha', {
+    summary: 'Shared synthesis: both first takes agree and a follow-up amends the shared option.',
+    through: 2,
+    coverage: 'Covers comments through #2',
+    revision: 1,
+    comment_revision: 3,
+    evidence: ['Shared evidence alpha', 'Shared evidence beta'],
+    implications: ['Shared implication for alpha and beta'],
+  })
+  const sharedRound = strategyDestRound('shared-1', 'alpha', {
+    mode: 'first-pass',
+    participants: ['role-alpha', 'role-beta'],
+    question: 'What should alpha and beta share?',
+    summary: 'Shared first-pass round complete.',
+    revision: 1,
+    first_takes: [sharedFirstAlpha, sharedFirstBeta],
+    first_take_roles: ['role-alpha', 'role-beta'],
+    missing_first_takes: [],
+    relayed: false,
+    complete: true,
+  })
+
+  const delta = strategyDestinationFixture.delta
+  const alphaCaptures = delta
+    ? [alphaFirstAlpha, alphaFirstBeta, alphaFollowupBeta, alphaStandalone, alphaDelta]
+    : [alphaFirstAlpha, alphaFirstBeta, alphaFollowupBeta, alphaStandalone]
+  const alphaLater = delta ? [alphaFollowupBeta, alphaDelta] : [alphaFollowupBeta]
+  const alphaRevision = delta ? 4 : 3
+
+  return {
+    'fx-dest-topic-alpha': {
+      available: true,
+      observed_at: STRATEGY_DEST_TOPIC_AT,
+      issue_id: 'fx-dest-topic-alpha',
+      title: 'Discussion topic for domain-alpha',
+      alias: 'fx-dest-alias-alpha',
+      domain: 'domain-alpha',
+      revision: alphaRevision,
+      since_revision: null,
+      status: 'open',
+      synthesis: alphaSyn2,
+      current_synthesis: alphaSyn2,
+      syntheses: [alphaSyn1, alphaSyn2],
+      captures: alphaCaptures,
+      deltas: alphaLater,
+      uncovered_deltas: alphaLater,
+      later_deltas: alphaLater,
+      new_captures: [],
+      new_syntheses: [],
+      dissent: [alphaFirstBeta, alphaFollowupBeta],
+      open_questions: ['Which alpha constraint matters most?', 'Should the rollback path be tested?'],
+      uncertainties: ['Cost range unverified'],
+      evidence: ['Alpha evidence one', 'Beta evidence one'],
+      version_history: [
+        { version: 1, revision: 1, at: STRATEGY_DEST_TOPIC_AT, summary: 'First alpha synthesis version recorded.', actor: 'actor-alpha', model: 'model-alpha-synth' },
+        { version: 2, revision: 3, at: STRATEGY_DEST_TOPIC_AT, summary: 'Second alpha synthesis version recorded.', actor: 'actor-alpha', model: 'model-alpha-synth' },
+      ],
+      homes: [strategyDestTopicHome('alpha')],
+      home_slots: ['alpha'],
+      participants: [
+        strategyDestTopicParticipant('alpha', 'role-beta', { revision: alphaRevision, checkpoint: 2, comment_revision: alphaRevision }),
+        strategyDestTopicParticipant('beta', 'role-alpha', { revision: alphaRevision, checkpoint: 2, comment_revision: alphaRevision }),
+      ],
+      rounds: [alphaRound1, alphaRound2],
+      memberships: ['role-alpha (joined)', 'role-beta (joined)'],
+      invitations: ['role-beta (accepted)'],
+      invitation_state: 'accepted',
+      approval: null,
+      approval_asserted: false,
+      session_id: 'ses_fixture_dest_topic_must_not_render',
+      root_ref: 'fixture-dest-topic-root-ref-must-not-render',
+    },
+    'fx-dest-topic-beta': {
+      available: true,
+      observed_at: STRATEGY_DEST_TOPIC_AT,
+      issue_id: 'fx-dest-topic-beta',
+      title: 'Discussion topic for domain-beta',
+      alias: 'fx-dest-alias-beta',
+      domain: 'domain-beta',
+      revision: 2,
+      since_revision: null,
+      status: 'open',
+      synthesis: betaSyn,
+      current_synthesis: betaSyn,
+      syntheses: [betaSyn],
+      captures: [betaFirstBeta, betaFollowupBeta],
+      deltas: [betaFollowupBeta],
+      uncovered_deltas: [betaFollowupBeta],
+      later_deltas: [betaFollowupBeta],
+      new_captures: [],
+      new_syntheses: [],
+      dissent: [],
+      open_questions: ['Which beta budget line is fixed?', 'What does delta add?'],
+      uncertainties: ['Beta timing uncertain'],
+      evidence: ['Beta shared evidence'],
+      version_history: [
+        { version: 1, revision: 1, at: STRATEGY_DEST_TOPIC_AT, summary: 'Beta synthesis version recorded.', actor: 'actor-beta', model: 'model-beta-synth' },
+      ],
+      homes: [strategyDestTopicHome('beta')],
+      home_slots: ['beta'],
+      participants: [
+        strategyDestTopicParticipant('beta', 'role-alpha', { revision: 2, checkpoint: 1, comment_revision: 2 }),
+        strategyDestTopicParticipant('delta', 'role-gamma', { revision: 2, checkpoint: 1, comment_revision: 1 }),
+      ],
+      rounds: [betaRound],
+      memberships: ['role-beta (joined)', 'role-delta (paused)'],
+      invitations: ['role-delta (pending)'],
+      invitation_state: 'pending',
+      approval: null,
+      approval_asserted: false,
+    },
+    'fx-dest-topic-gamma': {
+      available: true,
+      observed_at: STRATEGY_DEST_TOPIC_AT,
+      issue_id: 'fx-dest-topic-gamma',
+      title: 'Discussion topic for domain-gamma',
+      alias: 'fx-dest-alias-gamma',
+      domain: 'domain-gamma',
+      revision: 2,
+      since_revision: null,
+      status: 'closed',
+      dispatch: false,
+      synthesis: gammaSyn,
+      current_synthesis: gammaSyn,
+      syntheses: [gammaSyn],
+      captures: [gammaFirstGamma, gammaFirstZeta],
+      deltas: [],
+      uncovered_deltas: [],
+      later_deltas: [],
+      new_captures: [],
+      new_syntheses: [],
+      dissent: [gammaFirstZeta],
+      open_questions: ['Which gamma risk is accepted?'],
+      uncertainties: ['Sequencing risk'],
+      evidence: ['Gamma evidence one', 'Gamma evidence two'],
+      version_history: [
+        { version: 1, revision: 2, at: STRATEGY_DEST_TOPIC_AT, summary: 'Gamma synthesis version recorded.', actor: 'actor-gamma', model: 'model-gamma-synth' },
+      ],
+      homes: [strategyDestTopicHome('gamma')],
+      home_slots: ['gamma'],
+      participants: [
+        strategyDestTopicParticipant('gamma', 'role-delta', { revision: 2, checkpoint: 1, comment_revision: 2 }),
+        strategyDestTopicParticipant('zeta', 'role-epsilon', { revision: 2, checkpoint: 1, comment_revision: 2 }),
+      ],
+      rounds: [gammaRound],
+      memberships: ['role-gamma (joined)', 'role-zeta (joined)'],
+      invitations: [],
+      invitation_state: 'none',
+      approval: null,
+      approval_asserted: false,
+    },
+    'fx-dest-topic-shared': {
+      available: true,
+      observed_at: STRATEGY_DEST_TOPIC_AT,
+      issue_id: 'fx-dest-topic-shared',
+      title: 'Shared discussion topic — alpha and beta',
+      alias: 'fx-dest-alias-shared',
+      domain: 'domain-alpha, domain-beta',
+      revision: 3,
+      since_revision: null,
+      status: 'open',
+      synthesis: sharedSyn,
+      current_synthesis: sharedSyn,
+      syntheses: [sharedSyn],
+      captures: [sharedFirstAlpha, sharedFirstBeta, sharedFollowupAlpha],
+      deltas: [sharedFollowupAlpha],
+      uncovered_deltas: [sharedFollowupAlpha],
+      later_deltas: [sharedFollowupAlpha],
+      new_captures: [],
+      new_syntheses: [],
+      dissent: [sharedFollowupAlpha],
+      open_questions: ['What should alpha and beta share?'],
+      uncertainties: [],
+      evidence: ['Shared evidence alpha', 'Shared evidence beta'],
+      version_history: [
+        { version: 1, revision: 3, at: STRATEGY_DEST_TOPIC_AT, summary: 'Shared synthesis version recorded.', actor: 'actor-alpha', model: 'model-alpha-synth' },
+      ],
+      homes: [strategyDestTopicHome('alpha'), strategyDestTopicHome('beta')],
+      home_slots: ['alpha', 'beta'],
+      participants: [
+        strategyDestTopicParticipant('alpha', 'role-beta', { revision: 3, checkpoint: 2, comment_revision: 3 }),
+        strategyDestTopicParticipant('beta', 'role-alpha', { revision: 3, checkpoint: 2, comment_revision: 3 }),
+      ],
+      rounds: [sharedRound],
+      memberships: ['role-alpha (joined)', 'role-beta (joined)'],
+      invitations: [],
+      invitation_state: 'none',
+      approval: null,
+      approval_asserted: false,
+    },
+  }
+}
+const strategyDestinationIndex = () => {
+  if (!strategyDestinationFixture.on) {
+    return { available: false, reason: 'index_unconfigured', observed_at: STRATEGY_DEST_OBSERVED_AT }
+  }
+  return {
+    available: true,
+    observed_at: STRATEGY_DEST_OBSERVED_AT,
+    warnings: [],
+    entries: [
+      {
+        id: 'XD-101',
+        anchor: 'xd-101',
+        title: 'Decision — domain alpha rollout',
+        status: 'accepted',
+        source: { label: 'Fixture decision record', href: 'https://example.com/decisions/XD-101', version: 'v2', reference: 'fixture-ref-101' },
+        what_it_decides: 'Accept the domain alpha rollout with a rollback test.',
+        what_it_proposes: '',
+        evidence: 'Alpha evidence one',
+        status_change_rule: 'Revisit when evidence changes.',
+        domains: [{ domain: 'domain-alpha', disposition: 'adopted', pinned_evidence: 'Alpha evidence one', owner: 'fixture-owner', owner_reference: 'fixture-ref', smallest_independent_test: 'rollback test' }],
+      },
+      {
+        id: 'XD-102',
+        anchor: 'xd-102',
+        title: 'Proposal — domain beta budget',
+        status: 'proposal',
+        source: { label: 'Fixture decision record', href: 'https://example.com/decisions/XD-102', version: 'v1', reference: 'fixture-ref-102' },
+        what_it_decides: '',
+        what_it_proposes: 'Propose the domain beta budget line.',
+        evidence: 'Beta shared evidence',
+        status_change_rule: '',
+        domains: [{ domain: 'domain-beta', disposition: 'not applicable', pinned_evidence: '', owner: '', owner_reference: '', smallest_independent_test: '' }],
+      },
+    ],
+  }
+}
+const strategyDestinationTopic = (id, since) => {
+  if (!strategyDestinationFixture.on || strategyDestinationFixture.topicMode === 'unavailable') {
+    return { available: false, reason: 'helper_unavailable', observed_at: STRATEGY_DEST_OBSERVED_AT }
+  }
+  const fixtures = strategyDestTopicFixtures()
+  const base = fixtures[id]
+  if (!base) return { available: false, reason: 'helper_unavailable', observed_at: STRATEGY_DEST_OBSERVED_AT }
+  const payload = JSON.parse(JSON.stringify(base))
+  if (strategyDestinationFixture.topicMode === 'nosynthesis') {
+    payload.synthesis = null
+    payload.current_synthesis = null
+    payload.syntheses = []
+    payload.new_syntheses = []
+  }
+  if (strategyDestinationFixture.topicMode === 'ambiguous') {
+    payload.ambiguous = true
+    const role = payload.participants?.[0]?.role || 'role-alpha'
+    payload.captures = [
+      ...(payload.captures || []),
+      {
+        capture_key: 'fx-dest-cap-' + id + '-ambiguous',
+        role,
+        display: (role || '').replace(/^role-/, '').replace(/^./, (c) => c.toUpperCase()) + ' Lead',
+        actor: '',
+        model: '',
+        client: '',
+        round_key: '',
+        take: 'unknown',
+        provenance: 'unknown',
+        relayed_from: null,
+        position: 'unknown',
+        summary: 'Ambiguous contribution with an invalid position.',
+        created_at: STRATEGY_DEST_TOPIC_AT,
+        comment_revision: null,
+        legacy: false,
+        attribution_missing: true,
+        attributed: false,
+        malformed: true,
+        evidence: [],
+      },
+    ]
+    if (payload.participants?.length) {
+      payload.participants = payload.participants.map((participant, index) =>
+        index === 0 ? { ...participant, ambiguous: true, state: 'ambiguous' } : participant,
+      )
+    }
+  }
+  const revisionOf = (item) => {
+    if (!item || typeof item !== 'object') return null
+    if (typeof item.comment_revision === 'number') return item.comment_revision
+    if (typeof item.revision === 'number') return item.revision
+    return null
+  }
+  if (typeof since === 'number') {
+    payload.since_revision = since
+    payload.new_captures = (payload.captures || []).filter((item) => {
+      const rev = revisionOf(item)
+      return rev != null && rev > since
+    })
+    payload.new_syntheses = (payload.syntheses || []).filter((item) => {
+      const rev = revisionOf(item)
+      return rev != null && rev > since
+    })
+  } else {
+    payload.since_revision = null
+    payload.new_captures = []
+    payload.new_syntheses = []
+  }
+  return payload
 }
 /** The board as served right now: the base board with any switched-on fixture applied. */
 const boardNow = () => {
@@ -3507,6 +4103,22 @@ const server = createServer(async (req, res) => {
       if (req.method !== 'GET') return json(res, { detail: 'Method Not Allowed' }, 405)
       return json(res, strategyDestinationOverview())
     }
+    if (p === '/api/strategy/index') {
+      if (req.method !== 'GET') return json(res, { detail: 'Method Not Allowed' }, 405)
+      return json(res, strategyDestinationIndex())
+    }
+    const strategyTopicMatch = /^\/api\/strategy\/topics\/([^/]+)$/.exec(p)
+    if (strategyTopicMatch) {
+      if (req.method !== 'GET') return json(res, { detail: 'Method Not Allowed' }, 405)
+      const topicId = decodeURIComponent(strategyTopicMatch[1])
+      const sinceRaw = url.searchParams.get('since_revision')
+      let since = null
+      if (sinceRaw != null) {
+        if (!/^\d+$/.test(sinceRaw)) return json(res, { detail: 'Invalid since_revision' }, 422)
+        since = Number(sinceRaw)
+      }
+      return json(res, strategyDestinationTopic(topicId, since))
+    }
     if (p === '/api/board') return json(res, boardNow())
     if (p === '/api/queue') return json(res, liveQueue())
     const detailMatch = /^\/api\/detail\/([^/]+)$/.exec(p)
@@ -4028,11 +4640,16 @@ const server = createServer(async (req, res) => {
     }
     if (p === '/__fixture/strategy-destination') {
       if (url.searchParams.get('off') === '1') {
-        Object.assign(strategyDestinationFixture, { on: false, mode: 'populated' })
+        Object.assign(strategyDestinationFixture, { on: false, mode: 'populated', topicMode: 'populated', delta: false })
       } else {
         strategyDestinationFixture.on = true
         const requested = url.searchParams.get('mode') || 'populated'
         strategyDestinationFixture.mode = STRATEGY_DEST_MODES.includes(requested) ? requested : 'populated'
+        if (url.searchParams.has('topic_mode')) {
+          const topicMode = url.searchParams.get('topic_mode') || 'populated'
+          strategyDestinationFixture.topicMode = STRATEGY_DEST_TOPIC_MODES.includes(topicMode) ? topicMode : 'populated'
+        }
+        if (url.searchParams.has('delta')) strategyDestinationFixture.delta = url.searchParams.get('delta') === '1'
       }
       return json(res, { ok: true, ...strategyDestinationFixture })
     }
@@ -4154,7 +4771,7 @@ const server = createServer(async (req, res) => {
         slowDetailMs: 0,
         failDetailId: '',
       })
-      Object.assign(strategyDestinationFixture, { on: false, mode: 'populated' })
+      Object.assign(strategyDestinationFixture, { on: false, mode: 'populated', topicMode: 'populated', delta: false })
       Object.assign(uxFixture, { degradedAlert: false, awayGate: false })
       Object.assign(rexTerminal, { on: false, method: 'submit', fail: false, conflict: false, target: '', state: 'idle', pid: 4242, sends: [] })
       for (const s of streams.values()) for (const c of s.clients) c.end()
