@@ -125,21 +125,31 @@ export function useArtifactAlerts(opts: UseArtifactAlertsOptions): ArtifactAlert
     if (arrived.length === 0) return
     const { channel, chime } = artifactArrivalDecision(liveRef.current.prefs, liveRef.current.isHidden)
     const storage = liveRef.current.storage ?? defaultStorage()
-    const claimTag = `artifact:${arrived.map((a) => a.id).sort().join(',')}`
-    if (
-      !claimNotificationDelivery(
-        claimTag,
-        Date.now(),
-        storage,
-        liveRef.current.ownerId || ARTIFACT_ALERT_OWNER_ID,
+    const owner = liveRef.current.ownerId || ARTIFACT_ALERT_OWNER_ID
+    const external = channel === 'browser' || chime
+    let deliverable = arrived
+    let shouldChime = chime
+    if (external) {
+      // Claim each artifact independently so overlapping polls ([a1] then [a1,a2])
+      // dedupe the shared external alert per id rather than as one batch hash.
+      const now = Date.now()
+      const claimed = arrived.filter((artifact) =>
+        claimNotificationDelivery(`artifact:${artifact.id}`, now, storage, owner),
       )
-    ) {
-      return
+      if (channel === 'browser') {
+        // Only the artifacts this window actually won should raise a browser
+        // notification; another window already alerted for the rest.
+        deliverable = claimed
+        if (deliverable.length === 0) return
+      }
+      // A toast-only window still shows its local in-app toast on claim loss; only
+      // the shared chime is suppressed when another window already rang it.
+      shouldChime = chime && claimed.length > 0
     }
     // One chime for the batch, and one alert carrying the whole batch: the caller
     // decides how a batch is said. The badge counts every artifact of it either way.
-    if (chime) playSubtleChime()
-    liveRef.current.onArrival(arrived, channel)
+    if (shouldChime) playSubtleChime()
+    liveRef.current.onArrival(deliverable, channel)
   }, [listing, listingReady, markSeenAll])
 
   const markSeen = useCallback((artifactId: string) => markSeenAll([artifactId]), [markSeenAll])

@@ -38,6 +38,7 @@ import type {
   StrategyTopicResponse,
   UsageResponse,
   WorkResponse,
+  WorkspaceSnapshotResponse,
 } from './types'
 import type { SpeedWindow } from './views/fleetSpeedModel'
 import { buildBeadActionCanonicalPayload } from './hooks/beadActionModel.ts'
@@ -1405,6 +1406,32 @@ export async function getReviewPrStatus(repo: string, number: number): Promise<P
     return { state: 'error', detail: typeof detail === 'string' ? detail : `Failed to read the PR status (${status})` }
   }
   return parsePrStatus(data)
+}
+
+// --- Declarative multi-window workspaces ([workspaces.*], [groups.*]) ---
+
+export async function getWorkspaces(): Promise<WorkspaceSnapshotResponse> {
+  const { status, data } = await fetchRetry<WorkspaceSnapshotResponse>('/api/workspaces', { cache: 'no-store' })
+  if (status >= 400) throw failure(status, data.detail, 'Failed to load workspace config')
+  return data
+}
+
+export async function reloadWorkspaces(
+  expectedRevision: string,
+): Promise<{ status: number; data: WorkspaceSnapshotResponse }> {
+  return fetchJson<WorkspaceSnapshotResponse>('/api/workspaces/reload', {
+    method: 'POST',
+    body: JSON.stringify(expectedRevision ? { expected_revision: expectedRevision } : {}),
+  })
+}
+
+export async function undoWorkspaces(
+  expectedRevision: string,
+): Promise<{ status: number; data: WorkspaceSnapshotResponse }> {
+  return fetchJson<WorkspaceSnapshotResponse>('/api/workspaces/undo', {
+    method: 'POST',
+    body: JSON.stringify(expectedRevision ? { expected_revision: expectedRevision } : {}),
+  })
 }
 
 export async function getArtifactFile(artifactId: string, fileName: string): Promise<string> {

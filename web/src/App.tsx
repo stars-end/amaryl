@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Activity, Columns2, Compass, Copy, Home, Inbox, Layers, LayoutGrid, MessagesSquare, Package, Palette as PaletteIcon, Plus, RefreshCw, RotateCcw, Settings, Share2, Sparkles, SquarePen, Terminal, Users, X } from 'lucide-react'
 import { askQuestion, BUILD_STALE_EVENT, deleteAgySession, deliverAgain, markNotNeeded, fetchAlerts, UNREACHABLE, focusSession, getAgyAccounts, getAgySessions, getBoard, getClientBuildId, getDetail, getEvals, getFleetActivity, getShippingSpeed, getHealth, getQueue, getTelemetryStatus, getScopes, getUsage, getWork, refreshProductScope, resolveAlert, sendAgyPrompt, sendOpenCodePrompt, submitAnswer, submitBeadAction, submitParkOrDefer, switchAgyAccount, triggerRefresh } from './api'
-import { useRoute, parseHash, routeHash, workspaceForRoute, STRATEGY_WORKSPACE, type Route } from './app/route'
+import { useRoute, parseHash, routeHash, workspaceForRoute, workspaceRouteFor, STRATEGY_WORKSPACE, type Route, type StrategySection } from './app/route'
+import { useWorkspaceConfig } from './hooks/useWorkspaceConfig'
+import { WorkspaceConfigBanner } from './shell/WorkspaceConfigBanner'
+import { WorkspacePanels } from './views/WorkspacePanels'
+import { orderedWorkspaces, workspaceById, workspaceConfigNeedsAttention, workspaceKindForRoute, workspaceShortcutTarget, hasWorkspaceChordPrefix, formatWorkspaceShortcut } from './workspaces/workspaceConfig'
 import { useAppearance, type Appearance } from './hooks/appearance'
 import { SCHEME_LABELS, SCHEMES } from './lib/schemes'
 import { ThemePicker } from './shell/ThemePicker'
@@ -249,7 +253,7 @@ export function App() {
   const [composerFocusTarget, setComposerFocusTarget] = useState<string | null>(null)
   const [sessionReturnOrigin, setSessionReturnOrigin] = useState<{ route: Route; scrollY: number; label: string } | null>(null)
   const gChordTimerRef = useRef<number | null>(null)
-  const gChordActiveRef = useRef(false)
+  const gChordActiveRef = useRef<string | null>(null)
   const routeRef = useRef(route)
   routeRef.current = route
   const [fleet, setFleet] = useState<FleetActivityResponse | null>(null)
@@ -291,6 +295,13 @@ export function App() {
   routeNameRef.current = route.name
   const workspaceId = workspaceForRoute(route)
   const workspaceCanvas = route.name === 'workspace' && route.workspace !== STRATEGY_WORKSPACE
+  const workspaceConfig = useWorkspaceConfig()
+  const { snapshot: workspaceSnapshot, reload: reloadWorkspaceConfig, undo: undoWorkspaceConfig } = workspaceConfig
+  const configuredWorkspaces = useMemo(() => orderedWorkspaces(workspaceSnapshot), [workspaceSnapshot])
+  const workspaceKind = workspaceKindForRoute(workspaceSnapshot, route)
+  const customWorkspace = route.name === 'workspace' && route.workspace !== 'execution' && route.workspace !== STRATEGY_WORKSPACE
+  const mainCanvasRoute = route.name === 'session' || (route.name === 'workspace' && route.workspace === 'execution')
+  const activeConfiguredWorkspace = route.name === 'workspace' ? workspaceById(workspaceSnapshot, route.workspace) : null
   const routeTabRef = useRef(route.name === 'fleet' ? route.tab || 'activity' : 'activity')
   routeTabRef.current = route.name === 'fleet' ? route.tab || 'activity' : 'activity'
   const [detail, setDetail] = useState<DetailResponse | null>(null)
@@ -392,6 +403,21 @@ export function App() {
     },
     [],
   )
+
+  const handleWorkspaceReload = useCallback(async () => {
+    const result = await reloadWorkspaceConfig()
+    if (result.stale) showToast(result.message || 'Workspace config changed. Refreshed to the latest snapshot.')
+    else if (!result.ok) showToast(result.message || 'Workspace config still has errors. Fix config.toml and reload.')
+    else showToast(result.warning || 'Workspace config reloaded.')
+  }, [reloadWorkspaceConfig, showToast])
+
+  const handleWorkspaceUndo = useCallback(async () => {
+    const result = await undoWorkspaceConfig()
+    if (result.stale) showToast(result.message || 'Workspace config changed. Refreshed to the latest snapshot.')
+    else if (result.undone === false) showToast(result.message || 'Nothing to undo.')
+    else if (result.undonePersisted === false) showToast(result.message || 'Workspace config undone in memory; could not write config.toml.')
+    else showToast(result.warning || 'Workspace config undone.')
+  }, [undoWorkspaceConfig, showToast])
 
   useEffect(() => {
     // Leaving this route inside the 5s undo window cancels the pending Defer / Not
@@ -1184,11 +1210,12 @@ export function App() {
     observer.observe(el)
     return () => observer.disconnect()
   }, [])
-  // The focused session: the slot the founder is in, on the Sessions route only. Its widget
-  // turns are read from the store the chat panes report to (sessions/sessionWidgetStore.ts),
-  // so the Right Rail's Stage follows a live turn as it arrives without the Inbox re-reading
-  // anything.
-  const focusedTarget = route.name === 'session' ? panes.slots[panes.activeSlot]?.targetName ?? null : null
+  const onSessionRoute = route.name === 'session' || workspaceCanvas
+  // The focused session: the slot the founder is in, on any session-bearing route (legacy
+  // Sessions or a workspace canvas). Its widget turns are read from the store the chat panes
+  // report to (sessions/sessionWidgetStore.ts), so the Right Rail's Stage follows a live
+  // turn as it arrives without the Inbox re-reading anything.
+  const focusedTarget = onSessionRoute ? panes.slots[panes.activeSlot]?.targetName ?? null : null
   // The session the Stage follows: the focused one, held still while a pointer press is in
   // progress (lib/pointerHold.ts). A press activates its pane on pointerdown; the Stage
   // switching before the click landed would reflow the rail under the pointer and the click
@@ -1217,7 +1244,6 @@ export function App() {
     () => (sidePaneArtifactId ? artifacts.find((a) => a.id === sidePaneArtifactId) ?? null : null),
     [sidePaneArtifactId, artifacts],
   )
-  const onSessionRoute = route.name === 'session' || workspaceCanvas
   // The focused session's label, as the Inbox names it.
   const activeSlot = panes.slots[panes.activeSlot] ?? null
   const focusedLabel = onSessionRoute ? stageTargetLabel(followedTarget, targets, activeSlot?.label) : ''
@@ -2430,7 +2456,9 @@ export function App() {
   const focusRex = useCallback(
     (target: string) => {
       void focusSession(target)
-        .then(({ data, status }) => showToast(String(data.message || (status < 400 ? 'Opened in Rex.' : 'Could not open Rex.'))))
+        .then(({ data, status }) =>
+          showToast(String(data.message || data.detail || (status < 400 ? 'Opened in Rex.' : 'Could not open Rex.'))),
+        )
         .catch(() => showToast('Rex is unavailable. Try again.'))
     },
     [showToast],
@@ -2745,7 +2773,7 @@ export function App() {
       if (workspaceCanvas) return
       if (route.name !== 'session') navigate({ name: 'session' })
     },
-    [panes, route.name, navigate],
+    [panes, route.name, navigate, workspaceCanvas],
   )
 
   // The Stage artifact's jump to the full-screen viewer: reading it marks it seen, and an
@@ -2905,16 +2933,7 @@ export function App() {
         return
       }
       // Slot model shortcuts: everything below is a reducer action.
-      if (mod && !e.shiftKey && !e.altKey && /^Digit[1-4]$/.test(e.code) && workspaceCanvas) {
-        // Cmd+1..4 on a workspace canvas: focus slot N, same as the session route.
-        const slot = Number(e.code.slice(5)) - 1
-        if (panes.onScreenSlot(slot)) {
-          e.preventDefault()
-          panes.setActiveIndex(slot)
-        }
-        return
-      }
-      if (mod && !e.shiftKey && !e.altKey && /^Digit[1-4]$/.test(e.code) && route.name === 'session') {
+      if (mod && !e.shiftKey && !e.altKey && /^Digit[1-4]$/.test(e.code) && onSessionRoute) {
         // Cmd+1..4: focus slot N. Browser tab switching only applies without a canvas.
         const slot = Number(e.code.slice(5)) - 1
         if (panes.onScreenSlot(slot)) {
@@ -2973,6 +2992,13 @@ export function App() {
         closeFeed()
         return
       }
+      // Configured workspace shortcuts (single combos such as Alt+7 or Cmd+Shift+K).
+      const shortcutWorkspace = workspaceShortcutTarget(workspaceSnapshot, e, false)
+      if (shortcutWorkspace && !inTextInput(e)) {
+        e.preventDefault()
+        navigate({ name: 'workspace', workspace: shortcutWorkspace.id })
+        return
+      }
       if (e.altKey && !mod && /^Digit[1-5]$/.test(e.code)) {
         const pick = rail.primaryLeads[Number(e.code.slice(5)) - 1]
         if (pick) {
@@ -2991,35 +3017,43 @@ export function App() {
         else navigate(r)
       }
       if (gChordActiveRef.current) {
-        gChordActiveRef.current = false
+        const activeChord = gChordActiveRef.current
+        gChordActiveRef.current = null
         if (gChordTimerRef.current) window.clearTimeout(gChordTimerRef.current)
-        if (key === 'h') {
-          go({ name: 'home' })
+        const chordWorkspace = workspaceShortcutTarget(workspaceSnapshot, e, activeChord)
+        if (chordWorkspace) {
+          go({ name: 'workspace', workspace: chordWorkspace.id })
           return
         }
-        if (key === 's') {
-          go({ name: 'session' })
-          return
-        }
-        if (key === 'f') {
-          go({ name: 'fleet' })
-          return
-        }
-        if (key === 'i') {
-          go({ name: 'issues', filter: 'active' })
-          return
-        }
-        if (key === 'g') {
-          go({ name: 'strategy' })
-          return
+        if (activeChord === 'g') {
+          if (key === 'h') {
+            go({ name: 'home' })
+            return
+          }
+          if (key === 's') {
+            go({ name: 'session' })
+            return
+          }
+          if (key === 'f') {
+            go({ name: 'fleet' })
+            return
+          }
+          if (key === 'i') {
+            go({ name: 'issues', filter: 'active' })
+            return
+          }
+          if (key === 'g') {
+            go({ name: 'strategy' })
+            return
+          }
         }
       }
-      if (e.key === 'g') {
+      if (e.key === 'g' || hasWorkspaceChordPrefix(workspaceSnapshot, e.key)) {
         e.preventDefault()
-        gChordActiveRef.current = true
+        gChordActiveRef.current = e.key.toLowerCase()
         if (gChordTimerRef.current) window.clearTimeout(gChordTimerRef.current)
         gChordTimerRef.current = window.setTimeout(() => {
-          gChordActiveRef.current = false
+          gChordActiveRef.current = null
         }, 900)
         return
       }
@@ -3068,7 +3102,7 @@ export function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [panes, rail.primaryLeads, route.name, selectedItem, navigate, openSession, toggleAgy, sync, copyId, cycleFocusArea, toast, jumpNextAttention, closeFeed, railOverlay, railDocked, restoreRailWidth, openSettings])
+  }, [panes, rail.primaryLeads, route.name, selectedItem, navigate, openSession, toggleAgy, sync, copyId, cycleFocusArea, toast, jumpNextAttention, closeFeed, railOverlay, railDocked, restoreRailWidth, openSettings, workspaceCanvas, onSessionRoute, workspaceSnapshot])
 
   // ---- palette ----
   // Native browser/PWA window actions: the OS owns placement (top/bottom, monitor),
@@ -3102,6 +3136,19 @@ export function App() {
     ]
     for (const v of viewRoutes) {
       items.push({ id: v.id, group: 'Go to', label: v.label, shortcut: v.shortcut, icon: v.icon, run: () => navigate(v.route) })
+    }
+    for (const ws of configuredWorkspaces) {
+      if (ws.id === 'execution' || ws.id === 'strategy') continue
+      items.push({
+        id: `workspace:${ws.id}`,
+        group: 'Go to',
+        label: `Workspace · ${ws.title || ws.id}`,
+        sub: ws.id,
+        shortcut: ws.shortcut ? formatWorkspaceShortcut(ws.shortcut) : undefined,
+        keywords: `workspace ${ws.id} ${ws.title || ''}`,
+        icon: <LayoutGrid size={14} />,
+        run: () => navigate({ name: 'workspace', workspace: ws.id }),
+      })
     }
     items.push({
       id: 'window:execution',
@@ -3281,12 +3328,13 @@ export function App() {
       items.push(...pane)
     }
     return items
-  }, [needs, model, notifications.unreadAgy, navigate, openAsk, openSession, sync, restartable, opencodeDown, panes, copyId, openDiscussion, scopes?.products, board?.leads, appearance.scheme, handleAppearanceChange, openSettings])
+  }, [needs, model, notifications.unreadAgy, navigate, openAsk, openSession, sync, restartable, opencodeDown, panes, copyId, openDiscussion, scopes?.products, board?.leads, appearance.scheme, handleAppearanceChange, openSettings, configuredWorkspaces])
 
   // ---- render ----
   const loading = !board && !loadError
   const sidebarProps = {
     route,
+    workspaces: configuredWorkspaces,
     alerts,
     onNavigate: (r: Route) => {
       setSessionReturnOrigin(null)
@@ -3578,6 +3626,62 @@ export function App() {
     setDraftQueuedForArtifactId(null)
     sidePaneRouteRef.current = null
   }
+  const renderSessionCanvas = (visible: boolean) => (
+    <ComposerContext.Provider value={composerBridge}>
+      <SessionCanvas
+        model={model}
+        panes={panes}
+        available={available}
+        opencodeDown={opencodeDown}
+        onRestartOpencode={onRestartOpencode}
+        visible={visible}
+        workspace={workspaceId}
+        isPhone={isPhone}
+        singlePane={sidePaneSingleSession}
+        widgetsPresentation={stageChipMode ? 'chip' : 'inline'}
+        onOpenStageWidgets={openStageWidgets}
+        onHome={() => navigate({ name: 'home' })}
+        returnOrigin={sessionReturnOrigin ? { label: sessionReturnOrigin.label } : null}
+        onReturnBack={returnFromSession}
+        needsCount={needs.length}
+        alertsCount={blockerAlertsCount}
+        unreadFeed={hasUnreadFeed}
+        unreadTargets={notifications.unreadTargets}
+        unreadAgy={notifications.unreadAgy}
+        onOpenSessions={() => setSheetOpen(true)}
+        onToggleFeed={() => toggleFeed()}
+        onNeeds={() => navigate({ name: 'needs' })}
+        notificationsEnabled={notifications.browserEnabled}
+        chimeEnabled={notifications.chimeEnabled}
+        webPush={webPush}
+        onToggleNotifications={() => void notifications.toggleBrowserNotifications()}
+        onToggleChime={notifications.toggleChime}
+        refreshing={globalRefreshing}
+        onRefresh={(shiftKey) => void handleGlobalRefresh(shiftKey)}
+        registerRefresher={registerPaneRefresher}
+        onSearch={openSearch}
+        onSettings={openSettings}
+        onDiscuss={(targetName) => {
+          const repo = resolveRepoShortNameForItem({ repo: '', lead: targetName, products: scopes?.products, leads: board?.leads })
+          openDiscussion({ role: 'agy', repo, leadName: targetName, chips: [] })
+        }}
+        onCopyId={copyId}
+        appearance={appearance}
+        onAppearanceChange={handleAppearanceChange}
+        onHandoff={(draft) => {
+          setHandoffDraft(draft)
+          setAgyTaskOpen(true)
+        }}
+      />
+    </ComposerContext.Provider>
+  )
+  const renderStrategyPanel = (section: StrategySection, topicId?: string) => (
+    <StrategyView
+      section={section}
+      topicId={topicId}
+      onNavigate={(next) => navigate(workspaceRouteFor(route, next))}
+    />
+  )
   let view: React.ReactNode = null
   if (route.name === 'home' || route.name === 'needs')
     view = (
@@ -3733,15 +3837,31 @@ export function App() {
       />
     )
   else if (route.name === 'strategy' || (route.name === 'workspace' && route.workspace === STRATEGY_WORKSPACE))
-    view = (
-      <StrategyView
-        section={route.section || 'overview'}
+    view = renderStrategyPanel(route.section || 'overview', route.topicId)
+  else if (customWorkspace) {
+    view = activeConfiguredWorkspace ? (
+      <WorkspacePanels
+        workspace={activeConfiguredWorkspace}
+        groups={workspaceSnapshot?.groups || {}}
         topicId={route.topicId}
-        onNavigate={navigate}
+        renderSessions={() => renderSessionCanvas(true)}
+        renderStrategy={renderStrategyPanel}
+        onOpenRoute={(next) => navigate(next)}
       />
+    ) : (
+      <div
+        data-testid="workspace-missing"
+        className="flex h-full min-h-0 flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-xs text-muted-foreground"
+      >
+        <p className="text-sm font-semibold text-foreground">
+          {workspaceConfig.loading ? 'Loading workspace…' : `Workspace "${route.workspace}" is not configured.`}
+        </p>
+        {!workspaceConfig.loading && <p>Add a [workspaces.{route.workspace}] table in config.toml and save.</p>}
+      </div>
     )
+  }
 
-  const phoneTopBar = isPhone && !onSessionRoute && !(route.name === 'needs' && routeAskId)
+  const phoneTopBar = isPhone && !mainCanvasRoute && !(route.name === 'needs' && routeAskId)
 
   return (
     <div
@@ -3801,6 +3921,14 @@ export function App() {
             </button>
           </div>
         )}
+        {workspaceSnapshot && workspaceConfigNeedsAttention(workspaceSnapshot) && (
+          <WorkspaceConfigBanner
+            snapshot={workspaceSnapshot}
+            busy={workspaceConfig.busy}
+            onReload={() => void handleWorkspaceReload()}
+            onUndo={() => void handleWorkspaceUndo()}
+          />
+        )}
         {loadError && (
           <div className="flex shrink-0 items-center gap-3 border-b border-[var(--risk-border)] bg-[var(--risk-bg)] px-4 py-2 text-[11px] text-foreground" role="alert">
             {loadError === UNREACHABLE ? "Amaryl isn't answering. Retrying every few seconds…" : `Could not load: ${loadError}`}
@@ -3829,58 +3957,14 @@ export function App() {
         <div className="am-stage flex min-h-0 min-w-0 flex-1" ref={workspaceRef} data-artifact-pane={sidePaneManifest ? 'true' : undefined}>
           {/* On a phone the Artifact pane is the whole screen, so nothing else shows under
               it: the view and the session both stand down until the pane closes. */}
-        <div className="am-view" hidden={onSessionRoute || sidePaneTakesOver}>
+        <div className="am-view" hidden={mainCanvasRoute || sidePaneTakesOver}>
           {view}
         </div>
-        <div className="am-canvas" hidden={!onSessionRoute || sidePaneTakesOver}>
-          <ComposerContext.Provider value={composerBridge}>
-            <SessionCanvas
-              model={model}
-              panes={panes}
-              available={available}
-              opencodeDown={opencodeDown}
-              onRestartOpencode={onRestartOpencode}
-              visible={onSessionRoute}
-              workspace={workspaceId}
-              isPhone={isPhone}
-              singlePane={sidePaneSingleSession}
-              widgetsPresentation={stageChipMode ? 'chip' : 'inline'}
-              onOpenStageWidgets={openStageWidgets}
-              onHome={() => navigate({ name: 'home' })}
-              returnOrigin={sessionReturnOrigin ? { label: sessionReturnOrigin.label } : null}
-              onReturnBack={returnFromSession}
-              needsCount={needs.length}
-              alertsCount={blockerAlertsCount}
-              unreadFeed={hasUnreadFeed}
-              unreadTargets={notifications.unreadTargets}
-              unreadAgy={notifications.unreadAgy}
-              onOpenSessions={() => setSheetOpen(true)}
-              onToggleFeed={() => toggleFeed()}
-              onNeeds={() => navigate({ name: 'needs' })}
-              notificationsEnabled={notifications.browserEnabled}
-              chimeEnabled={notifications.chimeEnabled}
-              webPush={webPush}
-              onToggleNotifications={() => void notifications.toggleBrowserNotifications()}
-              onToggleChime={notifications.toggleChime}
-              refreshing={globalRefreshing}
-              onRefresh={(shiftKey) => void handleGlobalRefresh(shiftKey)}
-              registerRefresher={registerPaneRefresher}
-              onSearch={openSearch}
-              onSettings={openSettings}
-              onDiscuss={(targetName) => {
-                const repo = resolveRepoShortNameForItem({ repo: '', lead: targetName, products: scopes?.products, leads: board?.leads })
-                openDiscussion({ role: 'agy', repo, leadName: targetName, chips: [] })
-              }}
-              onCopyId={copyId}
-              appearance={appearance}
-              onAppearanceChange={handleAppearanceChange}
-              onHandoff={(draft) => {
-                setHandoffDraft(draft)
-                setAgyTaskOpen(true)
-              }}
-            />
-          </ComposerContext.Provider>
-        </div>
+        {!customWorkspace && (
+          <div className="am-canvas" hidden={!mainCanvasRoute || sidePaneTakesOver}>
+            {renderSessionCanvas(mainCanvasRoute)}
+          </div>
+        )}
 
         {sidePaneManifest && (
           <ArtifactSidePane
@@ -3923,6 +4007,7 @@ export function App() {
         {isPhone && (
           <TabBar
             route={route}
+            workspaceKind={workspaceKind}
             needsCount={needs.length}
             triageCount={sidebarProps.triageCount}
             unreadSessionsCount={notifications.unreadSessionsCount}

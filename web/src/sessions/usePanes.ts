@@ -23,7 +23,6 @@ import {
 import {
   decideTier,
   defaultProfile,
-  defaultProfiles,
   DEFAULT_WORKSPACE_ID,
   migrateProfiles,
   migrateWorkspaceProfiles,
@@ -33,14 +32,15 @@ import {
   PROFILES_KEY,
   resetProfile,
   serializeProfiles,
+  serializeWorkspaceProfiles,
   TIER_SETTLE_MS,
   tierForWidth,
   withProfile,
   WORKSPACE_PROFILES_KEY,
-  workspaceProfilesFor,
   type LayoutTier,
   type PendingTier,
   type ProfilesDoc,
+  type WorkspaceProfilesDoc,
 } from './layoutProfiles.ts'
 import {
   FLASH_MS,
@@ -68,6 +68,17 @@ import {
   type PaneState,
   type SessionModel,
 } from './model'
+
+/** Apply the desktop distinct-column preset the first time a workspace boots on this device. */
+function withWorkspaceDefaultThemes(profiles: ProfilesDoc): ProfilesDoc {
+  if (hasExplicitScheme()) return profiles
+  let next = profiles
+  for (const desktopTier of ['ultrawide', 'laptop'] as const) {
+    const themed = applyDefaultColumnThemes(next.profiles[desktopTier], true)
+    if (themed !== next.profiles[desktopTier]) next = withProfile(next, desktopTier, themed)
+  }
+  return next
+}
 
 /** Pad a short slot list to MAX_SLOTS so positions stay stable. */
 export function padSlots(slots: PaneSlot[]): PaneSlot[] {
@@ -209,13 +220,7 @@ export function usePanes(
     )
     // Desktop tiers default to distinct column themes when this device has no explicit
     // global scheme stored. Phone and single-slot layouts never take the preset.
-    let profiles = workspaceBoot.profiles
-    if (!hasExplicitScheme()) {
-      for (const desktopTier of ['ultrawide', 'laptop'] as const) {
-        const themed = applyDefaultColumnThemes(profiles.profiles[desktopTier], true)
-        if (themed !== profiles.profiles[desktopTier]) profiles = withProfile(profiles, desktopTier, themed)
-      }
-    }
+    const profiles = withWorkspaceDefaultThemes(workspaceBoot.profiles)
     return { profiles, workspace: workspaceBoot.workspace, tier: tierForWidth(bootWidth()) }
   })
   const [state, setState] = useState<SlotState>(() => initialSlotState(booted.profiles.profiles[booted.tier]))
@@ -266,23 +271,46 @@ export function usePanes(
 
   // Navigating to another workspace loads that workspace's own layout; the workspace
   // being left saves its final layout first. Focus, navigation and undo stay per window.
+  // A workspace booting for the first time is seeded through migrateWorkspaceProfiles:
+  // execution inherits the legacy single-workspace layout even when this window opened
+  // on another workspace first (so switching never overwrites it with blank defaults).
   useEffect(() => {
     if (workspaceId === activeWorkspaceRef.current) return
+    const flat = read(SLOTS_KEY)
+    const legacy = flat == null ? migrateLayout(read) : null
+    const legacyProfiles = migrateProfiles(flat, read(PROFILES_KEY), bootWidth(), legacy ?? undefined)
+    let mergedDoc: WorkspaceProfilesDoc | null = null
     try {
-      const merged = persistWorkspaceProfiles(window.localStorage, activeWorkspaceRef.current, profilesRef.current)
-      const nextProfiles = workspaceProfilesFor(merged, workspaceId)
-      activeWorkspaceRef.current = workspaceId
-      setActiveWorkspace(workspaceId)
-      setProfiles(nextProfiles)
-      setState(initialSlotState(nextProfiles.profiles[tierRef.current]))
+      mergedDoc = persistWorkspaceProfiles(window.localStorage, activeWorkspaceRef.current, profilesRef.current)
     } catch {
-      /* storage unavailable: switch in memory to defaults */
-      const nextProfiles = defaultProfiles()
-      activeWorkspaceRef.current = workspaceId
-      setActiveWorkspace(workspaceId)
-      setProfiles(nextProfiles)
-      setState(initialSlotState(nextProfiles.profiles[tierRef.current]))
+      /* storage unavailable: migrate in memory and fall through */
+      mergedDoc = null
     }
+    let hadEntry = false
+    if (mergedDoc) {
+      hadEntry = Boolean(mergedDoc.workspaces[workspaceId])
+    } else {
+      try {
+        const raw = read(WORKSPACE_PROFILES_KEY)
+        const parsed = raw ? (JSON.parse(raw) as { workspaces?: Record<string, unknown> }) : null
+        hadEntry = Boolean(parsed?.workspaces && Object.prototype.hasOwnProperty.call(parsed.workspaces, workspaceId))
+      } catch {
+        hadEntry = false
+      }
+    }
+    const boot = migrateWorkspaceProfiles(
+      workspaceId,
+      serializeProfiles(legacyProfiles),
+      mergedDoc ? serializeWorkspaceProfiles(mergedDoc) : read(WORKSPACE_PROFILES_KEY),
+      bootWidth(),
+      flat,
+      legacy ?? undefined,
+    )
+    const nextProfiles = hadEntry ? boot.profiles : withWorkspaceDefaultThemes(boot.profiles)
+    activeWorkspaceRef.current = workspaceId
+    setActiveWorkspace(workspaceId)
+    setProfiles(nextProfiles)
+    setState(initialSlotState(nextProfiles.profiles[tierRef.current]))
   }, [workspaceId])
 
   // ---- Tier switching ------------------------------------------------------------

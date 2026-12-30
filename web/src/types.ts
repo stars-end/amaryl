@@ -2737,3 +2737,80 @@ export interface StrategyIndexResponse {
   warnings?: string[]
   [key: string]: unknown
 }
+
+export interface WorkspacePanelConfigDto {
+  id: string
+  kind: string
+  title: string
+  target: string
+  group: string
+  order: number
+}
+
+export interface WorkspaceConfigDto {
+  id: string
+  title: string
+  kind: string
+  shortcut: string
+  order: number
+  groups: string[]
+  panels: WorkspacePanelConfigDto[]
+}
+
+export interface WorkspaceGroupDto {
+  id: string
+  title: string
+  order: number
+  panels: string[]
+}
+
+export interface WorkspaceParticipantDto {
+  id: string
+  kind: string
+  display: string
+  role: string
+  lead: string
+  target: string
+  workspace: string
+  aliases: string[]
+}
+
+export interface WorkspaceConfigErrorDto {
+  code?: string
+  message?: string
+  path?: string
+}
+
+export interface WorkspaceConfigPlaceholderDto {
+  id?: string
+  kind?: string
+  title?: string
+  message?: string
+  path?: string
+  action?: string
+}
+
+export interface WorkspaceSnapshotResponse {
+  ok: boolean
+  source?: string
+  revision: string
+  observed_at?: string
+  config_path?: string
+  reload_target_seconds?: number
+  stale?: boolean
+  errors?: WorkspaceConfigErrorDto[]
+  placeholders?: WorkspaceConfigPlaceholderDto[]
+  workspaces: Record<string, WorkspaceConfigDto>
+  workspace_order?: string[]
+  groups: Record<string, WorkspaceGroupDto>
+  participants?: Record<string, WorkspaceParticipantDto>
+  targets?: Record<string, { kind?: string }>
+  history_depth?: number
+  last_reload_ms?: number
+  last_reload_at?: string
+  undone?: boolean
+  undone_persisted?: boolean
+  warning?: string
+  detail?: string
+  [key: string]: unknown
+}

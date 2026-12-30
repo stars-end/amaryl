@@ -131,6 +131,26 @@ export function parseHash(hash: string): Route {
   }
 }
 
+/**
+ * Keep StrategyView's section tabs inside the directly addressable Strategy
+ * workspace window (#/w/strategy/*) instead of jumping out to #/strategy/*.
+ */
+export function workspaceRouteFor(current: Route, next: Route): Route {
+  if (
+    current.name === 'workspace' &&
+    current.workspace === STRATEGY_WORKSPACE &&
+    next.name === 'strategy'
+  ) {
+    return {
+      name: 'workspace',
+      workspace: STRATEGY_WORKSPACE,
+      ...(next.section ? { section: next.section } : {}),
+      ...(next.topicId ? { topicId: next.topicId } : {}),
+    }
+  }
+  return next
+}
+
 export function routeHash(route: Route): string {
   switch (route.name) {
     case 'needs':

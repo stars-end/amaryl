@@ -165,7 +165,16 @@ export function useSessionNotifications(
       storage = null
     }
     if (external && !claimNotificationDelivery(claimTag, Date.now(), storage, ownerIdRef.current)) {
-      // Another window already delivered this external notification; stay quiet here.
+      // Another window already delivered this external notification/chime. Suppress
+      // only that duplicate; the local in-app toast is not shared state.
+      if (decision.channel === 'toast') {
+        onToast(decision.toastText, {
+          action: {
+            label: decision.actionLabel,
+            onClick: jump,
+          },
+        })
+      }
       return
     }
 
@@ -182,7 +191,8 @@ export function useSessionNotifications(
           })
           n.onclick = () => {
             // Only focus after the founder clicks the OS notification; SSE arrival never steals focus.
-            if (typeof document !== 'undefined' && document.hidden) window.focus()
+            // A visible-but-unfocused desktop window must still come forward on click.
+            window.focus()
             jump()
             n.close()
           }
