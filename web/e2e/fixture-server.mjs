@@ -124,16 +124,16 @@ const agoMin = (m) => new Date(Date.now() - m * 60_000).toISOString()
  */
 export const WORKERS = {
   'lumen-park': [
-    { session_id: 'w_lp_1', bead: 'fx-201', title: 'worker fx-201', active: true, session_url: '/session/w_lp_1', updated_at: agoMin(47), worker_host: 'lab-1', worker_backend: 'opencode' },
+    { session_id: 'w_lp_1', bead: 'fx-201', title: 'worker fx-201', active: true, session_url: '/session/w_lp_1', updated_at: agoMin(47), worker_host: 'lab-1', worker_backend: 'opencode', provider_wait: true },
     { session_id: 'w_lp_2', bead: 'fx-202', title: 'worker fx-202', active: false, session_url: '/session/w_lp_2', updated_at: agoMin(310), worker_state: 'exited' },
   ],
   'quill-ferry': [
-    { session_id: 'w_qf_1', bead: 'fx-211', title: 'worker fx-211', active: true, session_url: '/session/w_qf_1', updated_at: agoMin(12), worker_host: 'lab-1', worker_backend: 'opencode' },
-    { session_id: 'w_qf_2', bead: 'fx-212', title: 'worker fx-212', active: true, session_url: '/session/w_qf_2', updated_at: agoMin(133), worker_host: 'lab-2', worker_backend: 'opencode' },
-    { session_id: 'w_qf_3', bead: 'fx-213', title: 'worker fx-213', active: true, needs_attention: 'permission', session_url: '/session/w_qf_3', updated_at: agoMin(5), worker_host: 'lab-2', worker_backend: 'opencode' },
+    { session_id: 'w_qf_1', bead: 'fx-211', title: 'worker fx-211', active: true, session_url: '/session/w_qf_1', updated_at: agoMin(12), worker_host: 'lab-1', worker_backend: 'opencode', running_tests: true },
+    { session_id: 'w_qf_2', bead: 'fx-212', title: 'worker fx-212', active: true, session_url: '/session/w_qf_2', updated_at: agoMin(133), worker_host: 'lab-2', worker_backend: 'opencode', investigating: true },
+    { session_id: 'w_qf_3', bead: 'fx-213', title: 'worker fx-213', active: true, needs_attention: 'permission', waiting_on: 'ci', session_url: '/session/w_qf_3', updated_at: agoMin(5), worker_host: 'lab-2', worker_backend: 'opencode' },
   ],
   'orchid-bay': [
-    { session_id: 'w_ob_1', bead: 'fx-221', title: 'worker fx-221', active: true, session_url: '/session/w_ob_1', updated_at: agoMin(26), worker_host: 'lab-3', worker_backend: 'opencode' },
+    { session_id: 'w_ob_1', bead: 'fx-221', title: 'worker fx-221', active: true, session_url: '/session/w_ob_1', updated_at: agoMin(26), last_progress_at: agoMin(1), worker_host: 'lab-3', worker_backend: 'opencode' },
     { session_id: 'w_ob_2', bead: 'fx-222', title: 'worker fx-222', active: false, session_url: '/session/w_ob_2', updated_at: agoMin(1900), worker_state: 'failed' },
   ],
   'sable-ridge': [
@@ -151,6 +151,10 @@ const ISSUE_TITLES = {
   'fx-221': 'Add a fixture health probe',
   'fx-222': 'Failed fixture migration',
   'fx-231': 'Fixture question for the founder',
+  'fx-241': 'Approve fixture rollout',
+  'fx-242': 'Unblock fixture migration',
+  'fx-243': 'Ship fixture health probe',
+  'fx-244': 'Merge fixture retry path',
 }
 
 const now = () => new Date().toISOString()
@@ -160,20 +164,27 @@ const fixtureLanes = [
   {
     lane: 'lumen-park',
     in_flight: [{ why: 'fixture', at: agoMin(20), issue: { id: 'fx-201', title: ISSUE_TITLES['fx-201'], status: 'in_progress', priority: 2 } }],
-    stuck: [],
+    stuck: [
+      { why: 'waiting on you', at: null, issue: { id: 'fx-241', title: ISSUE_TITLES['fx-241'], status: 'blocked', priority: 1, needs_founder: true } },
+    ],
     shipped: [],
   },
   {
     lane: 'quill-ferry',
     in_flight: [{ why: 'fixture', at: agoMin(30), issue: { id: 'fx-211', title: ISSUE_TITLES['fx-211'], status: 'in_progress', priority: 1 } }],
-    stuck: [],
+    stuck: [
+      { why: 'blocked on dependency', at: agoMin(25), issue: { id: 'fx-242', title: ISSUE_TITLES['fx-242'], status: 'blocked', priority: 2 } },
+      { why: 'ci failing', at: agoMin(15), issue: { id: 'fx-244', title: ISSUE_TITLES['fx-244'], status: 'review', priority: 2, pr_number: 43, pr_url: 'https://example.com/fixtures/pr/43' } },
+    ],
     shipped: [],
   },
   {
     lane: 'orchid-bay',
     in_flight: [{ why: 'fixture', at: agoMin(40), issue: { id: 'fx-212', title: ISSUE_TITLES['fx-212'], status: 'in_progress', priority: 1 } }],
     stuck: [],
-    shipped: [],
+    shipped: [
+      { why: 'merged', at: agoMin(60), issue: { id: 'fx-243', title: ISSUE_TITLES['fx-243'], status: 'closed', priority: 1 } },
+    ],
   },
 ]
 
@@ -2806,6 +2817,27 @@ const evalsFixture = () => {
     window: '7d',
     generated_at: '2030-06-15T16:00:00Z',
     cached: false,
+    policy: {
+      source_revision: 'fixture-policy-rev-7',
+      experimental_arm: 'fixture-arm-b',
+      source: 'summary',
+      available: true,
+    },
+    policy_economics: {
+      cost_per_accepted_outcome: 2.5,
+      accepted_outcomes_per_worker_hour: 1.5,
+      total_requests_per_outcome: 4.25,
+      inputs: {
+        accepted_outcomes: 25,
+        total_cost_usd: 62.5,
+        worker_cost_usd: 40.0,
+        total_requests: 106,
+        worker_hours: 16.6667,
+        unfinalized: false,
+        lead_attribution_ambiguous: false,
+      },
+      blocked_reason: null,
+    },
     sources: {
       ledger: { configured: true, path: '/fixtures/evals-ledger.jsonl', row_count: 30, total_rows: 30 },
       summary: { configured: true, used: true, path: '/fixtures/evals-summary.json', schema_version: 2, generated_at: '2030-06-15T15:00:00Z', fallback_reason: null },

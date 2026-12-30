@@ -510,6 +510,7 @@ def _fetch_loopback_inventory_status(
                     worktree = str(loc.get("directory") or "").strip()
                 updated = int(t.get("updated") or t.get("created") or 0)
                 updated_at = _epoch_to_iso(updated)
+                busy_at = _epoch_to_iso(int(t.get("busy") or 0)) if t.get("busy") else ""
                 active = sid in active_ids
                 att = attention_by_sid.get(sid)
                 needs_attention = att["kind"] if att else ""
@@ -528,6 +529,8 @@ def _fetch_loopback_inventory_status(
                     "active": active,
                     "updated": updated,
                     "updated_at": updated_at,
+                    "last_progress_at": updated_at,
+                    "busy_at": busy_at,
                     "needs_attention": needs_attention,
                     "attention_summary": attention_summary,
                 }
@@ -543,6 +546,8 @@ def _fetch_loopback_inventory_status(
                         "active": active,
                         "updated": updated,
                         "updated_at": updated_at,
+                        "last_progress_at": updated_at,
+                        "busy_at": busy_at,
                         "needs_attention": needs_attention,
                         "attention_summary": attention_summary,
                     })
@@ -788,6 +793,7 @@ def _collect_host_workers(
             "active": bool(s.get("active")),
             "updated": int(s.get("updated") or 0),
             "updated_at": str(s.get("updated_at") or ""),
+            "last_progress_at": str(s.get("last_progress_at") or s.get("updated_at") or ""),
             "needs_attention": str(s.get("needs_attention") or ""),
             "attention_summary": str(s.get("attention_summary") or ""),
             "remote": True,

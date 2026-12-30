@@ -23,6 +23,119 @@ const STALLED_STATES: ReadonlySet<string> = new Set(['stalled', 'stuck', 'failed
 
 export type WorkerRowState = 'running' | 'needs-you' | 'failed' | 'done'
 
+/** Live worker-slot disposition derived from runtime evidence, never a manually maintained flag. */
+export type WorkerCapacityState =
+  | 'producing_work'
+  | 'waiting_for_provider'
+  | 'running_tests'
+  | 'waiting_external'
+  | 'investigating'
+  | 'recovering'
+  | 'stalled'
+  | 'unknown'
+
+export const CAPACITY_STATE_ORDER: WorkerCapacityState[] = [
+  'producing_work',
+  'waiting_for_provider',
+  'running_tests',
+  'waiting_external',
+  'investigating',
+  'recovering',
+  'stalled',
+  'unknown',
+]
+
+export const CAPACITY_STATE_LABELS: Record<WorkerCapacityState, string> = {
+  producing_work: 'producing',
+  waiting_for_provider: 'waiting on provider',
+  running_tests: 'running tests',
+  waiting_external: 'waiting external',
+  investigating: 'investigating',
+  recovering: 'recovering',
+  stalled: 'stalled',
+  unknown: 'unknown',
+}
+
+/** A live worker with no progress for this long is surfaced as stalled. */
+export const STALE_WORKER_MS = 10 * 60_000
+
+const TEST_TOOL_RE = /\b(test|tests|pytest|vitest|jest|build|validate|typecheck|lint)\b/i
+const INVESTIGATE_TOOL_RE = /\b(read|grep|search|glob|find|list|inspect|cat|rg)\b/i
+const STALLED_CAPACITY_STATES: ReadonlySet<string> = new Set(['stalled', 'stuck', 'failed', 'error', 'exited'])
+
+/**
+ * Evidence-derived slot disposition. Explicit runtime signals (provider wait / TTFT,
+ * running test tool, CI/dependency wait, investigation tool, recovery phase, stall state)
+ * win; an active worker with recent progress evidence is producing work; everything else
+ * stays unknown instead of guessing.
+ */
+export function deriveWorkerCapacity(w: WorkerSession, nowMs: number): WorkerCapacityState {
+  const phase = String(w.phase || '').trim().toLowerCase()
+  const activity = String(w.activity || '').trim().toLowerCase()
+  const lastTool = String(w.last_tool || '').trim().toLowerCase()
+  const workerState = String(w.worker_state || '').trim().toLowerCase()
+  const waitingOn = String(w.waiting_on || '').trim().toLowerCase()
+  const attention = String(w.needs_attention || '').trim().toLowerCase()
+  const active = w.active === true
+  if (
+    w.running_tests === true ||
+    activity === 'running_tests' ||
+    phase === 'running_tests' ||
+    TEST_TOOL_RE.test(lastTool)
+  ) {
+    return 'running_tests'
+  }
+  if (
+    w.provider_wait === true ||
+    activity === 'waiting_for_provider' ||
+    phase === 'waiting_for_provider' ||
+    (w.in_flight_inference === true && typeof w.ttft_ms === 'number' && w.ttft_ms >= 5000)
+  ) {
+    return 'waiting_for_provider'
+  }
+  if (
+    w.waiting_external === true ||
+    activity === 'waiting_external' ||
+    phase === 'waiting_external' ||
+    waitingOn === 'ci' ||
+    waitingOn === 'dependency' ||
+    waitingOn === 'merge' ||
+    attention === 'permission' ||
+    attention === 'question'
+  ) {
+    return 'waiting_external'
+  }
+  if (
+    w.recovering === true ||
+    phase === 'recovering' ||
+    workerState === 'recovering' ||
+    workerState === 'restarting'
+  ) {
+    return 'recovering'
+  }
+  if (
+    w.investigating === true ||
+    phase === 'investigating' ||
+    activity === 'investigating' ||
+    INVESTIGATE_TOOL_RE.test(lastTool)
+  ) {
+    return 'investigating'
+  }
+  if (w.stalled === true || STALLED_CAPACITY_STATES.has(workerState) || phase === 'stalled') {
+    return 'stalled'
+  }
+  const progressIso = w.last_progress_at || w.updated_at
+  const progressMs = progressIso ? Date.parse(progressIso) : NaN
+  if (active && Number.isFinite(progressMs)) {
+    if (nowMs - progressMs >= STALE_WORKER_MS) return 'stalled'
+    return 'producing_work'
+  }
+  if (active && (activity === 'producing_work' || phase === 'producing_work' || activity === 'coding')) {
+    return 'producing_work'
+  }
+  return 'unknown'
+}
+
 export interface ActiveWorkerRow {
   /** `worker:<session_id>`: the key a pane opens under. */
   key: string
@@ -45,6 +158,9 @@ export interface ActiveWorkerRow {
   /** What to show after the label: permission / question / the worker state. */
   note: string
   state: WorkerRowState
+  /** Live evidence-derived capacity disposition (producing / provider wait / tests / ...). */
+  capacityState: WorkerCapacityState
+  capacityLabel: string
   url: string
   /** The lead target the worker hangs under, for a pane title. */
   ownerTarget?: string
@@ -83,6 +199,10 @@ export interface ActiveWorkersModel {
   unreachableHosts: string[]
   /** One-line health summary: `5 workers · all healthy` / `5 workers · 2 need attention`. */
   summaryText: string
+  /** Slot-level breakdown of live capacity states, in display order; only states with a count. */
+  capacityBreakdown: Array<{ state: WorkerCapacityState; label: string; count: number }>
+  /** Compact one-line breakdown: `2 producing · 1 waiting on provider`. */
+  capacitySummaryText: string
 }
 
 /** `12m`, `2h 30m`, `1d 2h`; '' without a parseable timestamp. */
@@ -163,6 +283,7 @@ export function buildActiveWorkers(
       ADHOC_BUCKET
     const target = owner || pool
     const state = rowState(w)
+    const capacityState = deriveWorkerCapacity(w, input.nowMs)
     const bead = String(w.bead || '').trim()
     const raw = (w.title.replace(/^worker\s+/i, '') || bead || w.session_id).trim()
     const label = (bead && input.issueTitle(bead)) || raw
@@ -180,6 +301,8 @@ export function buildActiveWorkers(
       needsAttention: needsAttention(w, state),
       note: noteFor(w, state),
       state,
+      capacityState,
+      capacityLabel: CAPACITY_STATE_LABELS[capacityState],
       url: w.session_url,
       ...(owner ? { ownerTarget: owner.target_name } : {}),
     }
@@ -213,6 +336,13 @@ export function buildActiveWorkers(
 
   const attention = running.filter((r) => r.needsAttention)
   const unreachableHosts = unreachablePoolHosts(input.workerPool)
+  const capacityCounts = new Map<WorkerCapacityState, number>()
+  for (const r of running) capacityCounts.set(r.capacityState, (capacityCounts.get(r.capacityState) ?? 0) + 1)
+  const capacityBreakdown = CAPACITY_STATE_ORDER.filter((state) => (capacityCounts.get(state) ?? 0) > 0).map((state) => ({
+    state,
+    label: CAPACITY_STATE_LABELS[state],
+    count: capacityCounts.get(state) ?? 0,
+  }))
   return {
     running,
     recent: recent.slice(0, RECENT_LIMIT),
@@ -223,6 +353,8 @@ export function buildActiveWorkers(
     attention,
     unreachableHosts,
     summaryText: workerSummary(running.length, attention.length, unreachableHosts),
+    capacityBreakdown,
+    capacitySummaryText: capacityBreakdown.map((c) => `${c.count} ${c.label}`).join(' · '),
   }
 }
 

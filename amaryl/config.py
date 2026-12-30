@@ -327,6 +327,9 @@ class BoardConfig:
     evals_magpie_routing_dir: Path | None = None
     evals_ledger_path: Path | None = None
     evals_cache_ttl_seconds: int = 120
+    # Optional policy provenance labels (existing [evals] config authority; never a second source of truth).
+    evals_policy_source_revision: str | None = None
+    evals_experimental_arm: str | None = None
 
     # Live Product Scopes ([scopes] in config.toml).
     scopes_dir: Path | None = None
@@ -1149,6 +1152,10 @@ def load_config(config_path: str | Path | None = None, *, demo: bool = False, cw
         cfg.evals_ledger_path = _expand(str(evals["ledger_path"]))
     if "cache_ttl_seconds" in evals:
         cfg.evals_cache_ttl_seconds = max(5, min(900, int(evals["cache_ttl_seconds"])))
+    if evals.get("policy_source_revision"):
+        cfg.evals_policy_source_revision = str(evals["policy_source_revision"]).strip() or None
+    if evals.get("experimental_arm"):
+        cfg.evals_experimental_arm = str(evals["experimental_arm"]).strip() or None
 
     raw_speed_dir = shipping_speed.get("dir") or shipping_speed.get("state_dir")
     if raw_speed_dir:

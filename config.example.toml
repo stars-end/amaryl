@@ -308,6 +308,10 @@ push_enabled = true
 # Env overrides: AMARYL_MAGPIE_ROUTING_DIR, AMARYL_EVALS_LEDGER, AMARYL_EVALS_CACHE_TTL_SECONDS.
 # magpie_routing_dir = "~/.config/magpie/routing"
 # ledger_path = "~/.local/state/amaryl/evals-ledger.jsonl"
+# Optional effective policy provenance for Fleet -> Model Evals. Summary metadata
+# (policy_source_revision / experimental_arm) wins when present; unknown stays null.
+# policy_source_revision = "policy-rev"
+# experimental_arm = "treatment"
 cache_ttl_seconds = 120
 
 [shipping_speed]

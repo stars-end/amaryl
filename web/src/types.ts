@@ -258,6 +258,8 @@ export interface QueueResponse {
   auth_mode?: 'demo' | 'webauthn'
 }
 
+export type WorkObligationOwner = 'Worker' | 'GitHub' | 'Lead' | 'Release' | 'Founder'
+
 export interface WorkEntry {
   why?: string
   at?: string | null
@@ -267,6 +269,11 @@ export interface WorkEntry {
     status?: string
     assignee?: string
     priority?: number | null
+    labels?: string[]
+    pr_url?: string | null
+    pr_number?: number | null
+    needs_founder?: boolean
+    metadata?: Record<string, unknown>
   }
 }
 
@@ -535,6 +542,20 @@ export interface WorkerSession {
   worker_backend?: string
   worker_state?: string
   repo?: string
+  /** Evidence-derived capacity signals carried from runtime telemetry; never manually maintained flags. */
+  last_progress_at?: string
+  last_tool?: string
+  phase?: string
+  activity?: string
+  in_flight_inference?: boolean
+  provider_wait?: boolean
+  ttft_ms?: number | null
+  running_tests?: boolean
+  waiting_external?: boolean
+  waiting_on?: string
+  investigating?: boolean
+  recovering?: boolean
+  stalled?: boolean
 }
 
 export interface ReviewTarget {
@@ -2125,11 +2146,38 @@ export interface EvalsCoverage {
   repos: EvalsRepoCoverage[]
 }
 
+export interface EvalsPolicyEconomicsInputs {
+  accepted_outcomes: number | null
+  total_cost_usd: number | null
+  worker_cost_usd: number | null
+  total_requests: number | null
+  worker_hours: number | null
+  unfinalized: boolean
+  lead_attribution_ambiguous: boolean
+}
+
+export interface EvalsPolicyEconomics {
+  cost_per_accepted_outcome: number | null
+  accepted_outcomes_per_worker_hour: number | null
+  total_requests_per_outcome: number | null
+  inputs: EvalsPolicyEconomicsInputs
+  blocked_reason: string | null
+}
+
+export interface EvalsPolicyMetadata {
+  source_revision: string | null
+  experimental_arm: string | null
+  source: string
+  available: boolean
+}
+
 export interface EvalsResponse {
   window: EvalsWindow | string
   generated_at: string
   cached: boolean
   demo?: boolean
+  policy?: EvalsPolicyMetadata | null
+  policy_economics?: EvalsPolicyEconomics | null
   sources: {
     ledger: {
       configured: boolean

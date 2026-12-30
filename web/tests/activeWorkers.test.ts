@@ -12,8 +12,11 @@ import { fileURLToPath } from 'node:url'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import {
+  CAPACITY_STATE_LABELS,
   RECENT_LIMIT,
+  STALE_WORKER_MS,
   buildActiveWorkers,
+  deriveWorkerCapacity,
   elapsedLabel,
   harnessPill,
   modelText,
@@ -501,4 +504,96 @@ test('active workers: an unreachable pool host replaces "all healthy" with a nam
   const fine = render([], ok.summaryText)
   assert.match(fine, /title="All healthy"/)
   assert.doesNotMatch(fine, /data-unreachable/)
+})
+
+
+test('active workers: capacity states are derived from runtime evidence, never manual flags', () => {
+  assert.equal(deriveWorkerCapacity(w('p', 'lumen-park', { updated_at: at(2) }), T0), 'producing_work')
+  assert.equal(
+    deriveWorkerCapacity(w('prov', 'lumen-park', { provider_wait: true, updated_at: at(1) }), T0),
+    'waiting_for_provider',
+  )
+  assert.equal(
+    deriveWorkerCapacity(w('ttft', 'lumen-park', { in_flight_inference: true, ttft_ms: 9000, updated_at: at(1) }), T0),
+    'waiting_for_provider',
+  )
+  assert.equal(deriveWorkerCapacity(w('t', 'lumen-park', { running_tests: true, updated_at: at(1) }), T0), 'running_tests')
+  assert.equal(deriveWorkerCapacity(w('ci', 'lumen-park', { waiting_on: 'ci', updated_at: at(1) }), T0), 'waiting_external')
+  assert.equal(
+    deriveWorkerCapacity(w('ask', 'lumen-park', { needs_attention: 'question', updated_at: at(1) }), T0),
+    'waiting_external',
+  )
+  assert.equal(
+    deriveWorkerCapacity(w('inv', 'lumen-park', { last_tool: 'grep', updated_at: at(1) }), T0),
+    'investigating',
+  )
+  assert.equal(
+    deriveWorkerCapacity(w('rec', 'lumen-park', { recovering: true, updated_at: at(1) }), T0),
+    'recovering',
+  )
+  assert.equal(deriveWorkerCapacity(w('st', 'lumen-park', { worker_state: 'stalled' }), T0), 'stalled')
+  assert.equal(
+    deriveWorkerCapacity(w('old', 'lumen-park', { updated_at: new Date(T0 - STALE_WORKER_MS - 1000).toISOString() }), T0),
+    'stalled',
+  )
+  // Inactive without evidence stays unknown; active without any timestamp also stays unknown.
+  assert.equal(deriveWorkerCapacity(w('off', 'lumen-park', { active: false, updated_at: at(1) }), T0), 'unknown')
+  assert.equal(deriveWorkerCapacity(w('none', 'lumen-park', { updated_at: undefined }), T0), 'unknown')
+  assert.equal(CAPACITY_STATE_LABELS.producing_work, 'producing')
+})
+
+test('active workers: slot-level capacity breakdown shows producing vs provider wait', async () => {
+  const { WorkerStats } = (await loadTsx('src/shell/WorkerStats.tsx')) as { WorkerStats: (p: never) => unknown }
+  const workers = [
+    w('code1', 'lumen-park', { updated_at: at(1) }),
+    w('code2', 'lumen-park', { updated_at: at(2) }),
+    w('wait', 'lumen-park', { provider_wait: true, updated_at: at(1) }),
+  ]
+  const out = buildActiveWorkers(model({ web: [oc('lumen-park', workers)] }))
+  assert.deepEqual(
+    out.capacityBreakdown.map((c) => [c.state, c.count]),
+    [
+      ['producing_work', 2],
+      ['waiting_for_provider', 1],
+    ],
+  )
+  assert.equal(out.capacitySummaryText, '2 producing · 1 waiting on provider')
+  assert.deepEqual(
+    out.running.map((r) => r.capacityState).sort(),
+    ['producing_work', 'producing_work', 'waiting_for_provider'],
+  )
+  const html = String(
+    renderToStaticMarkup(
+      createElement(WorkerStats as never, {
+        model: out,
+        pool: buildQuotaPoolMetrics(null),
+        tall: true,
+        onOpenUsage: () => {},
+      } as never),
+    ),
+  )
+  assert.match(html, /data-stat="capacity-header"/)
+  assert.match(html, /data-stat="capacity-producing_work"/)
+  assert.match(html, /data-stat="capacity-waiting_for_provider"/)
+  assert.match(html, /data-stat-value="capacity-total"[^>]*>3</)
+  assert.match(html, /2 producing · 1 waiting on provider/)
+  // The row markup carries the evidence-derived disposition for hover/tests.
+  const railHtml = String(
+    renderToStaticMarkup(
+      createElement(
+        RailPrefsProvider as never,
+        { prefs: { workers: true }, toggle: () => {} } as never,
+        createElement(ActiveWorkers as never, {
+          running: out.running,
+          attention: out.attention,
+          summaryText: out.summaryText,
+          panes: { slots: [], activeSlot: -1, onScreenSlot: () => false } as never,
+          onOpenSession: () => {},
+          onOpenFleet: () => {},
+        } as never),
+      ),
+    ),
+  )
+  assert.match(railHtml, /data-worker-capacity="waiting_for_provider"/)
+  assert.match(railHtml, /data-worker-capacity-label[^>]*>waiting on provider</)
 })

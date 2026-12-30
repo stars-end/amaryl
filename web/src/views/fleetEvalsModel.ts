@@ -5,6 +5,8 @@ import type {
   EvalsFounderQuestion,
   EvalsPairing,
   EvalsPairingRole,
+  EvalsPolicyEconomics,
+  EvalsPolicyMetadata,
   EvalsResponse,
   EvalsRoleFilter,
   EvalsSeriesPoint,
@@ -216,6 +218,50 @@ export function formatUsd(cost: number | null | undefined): string {
   if (typeof cost !== 'number' || !Number.isFinite(cost) || cost <= 0) return '—'
   if (cost < 0.01) return `$${cost.toFixed(4)}`
   return `$${cost.toFixed(2)}`
+}
+
+/** Policy economics: USD per accepted outcome; null/missing renders an honest em dash. */
+export function formatCostPerOutcome(value: number | null | undefined): string {
+  return formatUsd(value)
+}
+
+/** Accepted outcomes per worker-hour; null/missing renders an honest em dash. */
+export function formatOutcomesPerWorkerHour(value: number | null | undefined): string {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return '—'
+  return `${value >= 10 ? value.toFixed(1) : value.toFixed(2)}/h`
+}
+
+/** Total provider requests per accepted outcome; null/missing renders an honest em dash. */
+export function formatRequestsPerOutcome(value: number | null | undefined): string {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return '—'
+  return `${value >= 10 ? value.toFixed(1) : value.toFixed(2)} req`
+}
+
+export function policyRevisionText(policy: EvalsPolicyMetadata | null | undefined): string {
+  const rev = policy?.source_revision
+  return typeof rev === 'string' && rev.trim() ? rev.trim() : '—'
+}
+
+export function policyArmText(policy: EvalsPolicyMetadata | null | undefined): string {
+  const arm = policy?.experimental_arm
+  return typeof arm === 'string' && arm.trim() ? arm.trim() : '—'
+}
+
+export function policySourceText(policy: EvalsPolicyMetadata | null | undefined): string {
+  if (!policy) return 'unknown'
+  const source = typeof policy.source === 'string' ? policy.source.trim() : ''
+  if (source) return source
+  return policy.available ? 'configured' : 'unknown'
+}
+
+export function policyEconomicsBlockedReason(econ: EvalsPolicyEconomics | null | undefined): string {
+  if (!econ) return 'Policy economics unavailable for this window.'
+  const reason = econ.blocked_reason
+  if (reason === 'unfinalized') return 'Accepted outcomes are not finalized yet; metrics stay —.'
+  if (reason === 'lead_attribution_ambiguous') return 'Lead attribution is ambiguous; metrics stay —.'
+  if (reason === 'no_accepted_outcomes') return 'No accepted outcomes in this window; metrics stay —.'
+  if (reason === 'missing_accepted_outcomes') return 'Accepted outcomes are unknown for this window; metrics stay —.'
+  return ''
 }
 
 export function canaryTone(verdict: CanaryVerdict | null | undefined): EvalTone {

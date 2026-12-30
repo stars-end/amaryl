@@ -375,3 +375,78 @@ describe('FleetEvalsView upstream quality metrics', () => {
     }
   })
 })
+
+
+describe('FleetEvalsView policy economics and provenance', () => {
+  it('renders the three derived policy metrics and effective policy revision/arm', () => {
+    const html = render(
+      payload({
+        policy: {
+          source_revision: 'policy-rev-12',
+          experimental_arm: 'treatment-b',
+          source: 'config',
+          available: true,
+        },
+        policy_economics: {
+          cost_per_accepted_outcome: 1.25,
+          accepted_outcomes_per_worker_hour: 2.5,
+          total_requests_per_outcome: 4.5,
+          inputs: {
+            accepted_outcomes: 11,
+            total_cost_usd: 13.75,
+            worker_cost_usd: 10,
+            total_requests: 49.5,
+            worker_hours: 4.4,
+            unfinalized: false,
+            lead_attribution_ambiguous: false,
+          },
+          blocked_reason: null,
+        },
+      }),
+    )
+    assert.match(html, /data-testid="evals-policy-economics"/)
+    assert.match(html, /data-testid="evals-cost-per-outcome"[^>]*>[\s\S]*?\$1\.25/)
+    assert.match(html, /data-testid="evals-outcomes-per-worker-hour"[^>]*>[\s\S]*?2\.50\/h/)
+    assert.match(html, /data-testid="evals-requests-per-outcome"[^>]*>[\s\S]*?4\.50 req/)
+    assert.match(html, /data-testid="evals-policy-revision"[^>]*>[\s\S]*?policy-rev-12/)
+    assert.match(html, /data-testid="evals-policy-arm"[^>]*>[\s\S]*?treatment-b/)
+    assert.match(html, /data-testid="evals-policy-source"[^>]*>[\s\S]*?config/)
+    assert.doesNotMatch(html, /data-testid="evals-policy-economics-note"/)
+  })
+
+  it('keeps honest em-dash fallbacks for missing or ambiguous policy economics', () => {
+    const html = render(
+      payload({
+        policy: { source_revision: null, experimental_arm: null, source: 'unknown', available: false },
+        policy_economics: {
+          cost_per_accepted_outcome: null,
+          accepted_outcomes_per_worker_hour: null,
+          total_requests_per_outcome: null,
+          inputs: {
+            accepted_outcomes: null,
+            total_cost_usd: null,
+            worker_cost_usd: null,
+            total_requests: null,
+            worker_hours: null,
+            unfinalized: false,
+            lead_attribution_ambiguous: true,
+          },
+          blocked_reason: 'lead_attribution_ambiguous',
+        },
+      }),
+    )
+    const block = (id: string) => {
+      const m = new RegExp(`data-testid="${id}"[^>]*>([\\s\\S]*?)</div>`).exec(html)
+      assert.ok(m, `${id} should render`)
+      return m[1]
+    }
+    for (const id of ['evals-cost-per-outcome', 'evals-outcomes-per-worker-hour', 'evals-requests-per-outcome']) {
+      assert.match(block(id), /—/, `${id} renders a dash instead of 0`)
+      assert.doesNotMatch(block(id), />\s*0(\.0+)?\s*</, `${id} never fabricates 0`)
+    }
+    assert.match(html, /data-testid="evals-policy-revision"[^>]*>[\s\S]*?—/)
+    assert.match(html, /data-testid="evals-policy-arm"[^>]*>[\s\S]*?—/)
+    assert.match(html, /data-testid="evals-policy-source"[^>]*>[\s\S]*?unknown/)
+    assert.match(html, /data-testid="evals-policy-economics-note"[\s\S]*?Lead attribution is ambiguous/)
+  })
+})

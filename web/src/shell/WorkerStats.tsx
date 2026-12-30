@@ -62,7 +62,7 @@ export function WorkerStats({ model, pool, tall, leadRow, leads, onOpenUsage }: 
   // "4 coding ·" would show one count and hide two.
   const reposRunning = model.perRepo.length
   const capacityText = hasCapacity ? capacityLine(capacity) : ''
-  const detail = [model.slotsText, capacityText, ...model.perRepo.map((r) => `${r.repo} ${r.running}`)].filter(Boolean).join(' · ')
+  const detail = [model.slotsText, capacityText, model.capacitySummaryText, ...model.perRepo.map((r) => `${r.repo} ${r.running}`)].filter(Boolean).join(' · ')
   const compact = [model.slotsText, reposRunning ? `${reposRunning} ${reposRunning === 1 ? 'repo' : 'repos'}` : ''].filter(Boolean).join(' · ') || 'Stats'
   return (
     <RailSectionShell
@@ -88,6 +88,20 @@ export function WorkerStats({ model, pool, tall, leadRow, leads, onOpenUsage }: 
             {model.slotsText}
           </span>
         </div>
+      )}
+      {model.capacityBreakdown.length > 0 && (
+        <>
+          <div className={ROW} data-stat="capacity-header" title={`Live slot disposition derived from runtime evidence: ${model.capacitySummaryText}`}>
+            <span className={KEY}>Capacity</span>
+            <span className={cn(VALUE, 'ml-auto')} data-stat-value="capacity-total">{model.running.length}</span>
+          </div>
+          {model.capacityBreakdown.map((c) => (
+            <div className={ROW} key={c.state} data-stat={`capacity-${c.state}`} title={`${c.count} worker${c.count === 1 ? '' : 's'} ${c.label}`}>
+              <span className={KEY}>{c.label}</span>
+              <span className={cn(VALUE, 'ml-auto')} data-count={c.count}>{c.count}</span>
+            </div>
+          ))}
+        </>
       )}
       {hasCapacity && (
         <>

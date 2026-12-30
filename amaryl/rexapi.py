@@ -1522,6 +1522,23 @@ def _format_worker_entry(
     }
     if w.get("updated_at"):
         entry["updated_at"] = str(w["updated_at"])
+    for ev_key in (
+        "last_progress_at",
+        "last_tool",
+        "phase",
+        "activity",
+        "in_flight_inference",
+        "provider_wait",
+        "ttft_ms",
+        "running_tests",
+        "waiting_external",
+        "waiting_on",
+        "investigating",
+        "recovering",
+        "stalled",
+    ):
+        if w.get(ev_key) not in (None, ""):
+            entry[ev_key] = w[ev_key]
     if w.get("needs_attention"):
         entry["needs_attention"] = str(w["needs_attention"])
         entry["attention_summary"] = str(w.get("attention_summary") or "")

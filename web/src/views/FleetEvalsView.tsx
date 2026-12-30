@@ -57,8 +57,15 @@ import {
   EVAL_WINDOWS,
   filterTelemetryRows,
   firstPassTone,
+  formatCostPerOutcome,
   formatDurationCompact,
   formatLatencyMs,
+  formatOutcomesPerWorkerHour,
+  formatRequestsPerOutcome,
+  policyArmText,
+  policyEconomicsBlockedReason,
+  policyRevisionText,
+  policySourceText,
   formatPct,
   formatRatePct,
   formatTps,
@@ -546,6 +553,54 @@ export function FleetEvalsView({
             </span>
           </Card>
         </section>
+
+        {/* Policy economics + effective policy provenance */}
+        <Card aria-labelledby="evals-policy-economics-title" data-testid="evals-policy-economics">
+          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 border-b border-border py-2.5">
+            <div className="flex items-center gap-2">
+              <Gauge size={13} className="text-muted-foreground" />
+              <h2 id="evals-policy-economics-title" className="text-[13px] font-semibold leading-5 tracking-tight text-foreground">
+                Policy Economics
+              </h2>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+              <span data-testid="evals-policy-revision">
+                Policy rev <span className="font-mono text-foreground">{policyRevisionText(data?.policy)}</span>
+              </span>
+              <span data-testid="evals-policy-arm">
+                Arm <span className="font-mono text-foreground">{policyArmText(data?.policy)}</span>
+              </span>
+              <span data-testid="evals-policy-source">
+                Source <span className="font-mono text-foreground">{policySourceText(data?.policy)}</span>
+              </span>
+            </div>
+          </CardHeader>
+          <CardContent className="grid grid-cols-1 gap-2.5 px-3 py-3 sm:grid-cols-3">
+            <div data-testid="evals-cost-per-outcome">
+              <span className="text-[11px] font-medium text-muted-foreground">Cost / accepted outcome</span>
+              <span className="mt-0.5 block font-mono text-base font-semibold text-foreground tabular-nums">
+                {formatCostPerOutcome(data?.policy_economics?.cost_per_accepted_outcome)}
+              </span>
+            </div>
+            <div data-testid="evals-outcomes-per-worker-hour">
+              <span className="text-[11px] font-medium text-muted-foreground">Accepted outcomes / worker-hour</span>
+              <span className="mt-0.5 block font-mono text-base font-semibold text-foreground tabular-nums">
+                {formatOutcomesPerWorkerHour(data?.policy_economics?.accepted_outcomes_per_worker_hour)}
+              </span>
+            </div>
+            <div data-testid="evals-requests-per-outcome">
+              <span className="text-[11px] font-medium text-muted-foreground">Requests / outcome</span>
+              <span className="mt-0.5 block font-mono text-base font-semibold text-foreground tabular-nums">
+                {formatRequestsPerOutcome(data?.policy_economics?.total_requests_per_outcome)}
+              </span>
+            </div>
+            {policyEconomicsBlockedReason(data?.policy_economics) && (
+              <p className="text-[11px] text-muted-foreground sm:col-span-3" data-testid="evals-policy-economics-note">
+                {policyEconomicsBlockedReason(data?.policy_economics)}
+              </p>
+            )}
+          </CardContent>
+        </Card>
 
         {/* Worker Objective Code Quality Card */}
         {showWorkers && (

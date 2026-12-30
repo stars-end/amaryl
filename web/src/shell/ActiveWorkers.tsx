@@ -154,6 +154,7 @@ function WorkerRow({
       )}
       data-worker-row={recent ? `${row.key}:recent` : row.key}
       data-worker-state={row.state}
+      data-worker-capacity={row.capacityState}
       data-needs-you={needsYou || undefined}
       data-attention={row.needsAttention || undefined}
       data-open={slot >= 0 || undefined}
@@ -164,6 +165,7 @@ function WorkerRow({
         row.repo,
         row.model,
         row.host,
+        `capacity ${row.capacityLabel}`,
         needsYou ? `needs ${row.note}` : row.needsAttention ? row.note : '',
         row.elapsed ? `running ${row.elapsed}` : '',
         slot >= 0 ? (onScreen ? `in slot ${slot + 1}` : `in hidden slot ${slot + 1}`) : 'click to open',
@@ -196,6 +198,9 @@ function WorkerRow({
           )}
           <span className="shrink-0 font-mono tabular-nums" data-worker-elapsed>
             {row.elapsed}
+          </span>
+          <span className="min-w-0 truncate" data-worker-capacity-label>
+            {row.capacityLabel}
           </span>
           {row.note && (
             <Badge variant={needsYou ? 'attn' : 'risk'} className="ml-auto h-3.5 shrink-0 px-1 py-0 text-[9.5px]">

@@ -14,6 +14,10 @@ ledger_path = "~/.local/state/amaryl/evals-ledger.jsonl"
 # Optional: directory of daily YYYY-MM-DD.jsonl(.gz) routing telemetry logs
 # magpie_routing_dir = "~/.config/magpie/routing"
 
+# Optional effective policy provenance (summary metadata wins when present)
+# policy_source_revision = "policy-rev"
+# experimental_arm = "treatment"
+
 # Snapshot cache TTL in seconds (clamped to 5..900, default 120)
 cache_ttl_seconds = 120
 ```
@@ -163,6 +167,59 @@ Fleet-level worker churn uses `quality.by_worker_model[model]` when present, whi
 `workers[].by_repo[]` keeps each raw per-repo producer value. The `quality` block itself is
 returned on the snapshot as normalized data (or `null`).
 
+### Policy economics and provenance
+
+Fleet -> Model Evals reports the effective policy provenance and three policy
+economics metrics on every snapshot. They are derived only from values already
+served by the ledger, summary projection and routing telemetry; no new storage
+or second configuration authority is introduced.
+
+**Policy provenance** (`policy`):
+
+- `source_revision`, `experimental_arm` — effective labels. Summary metadata wins
+  when present: top-level `policy_source_revision` / `source_revision` and
+  `experimental_arm`, or nested `policy.source_revision` / `policy.revision` and
+  `policy.experimental_arm` / `policy.arm`. Otherwise the existing `[evals]`
+  config keys `policy_source_revision` / `experimental_arm` are used.
+- `source` — `"summary"`, `"config"` or `"unknown"`.
+- `available` — `true` only when a revision or arm is known.
+- Missing values stay `null` (the UI renders `—`) and an unknown source renders
+  `unknown`; nothing is fabricated.
+
+**Policy economics** (`policy_economics`):
+
+| Metric | Formula | Inputs |
+| --- | --- | --- |
+| `cost_per_accepted_outcome` | `total_cost_usd / accepted_outcomes` | Routing `total_cost_usd` and accepted outcomes |
+| `accepted_outcomes_per_worker_hour` | `accepted_outcomes / worker_hours` | Accepted outcomes and worker hours |
+| `total_requests_per_outcome` | `total_requests / accepted_outcomes` | Routing `total_calls` and accepted outcomes |
+
+Input rules (all null-preserving — a missing or unfinalized input stays `null`,
+never `0`):
+
+- `accepted_outcomes`: summary `windows[window].merged` when the summary is used;
+  otherwise the count of merged ledger rows when the ledger is configured; else
+  `null`.
+- `unfinalized`: summary sets `merged_finalized: false` or
+  `unfinalized_outcomes > 0`; or any ledger row with `schema_version: 2` lacks an
+  explicit `merged` / `pr_merged` value.
+- `lead_attribution_ambiguous`: summary sets `lead_attribution_ambiguous: true`,
+  any lead record has an `attribution_mode` other than `clean` / `clean_100`, or
+  any worker row has `dominant_85_beads > 0`; or any merged ledger row has an
+  `attribution_mode` other than `clean_100` or lacks `lead_model`.
+- `worker_hours`: summary `pairing` worker role `duration_s_total / 3600`; else
+  summary `windows[window].worker_hours`; else the sum of merged ledger
+  `wall_clock_to_merge_s` (aliases `merge_seconds`, `time_to_merge_s`) / 3600
+  when every merged row reports a positive value; else `null`.
+- `total_cost_usd`, `total_requests`: routing `total_cost_usd` / `total_calls`
+  only when routing telemetry is configured and the value is positive; else
+  `null`. `worker_cost_usd` is the routing worker-role cost sum when available
+  (informational input).
+- `blocked_reason`: `unfinalized`, `lead_attribution_ambiguous`,
+  `missing_accepted_outcomes` or `no_accepted_outcomes` when a precondition
+  fails. In every blocked case all three metrics stay `null` and the UI renders
+  `—` with the reason.
+
 ### Snapshot additions (`/api/evals`)
 
 Every snapshot includes (null/empty when the producer does not supply them):
@@ -177,6 +234,9 @@ Every snapshot includes (null/empty when the producer does not supply them):
 - `coverage` — normalized repo coverage (or `null`); `projection_warnings[]`.
 - `quality` — normalized optional quality rollup block (or `null`); additive fields on
   `workers[]`, `workers[].by_repo[]`, and `leads[]` stay `null` when absent.
+- `policy` — effective policy provenance `{source_revision, experimental_arm, source, available}`.
+- `policy_economics` — derived policy metrics, input snapshot and `blocked_reason`
+  (all metric values stay `null` when unavailable or blocked).
 
 The four `sources.ledger` / `sources.summary` / `sources.routing` keys keep their existing
 shape; `sources.summary` additionally reports `projection_sections` availability via the

@@ -13,6 +13,7 @@ import { IssueRow } from './issues/IssueRow'
 import { actorLabel, ageLabel, statusLabel } from './issues/labels'
 import { useListKeys } from './issues/useListKeys'
 import { UnclaimedIntents } from './UnclaimedIntents'
+import { deriveWorkObligation } from './workObligationsModel'
 
 interface WorkViewProps {
   loading?: boolean
@@ -165,27 +166,52 @@ export function WorkView({
                             })),
                           ]
                         : undefined
+                      const obligation = deriveWorkObligation(entry, tone)
                       return (
-                        <IssueRow
-                          key={iid}
-                          id={iid}
-                          title={entry.issue.title}
-                          priority={entry.issue.priority}
-                          reason={
-                            tone === 'stuck'
-                              ? entry.why?.startsWith('idle')
-                                ? `idle · ${actorLabel(entry.issue.assignee)}`
-                                : entry.why || 'stuck'
-                              : tone === 'shipped'
-                                ? 'shipped'
-                                : statusLabel(entry.issue.status) || 'in progress'
-                          }
-                          age={ageLabel(entry.at)}
-                          tone={tone === 'stuck' ? 'blocked' : tone === 'shipped' ? 'muted' : 'default'}
-                          selected={selected >= 0 && index === selected}
-                          menuItems={menuItems}
-                          onOpen={() => onOpenDetail(iid, flat.map((r) => r.entry.issue.id))}
-                        />
+                        <div key={iid} data-testid={`work-item-${iid}`}>
+                          <IssueRow
+                            id={iid}
+                            title={entry.issue.title}
+                            priority={entry.issue.priority}
+                            reason={
+                              tone === 'stuck'
+                                ? entry.why?.startsWith('idle')
+                                  ? `idle · ${actorLabel(entry.issue.assignee)}`
+                                  : entry.why || 'stuck'
+                                : tone === 'shipped'
+                                  ? 'shipped'
+                                  : statusLabel(entry.issue.status) || 'in progress'
+                            }
+                            age={ageLabel(entry.at)}
+                            tone={tone === 'stuck' ? 'blocked' : tone === 'shipped' ? 'muted' : 'default'}
+                            selected={selected >= 0 && index === selected}
+                            menuItems={menuItems}
+                            onOpen={() => onOpenDetail(iid, flat.map((r) => r.entry.issue.id))}
+                          />
+                          <div
+                            className="flex flex-wrap items-center gap-x-3 gap-y-0.5 border-b border-border bg-muted/30 px-5 py-1 text-[11px] text-muted-foreground max-md:px-2.5"
+                            data-testid={`work-obligation-${iid}`}
+                            data-owner={obligation.owner}
+                            data-founder-decision={obligation.founderDecisionNeeded ? 'true' : 'false'}
+                          >
+                            <span data-testid="work-obligation-outcome" title={`Desired outcome: ${obligation.outcome}`}>
+                              {obligation.outcome}
+                            </span>
+                            <span data-testid="work-obligation-owner">Owner: {obligation.owner}</span>
+                            <span
+                              data-testid="work-obligation-progress"
+                              title={obligation.lastProgressAt ? formatPTTooltip(obligation.lastProgressAt) || obligation.lastProgressAt : undefined}
+                            >
+                              Progress: {obligation.lastProgressAt ? `${formatPT(obligation.lastProgressAt)} · ${ageLabel(obligation.lastProgressAt)}` : '—'}
+                            </span>
+                            <span data-testid="work-obligation-next">Next: {obligation.nextTransition}</span>
+                            {obligation.founderDecisionNeeded && (
+                              <span data-testid="work-obligation-founder" className="font-medium text-foreground">
+                                Founder decision: {obligation.founderDecision}
+                              </span>
+                            )}
+                          </div>
+                        </div>
                       )
                     })}
                   </div>

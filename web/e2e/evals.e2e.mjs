@@ -143,12 +143,38 @@ const legacyPayload = {
   }),
   leads: unproducedPayload.leads.map(stripQuality),
 }
+const policyAmbiguousPayload = {
+  ...unproducedPayload,
+  policy: { source_revision: null, experimental_arm: null, source: 'unknown', available: false },
+  policy_economics: {
+    cost_per_accepted_outcome: null,
+    accepted_outcomes_per_worker_hour: null,
+    total_requests_per_outcome: null,
+    inputs: {
+      accepted_outcomes: 25,
+      total_cost_usd: 62.5,
+      worker_cost_usd: 40.0,
+      total_requests: 106,
+      worker_hours: 16.6667,
+      unfinalized: false,
+      lead_attribution_ambiguous: true,
+    },
+    blocked_reason: 'lead_attribution_ambiguous',
+  },
+}
+const policyMissingPayload = {
+  ...unproducedPayload,
+  policy: null,
+  policy_economics: null,
+}
 const STATES = [
   { key: 'unproduced', payload: unproducedPayload },
   { key: 'genuine-error', payload: genuinePayload },
   { key: 'stale-summary', payload: stalePayload },
   { key: 'active-missing', payload: activeMissingPayload },
   { key: 'legacy-null', payload: legacyPayload },
+  { key: 'policy-ambiguous', payload: policyAmbiguousPayload },
+  { key: 'policy-missing', payload: policyMissingPayload },
 ]
 
 async function openEvals(viewport, payload) {
@@ -184,6 +210,57 @@ for (const { width, height, tag } of VIEWPORTS) {
           fail(`${tag} ${state.key}: absent optional card ${deadCard} should not render`)
         }
       }
+      // Policy economics + effective policy provenance: populated values on the fixture,
+      // honest dashes + a blocked-reason note on ambiguous/missing payloads (never 0).
+      const policyCard = page.locator('[data-testid="evals-policy-economics"]')
+      if ((await policyCard.count()) !== 1 || !(await policyCard.isVisible())) {
+        fail(`${tag} ${state.key}: policy economics card should stay visible`)
+      }
+      const metricValue = async (id) => {
+        const text = await page.locator(`[data-testid="${id}"] span`).last().innerText()
+        return text.replace(/\s+/g, ' ').trim()
+      }
+      const policyFacts = {
+        cost: await metricValue('evals-cost-per-outcome'),
+        perHour: await metricValue('evals-outcomes-per-worker-hour'),
+        requests: await metricValue('evals-requests-per-outcome'),
+        revision: (await page.locator('[data-testid="evals-policy-revision"]').innerText()).replace(/\s+/g, ' ').trim(),
+        arm: (await page.locator('[data-testid="evals-policy-arm"]').innerText()).replace(/\s+/g, ' ').trim(),
+        source: (await page.locator('[data-testid="evals-policy-source"]').innerText()).replace(/\s+/g, ' ').trim(),
+        noteCount: await page.locator('[data-testid="evals-policy-economics-note"]').count(),
+        noteText: (await page.locator('[data-testid="evals-policy-economics-note"]').count())
+          ? (await page.locator('[data-testid="evals-policy-economics-note"]').innerText()).replace(/\s+/g, ' ').trim()
+          : '',
+      }
+      if (state.key === 'policy-ambiguous' || state.key === 'policy-missing') {
+        for (const [name, value] of [['cost', policyFacts.cost], ['per hour', policyFacts.perHour], ['requests', policyFacts.requests]]) {
+          if (value !== '—') fail(`${tag} ${state.key}: ${name} should render only a dash, got ${JSON.stringify(value)}`)
+        }
+        if (!policyFacts.revision.includes('—') || !policyFacts.arm.includes('—')) {
+          fail(`${tag} ${state.key}: policy provenance should render dashes, got ${JSON.stringify([policyFacts.revision, policyFacts.arm])}`)
+        }
+        if (!policyFacts.source.includes('unknown')) {
+          fail(`${tag} ${state.key}: policy source should read unknown, got ${JSON.stringify(policyFacts.source)}`)
+        }
+        if (policyFacts.noteCount !== 1) {
+          fail(`${tag} ${state.key}: expected the blocked-reason note, got ${policyFacts.noteCount}`)
+        } else if (state.key === 'policy-ambiguous' && !/Lead attribution is ambiguous/.test(policyFacts.noteText)) {
+          fail(`${tag} ${state.key}: ambiguous note missing: ${policyFacts.noteText}`)
+        } else if (state.key === 'policy-missing' && !/Policy economics unavailable/.test(policyFacts.noteText)) {
+          fail(`${tag} ${state.key}: missing note missing: ${policyFacts.noteText}`)
+        }
+        log(`${tag} ${state.key}: policy economics render dashes with an honest blocked-reason note`)
+      } else {
+        if (policyFacts.cost !== '$2.50') fail(`${tag} ${state.key}: cost/outcome wrong: ${JSON.stringify(policyFacts.cost)}`)
+        if (policyFacts.perHour !== '1.50/h') fail(`${tag} ${state.key}: outcomes/worker-hour wrong: ${JSON.stringify(policyFacts.perHour)}`)
+        if (policyFacts.requests !== '4.25 req') fail(`${tag} ${state.key}: requests/outcome wrong: ${JSON.stringify(policyFacts.requests)}`)
+        if (!policyFacts.revision.includes('fixture-policy-rev-7')) fail(`${tag} ${state.key}: policy revision wrong: ${JSON.stringify(policyFacts.revision)}`)
+        if (!policyFacts.arm.includes('fixture-arm-b')) fail(`${tag} ${state.key}: policy arm wrong: ${JSON.stringify(policyFacts.arm)}`)
+        if (!policyFacts.source.includes('summary')) fail(`${tag} ${state.key}: policy source wrong: ${JSON.stringify(policyFacts.source)}`)
+        if (policyFacts.noteCount !== 0) fail(`${tag} ${state.key}: blocked-reason note should not render when metrics are available`)
+        log(`${tag} ${state.key}: policy economics + provenance render`)
+      }
+
       const behavioralCard = page.locator('[data-testid="evals-behavioral-findings"]')
       if (state.key === 'active-missing') {
         if ((await behavioralCard.count()) !== 0) {
@@ -195,7 +272,7 @@ for (const { width, height, tag } of VIEWPORTS) {
 
       const banners = page.locator('[data-testid="evals-coverage-banners"]')
       const bannerCount = await banners.count()
-      if (state.key === 'unproduced' || state.key === 'legacy-null') {
+      if (state.key === 'unproduced' || state.key === 'legacy-null' || state.key === 'policy-ambiguous' || state.key === 'policy-missing') {
         if (bannerCount !== 0) fail(`${tag} ${state.key}: amber coverage banner should not render`)
         else log(`${tag} ${state.key}: no placeholder chrome, active sections visible, no amber banner`)
       } else if (state.key === 'active-missing') {

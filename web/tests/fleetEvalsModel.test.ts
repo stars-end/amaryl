@@ -29,6 +29,13 @@ import {
   formatTps,
   formatTurns,
   formatUsd,
+  formatCostPerOutcome,
+  formatOutcomesPerWorkerHour,
+  formatRequestsPerOutcome,
+  policyArmText,
+  policyEconomicsBlockedReason,
+  policyRevisionText,
+  policySourceText,
   founderSteerTone,
   icDriftTone,
   leadDefectEscapeDetail,
@@ -735,5 +742,47 @@ describe('Fleet Model Evals quality metrics (churn, defect escape, IC drift, fou
     )
     assert.equal(leadIcDriftDetail(empty).includes('0.0%'), false)
     assert.equal(leadIcDriftDetail(empty).includes('—'), true)
+  })
+})
+
+
+describe('Fleet Model Evals policy economics formatting', () => {
+  it('formats populated policy metrics and renders honest dashes for missing values', () => {
+    assert.equal(formatCostPerOutcome(1.234), '$1.23')
+    assert.equal(formatCostPerOutcome(null), '—')
+    assert.equal(formatCostPerOutcome(undefined), '—')
+    assert.equal(formatOutcomesPerWorkerHour(2.5), '2.50/h')
+    assert.equal(formatOutcomesPerWorkerHour(null), '—')
+    assert.equal(formatOutcomesPerWorkerHour(0), '—')
+    assert.equal(formatRequestsPerOutcome(12.5), '12.5 req')
+    assert.equal(formatRequestsPerOutcome(null), '—')
+    assert.equal(formatRequestsPerOutcome(0), '—')
+  })
+
+  it('formats policy provenance with null-safe dashes and unknown source', () => {
+    assert.equal(policyRevisionText({ source_revision: 'rev-7', experimental_arm: 'arm-b', source: 'config', available: true }), 'rev-7')
+    assert.equal(policyArmText({ source_revision: null, experimental_arm: 'arm-b', source: 'config', available: true }), 'arm-b')
+    assert.equal(policyRevisionText(null), '—')
+    assert.equal(policyArmText({ source_revision: null, experimental_arm: null, source: 'unknown', available: false }), '—')
+    assert.equal(policySourceText(null), 'unknown')
+    assert.equal(policySourceText({ source_revision: null, experimental_arm: null, source: 'unknown', available: false }), 'unknown')
+    assert.equal(
+      policyEconomicsBlockedReason({
+        cost_per_accepted_outcome: null,
+        accepted_outcomes_per_worker_hour: null,
+        total_requests_per_outcome: null,
+        inputs: {
+          accepted_outcomes: null,
+          total_cost_usd: null,
+          worker_cost_usd: null,
+          total_requests: null,
+          worker_hours: null,
+          unfinalized: true,
+          lead_attribution_ambiguous: false,
+        },
+        blocked_reason: 'unfinalized',
+      }),
+      'Accepted outcomes are not finalized yet; metrics stay —.',
+    )
   })
 })

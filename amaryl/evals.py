@@ -1470,12 +1470,16 @@ def _normalize_ledger_row(row: Mapping[str, Any]) -> dict[str, Any] | None:
         else:
             attr_mode = "clean_100"
 
-    if "merged" in row:
+    if "merged" in row and row.get("merged") is not None:
         merged = bool(row.get("merged"))
-    elif "pr_merged" in row:
+        merged_known = True
+    elif "pr_merged" in row and row.get("pr_merged") is not None:
         merged = bool(row.get("pr_merged"))
+        merged_known = True
     else:
         merged = False
+        # Legacy v1 rows keep "absent = not merged"; v2 rows must state the outcome explicitly.
+        merged_known = str(row.get("schema_version") or "").strip() not in {"2", "2.0"}
 
     loc = _to_int(row.get("loc"), -1)
     if loc < 0:
@@ -1579,6 +1583,7 @@ def _normalize_ledger_row(row: Mapping[str, Any]) -> dict[str, Any] | None:
         "attribution_mode": attr_mode,
         "model_share_pct": model_share_pct if model_share_pct is not None else (100.0 if attr_mode == "clean_100" else 85.0),
         "merged": merged,
+        "merged_known": merged_known,
         "loc": loc_val,
         "changed_files": changed_files_val,
         "difficulty": str(row.get("difficulty") or "").strip().upper(),
@@ -2914,6 +2919,20 @@ def _load_summary_for_window(
     sv = payload.get("schema_version")
     meta["schema_version"] = sv
     meta["generated_at"] = payload.get("generated_at")
+    policy_raw = payload.get("policy") if isinstance(payload.get("policy"), Mapping) else {}
+    policy_source = {
+        "source_revision": _clean_str(
+            payload.get("policy_source_revision")
+            or payload.get("source_revision")
+            or policy_raw.get("source_revision")
+            or policy_raw.get("revision")
+        ),
+        "experimental_arm": _clean_str(
+            payload.get("experimental_arm")
+            or policy_raw.get("experimental_arm")
+            or policy_raw.get("arm")
+        ),
+    }
     if isinstance(sv, bool) or not _is_supported_summary_version(sv):
         meta["fallback_reason"] = "unsupported_schema"
         return {"used": False, "meta": meta}
@@ -3024,6 +3043,16 @@ def _load_summary_for_window(
 
     meta["used"] = True
     meta["fallback_reason"] = None
+    raw_lead_records = [r for r in (raw_leads or []) if isinstance(r, Mapping)]
+    unfinalized_outcomes = _opt_int(win_data.get("unfinalized_outcomes")) or 0
+    merged_finalized = win_data.get("merged_finalized")
+    lead_attr_flag = win_data.get("lead_attribution_ambiguous")
+    if lead_attr_flag is None:
+        lead_attr_flag = payload.get("lead_attribution_ambiguous")
+    lead_attr_ambiguous = bool(lead_attr_flag) or any(
+        str(r.get("attribution_mode") or "").strip().lower() not in ("", "clean", "clean_100")
+        for r in raw_lead_records
+    ) or any(_to_int(r.get("dominant_85_beads"), 0) > 0 for r in (raw_workers or []) if isinstance(r, Mapping))
     return {
         "used": True,
         "meta": meta,
@@ -3035,11 +3064,15 @@ def _load_summary_for_window(
         "window_merged": window_merged,
         "window_fpc": window_fpc,
         "window_fpc_pending": fpc_pending,
+        "window_unfinalized": bool(unfinalized_outcomes > 0 or merged_finalized is False),
+        "lead_attribution_ambiguous": lead_attr_ambiguous,
+        "worker_hours": _opt_float(win_data.get("worker_hours")),
+        "policy_source": policy_source,
         "substantial_merged": sum_sub_merged,
         "substantial_fpc": sum_sub_fpc,
         "workers": workers,
         "workers_by_repo": workers_by_repo,
-        "summary_leads": [r for r in (raw_leads or []) if isinstance(r, Mapping)],
+        "summary_leads": raw_lead_records,
         "projection_sections": _parse_projection_sections(payload, window=window, window_data=win_data),
     }
 
@@ -3543,6 +3576,79 @@ def _compute_summary(
     }
 
 
+def _resolve_policy_metadata(
+    cfg: BoardConfig,
+    summary_policy: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    """Effective policy provenance from existing evals config/summary metadata; unknown stays null."""
+    src = summary_policy if isinstance(summary_policy, Mapping) else {}
+    summary_rev = _clean_str(src.get("source_revision"))
+    summary_arm = _clean_str(src.get("experimental_arm"))
+    cfg_rev = str(getattr(cfg, "evals_policy_source_revision", "") or "").strip()
+    cfg_arm = str(getattr(cfg, "evals_experimental_arm", "") or "").strip()
+    rev = summary_rev or cfg_rev or None
+    arm = summary_arm or cfg_arm or None
+    if summary_rev or summary_arm:
+        source = "summary"
+    elif cfg_rev or cfg_arm:
+        source = "config"
+    else:
+        source = "unknown"
+    return {
+        "source_revision": rev,
+        "experimental_arm": arm,
+        "source": source,
+        "available": bool(rev or arm),
+    }
+
+
+def _compute_policy_economics(
+    *,
+    accepted_outcomes: int | None,
+    unfinalized: bool,
+    lead_attribution_ambiguous: bool,
+    total_cost_usd: float | None,
+    worker_cost_usd: float | None,
+    total_requests: int | None,
+    worker_hours: float | None,
+) -> dict[str, Any]:
+    """Derive Approach B policy metrics from observed telemetry, preserving nulls for unknown inputs."""
+    blocked_reason: str | None = None
+    if unfinalized:
+        blocked_reason = "unfinalized"
+    elif lead_attribution_ambiguous:
+        blocked_reason = "lead_attribution_ambiguous"
+    elif accepted_outcomes is None:
+        blocked_reason = "missing_accepted_outcomes"
+    elif accepted_outcomes <= 0:
+        blocked_reason = "no_accepted_outcomes"
+    cost_per: float | None = None
+    per_hour: float | None = None
+    req_per: float | None = None
+    if blocked_reason is None and accepted_outcomes is not None:
+        if total_cost_usd is not None and total_cost_usd > 0:
+            cost_per = round(total_cost_usd / accepted_outcomes, 4)
+        if total_requests is not None and total_requests > 0:
+            req_per = round(total_requests / accepted_outcomes, 2)
+        if worker_hours is not None and worker_hours > 0:
+            per_hour = round(accepted_outcomes / worker_hours, 3)
+    return {
+        "cost_per_accepted_outcome": cost_per,
+        "accepted_outcomes_per_worker_hour": per_hour,
+        "total_requests_per_outcome": req_per,
+        "inputs": {
+            "accepted_outcomes": None if unfinalized else accepted_outcomes,
+            "total_cost_usd": round(total_cost_usd, 6) if total_cost_usd is not None else None,
+            "worker_cost_usd": round(worker_cost_usd, 6) if worker_cost_usd is not None else None,
+            "total_requests": total_requests,
+            "worker_hours": round(worker_hours, 4) if worker_hours is not None else None,
+            "unfinalized": bool(unfinalized),
+            "lead_attribution_ambiguous": bool(lead_attribution_ambiguous),
+        },
+        "blocked_reason": blocked_reason,
+    }
+
+
 def build_evals_snapshot(
     cfg: BoardConfig,
     *,
@@ -3601,6 +3707,11 @@ def build_evals_snapshot(
             "row_count": summary_data["row_count"],
             "total_rows": summary_data["total_rows"],
         }
+        accepted_outcomes: int | None = int(summary_data["window_merged"])
+        unfinalized_outcomes = bool(summary_data.get("window_unfinalized"))
+        lead_attribution_ambiguous = bool(summary_data.get("lead_attribution_ambiguous"))
+        worker_hours: float | None = summary_data.get("worker_hours")
+        summary_policy_source = summary_data.get("policy_source") or {}
     else:
         ledger_data = _collect_ledger(
             ledger_path,
@@ -3627,6 +3738,20 @@ def build_evals_snapshot(
             "row_count": ledger_data["row_count"],
             "total_rows": ledger_data["total_rows"],
         }
+        ledger_rows_list = ledger_data["rows"]
+        merged_rows_list = [r for r in ledger_rows_list if r["merged"]]
+        accepted_outcomes = len(merged_rows_list) if ledger_data["configured"] else None
+        unfinalized_outcomes = any(not r.get("merged_known", True) for r in ledger_rows_list)
+        lead_attribution_ambiguous = any(
+            r.get("attribution_mode") != "clean_100" or not r.get("lead_model")
+            for r in merged_rows_list
+        )
+        merge_secs = [r.get("merge_s") for r in merged_rows_list]
+        if merged_rows_list and all(isinstance(v, (int, float)) and v > 0 for v in merge_secs):
+            worker_hours = sum(float(v) for v in merge_secs) / 3600.0
+        else:
+            worker_hours = None
+        summary_policy_source = {}
 
     ledger_configured = ledger_source["configured"]
     routing_configured = routing_data["configured"]
@@ -3682,10 +3807,44 @@ def build_evals_snapshot(
             "detail": f"{summary['first_pass_pending']} merged task(s) have unknown first-pass outcome (excluded from the rate).",
         })
 
+    pairing_section = sections.get("pairing")
+    if isinstance(pairing_section, Mapping):
+        for role_row in pairing_section.get("roles") or ():
+            if isinstance(role_row, Mapping) and role_row.get("role") == "worker":
+                dur = role_row.get("duration_s_total")
+                if isinstance(dur, (int, float)) and dur > 0:
+                    worker_hours = float(dur) / 3600.0
+                    break
+    total_calls_int = int(routing_data["total_calls"])
+    total_cost_val = float(routing_data["total_cost_usd"])
+    total_requests = total_calls_int if routing_configured and total_calls_int > 0 else None
+    total_cost_usd = total_cost_val if routing_configured and total_cost_val > 0 else None
+    worker_cost_usd: float | None = None
+    if routing_configured:
+        role_costs = [
+            float(r["cost_usd"])
+            for r in routing_data["by_role"]
+            if r.get("role") == "worker" and isinstance(r.get("cost_usd"), (int, float))
+        ]
+        if role_costs:
+            worker_cost_usd = sum(role_costs)
+    policy_meta = _resolve_policy_metadata(cfg, summary_policy_source)
+    policy_economics = _compute_policy_economics(
+        accepted_outcomes=accepted_outcomes,
+        unfinalized=unfinalized_outcomes,
+        lead_attribution_ambiguous=lead_attribution_ambiguous,
+        total_cost_usd=total_cost_usd,
+        worker_cost_usd=worker_cost_usd,
+        total_requests=total_requests,
+        worker_hours=worker_hours,
+    )
+
     return {
         "window": win,
         "generated_at": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "cached": False,
+        "policy": policy_meta,
+        "policy_economics": policy_economics,
         "sources": {
             "ledger": ledger_source,
             "summary": summary_data["meta"],
@@ -3955,11 +4114,30 @@ def _demo_evals_snapshot(*, window: str = DEFAULT_WINDOW, now: datetime | None =
 
     total_calls = sum(r["calls"] for r in overall)
     total_errors = sum(r["errors"] for r in overall)
+    demo_accepted = sum(w["merged"] for w in workers)
+    demo_cost = round(1.84 * scale, 2)
+    demo_policy = {
+        "source_revision": "demo-policy-r1",
+        "experimental_arm": "control",
+        "source": "demo",
+        "available": True,
+    }
+    demo_economics = _compute_policy_economics(
+        accepted_outcomes=demo_accepted,
+        unfinalized=False,
+        lead_attribution_ambiguous=False,
+        total_cost_usd=demo_cost,
+        worker_cost_usd=round(demo_cost * 0.8, 2),
+        total_requests=total_calls,
+        worker_hours=72.0,
+    )
     return {
         "window": window,
         "generated_at": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "cached": False,
         "demo": True,
+        "policy": demo_policy,
+        "policy_economics": demo_economics,
         "sources": {
             "ledger": {
                 "configured": True,

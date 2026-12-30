@@ -2430,3 +2430,308 @@ def test_merge_summary_lead_records_ic_drift_weights_by_total_lead_calls() -> No
     assert single["total_lead_calls"] == 4
     assert single["ic_drift_call_ratio"] == 0.25
 
+
+
+def _econ_routing_file(routing_dir: Path, rows: list[dict[str, Any]]) -> None:
+    day = NOW.strftime("%Y-%m-%d")
+    _write_jsonl(routing_dir / f"{day}.jsonl", rows)
+
+
+def test_policy_economics_populated_and_policy_provenance(tmp_path: Path) -> None:
+    routing_dir = tmp_path / "routing"
+    ledger_path = tmp_path / "beads.jsonl"
+    _econ_routing_file(
+        routing_dir,
+        [
+            {
+                "time": (NOW - timedelta(hours=4)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "session": "ses-w1",
+                "provider": "provider-a",
+                "served": "model-alpha",
+                "group": {"id": "worker-main", "ref": "group/worker-main"},
+                "status": 200,
+                "ttft": 800,
+                "flow": 1000,
+                "out": 200,
+                "cost_usd": 0.6,
+            },
+            {
+                "time": (NOW - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "session": "ses-l1",
+                "provider": "provider-a",
+                "served": "model-lead",
+                "group": {"id": "lead-core", "ref": "group/lead-core"},
+                "status": 200,
+                "ttft": 900,
+                "flow": 1000,
+                "out": 100,
+                "cost_usd": 0.4,
+            },
+        ],
+    )
+    closed_iso = (NOW - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    rows = [
+        {
+            "bead_id": "bd-1",
+            "repo": "alpha-app",
+            "closed_at": closed_iso,
+            "served_model": "provider-a/model-alpha",
+            "lead_model": "provider-a/model-lead",
+            "attribution_mode": "clean_100",
+            "merged": True,
+            "loc": 120,
+            "first_pass_clean": True,
+            "wall_clock_to_merge_s": 3600,
+        },
+        {
+            "bead_id": "bd-2",
+            "repo": "alpha-app",
+            "closed_at": closed_iso,
+            "served_model": "provider-a/model-alpha",
+            "lead_model": "provider-a/model-lead",
+            "attribution_mode": "clean_100",
+            "merged": True,
+            "loc": 80,
+            "first_pass_clean": True,
+            "wall_clock_to_merge_s": 3600,
+        },
+    ]
+    _write_jsonl(ledger_path, rows)
+    cfg = BoardConfig(
+        demo=False,
+        evals_magpie_routing_dir=routing_dir,
+        evals_ledger_path=ledger_path,
+        evals_policy_source_revision="cfg-rev-7",
+        evals_experimental_arm="treatment-b",
+    )
+    snap = build_evals_snapshot(cfg, window="7d", now=NOW)
+    econ = snap["policy_economics"]
+    assert econ["cost_per_accepted_outcome"] == 0.5
+    assert econ["accepted_outcomes_per_worker_hour"] == 1.0
+    assert econ["total_requests_per_outcome"] == 1.0
+    assert econ["inputs"]["accepted_outcomes"] == 2
+    assert econ["inputs"]["total_cost_usd"] == 1.0
+    assert econ["inputs"]["worker_cost_usd"] == 0.6
+    assert econ["inputs"]["total_requests"] == 2
+    assert econ["inputs"]["worker_hours"] == 2.0
+    assert econ["blocked_reason"] is None
+    assert snap["policy"] == {
+        "source_revision": "cfg-rev-7",
+        "experimental_arm": "treatment-b",
+        "source": "config",
+        "available": True,
+    }
+
+
+def test_policy_economics_missing_and_unfinalized_inputs_stay_null(tmp_path: Path) -> None:
+    # No routing + no ledger: every derived metric and policy field is honestly null/unknown.
+    cfg_empty = BoardConfig(
+        demo=False,
+        evals_magpie_routing_dir=tmp_path / "missing-routing",
+        evals_ledger_path=tmp_path / "missing.jsonl",
+    )
+    snap_empty = build_evals_snapshot(cfg_empty, window="7d", now=NOW)
+    econ_empty = snap_empty["policy_economics"]
+    assert econ_empty["cost_per_accepted_outcome"] is None
+    assert econ_empty["accepted_outcomes_per_worker_hour"] is None
+    assert econ_empty["total_requests_per_outcome"] is None
+    assert econ_empty["blocked_reason"] == "missing_accepted_outcomes"
+    assert snap_empty["policy"]["source_revision"] is None
+    assert snap_empty["policy"]["experimental_arm"] is None
+    assert snap_empty["policy"]["available"] is False
+
+    # A v2 ledger row that never states its merge outcome is unfinalized: never count it as 0 or merged.
+    unfinal_dir = tmp_path / "unfinal"
+    unfinal_ledger = unfinal_dir / "beads.jsonl"
+    _write_jsonl(
+        unfinal_ledger,
+        [
+            {
+                "schema_version": 2,
+                "bead_id": "bd-pending",
+                "repo": "alpha-app",
+                "closed_at": (NOW - timedelta(hours=6)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "served_model": "provider-a/model-alpha",
+                "lead_model": "provider-a/model-lead",
+                "attribution_mode": "clean_100",
+            }
+        ],
+    )
+    routing_dir = tmp_path / "routing"
+    _econ_routing_file(
+        routing_dir,
+        [
+            {
+                "time": (NOW - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "provider": "provider-a",
+                "served": "model-alpha",
+                "status": 200,
+                "cost_usd": 1.0,
+            }
+        ],
+    )
+    cfg_unfinal = BoardConfig(
+        demo=False,
+        evals_magpie_routing_dir=routing_dir,
+        evals_ledger_path=unfinal_ledger,
+    )
+    snap_unfinal = build_evals_snapshot(cfg_unfinal, window="7d", now=NOW)
+    econ_unfinal = snap_unfinal["policy_economics"]
+    assert econ_unfinal["cost_per_accepted_outcome"] is None
+    assert econ_unfinal["accepted_outcomes_per_worker_hour"] is None
+    assert econ_unfinal["total_requests_per_outcome"] is None
+    assert econ_unfinal["inputs"]["accepted_outcomes"] is None
+    assert econ_unfinal["inputs"]["unfinalized"] is True
+    assert econ_unfinal["blocked_reason"] == "unfinalized"
+
+    # Summary path with merged_finalized=false and explicit policy metadata in summary.json.
+    sum_dir = tmp_path / "sum-unfinal"
+    sum_ledger = sum_dir / "beads.jsonl"
+    sum_path = sum_dir / "summary.json"
+    sum_path.parent.mkdir(parents=True, exist_ok=True)
+    sum_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "generated_at": NOW.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "policy": {"source_revision": "sum-rev-3", "experimental_arm": "canary"},
+                "windows": {
+                    "7d": {
+                        "beads": 2,
+                        "merged": 1,
+                        "merged_finalized": False,
+                        "workers": [],
+                        "workers_by_repo": {},
+                        "leads": [],
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg_sum = BoardConfig(
+        demo=False,
+        evals_magpie_routing_dir=tmp_path / "missing-routing",
+        evals_ledger_path=sum_ledger,
+        evals_policy_source_revision="cfg-rev-ignored",
+    )
+    snap_sum = build_evals_snapshot(cfg_sum, window="7d", now=NOW)
+    assert snap_sum["policy_economics"]["cost_per_accepted_outcome"] is None
+    assert snap_sum["policy_economics"]["inputs"]["unfinalized"] is True
+    assert snap_sum["policy"]["source_revision"] == "sum-rev-3"
+    assert snap_sum["policy"]["experimental_arm"] == "canary"
+    assert snap_sum["policy"]["source"] == "summary"
+
+
+def test_policy_economics_mixed_attribution_is_null_and_pairing_supplies_worker_hours(tmp_path: Path) -> None:
+    routing_dir = tmp_path / "routing"
+    ledger_path = tmp_path / "beads.jsonl"
+    _econ_routing_file(
+        routing_dir,
+        [
+            {
+                "time": (NOW - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "provider": "provider-a",
+                "served": "model-alpha",
+                "status": 200,
+                "cost_usd": 0.8,
+            }
+        ],
+    )
+    closed_iso = (NOW - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    rows = [
+        {
+            "bead_id": "bd-clean",
+            "repo": "alpha-app",
+            "closed_at": closed_iso,
+            "served_model": "provider-a/model-alpha",
+            "lead_model": "provider-a/model-lead",
+            "attribution_mode": "clean_100",
+            "merged": True,
+            "loc": 120,
+            "first_pass_clean": True,
+            "wall_clock_to_merge_s": 1800,
+        },
+        {
+            "bead_id": "bd-mixed",
+            "repo": "alpha-app",
+            "closed_at": closed_iso,
+            "served_model": "provider-a/model-alpha",
+            "lead_model": "provider-a/model-lead",
+            "attribution_mode": "dominant_85",
+            "merged": True,
+            "loc": 90,
+            "first_pass_clean": True,
+            "wall_clock_to_merge_s": 1800,
+        },
+    ]
+    _write_jsonl(ledger_path, rows)
+    cfg = BoardConfig(demo=False, evals_magpie_routing_dir=routing_dir, evals_ledger_path=ledger_path)
+    snap = build_evals_snapshot(cfg, window="7d", now=NOW)
+    econ = snap["policy_economics"]
+    assert econ["cost_per_accepted_outcome"] is None
+    assert econ["accepted_outcomes_per_worker_hour"] is None
+    assert econ["total_requests_per_outcome"] is None
+    assert econ["inputs"]["lead_attribution_ambiguous"] is True
+    assert econ["blocked_reason"] == "lead_attribution_ambiguous"
+
+    # Summary projection supplies worker duration via the existing pairing section; clean summary attribution populates.
+    sum_dir = tmp_path / "sum-clean"
+    sum_ledger = sum_dir / "beads.jsonl"
+    sum_path = sum_dir / "summary.json"
+    sum_path.parent.mkdir(parents=True, exist_ok=True)
+    worker_row = _make_summary_worker_row(
+        repo="alpha-app",
+        model="provider-a/model-alpha",
+        beads=4,
+        clean_beads=4,
+        dominant_beads=0,
+        merged=2,
+        fpc_count=2,
+        sub_merged=2,
+        sub_fpc_count=2,
+        avg_rework_tax=0.0,
+        rework_tax_total=0.0,
+        eval_sessions=4,
+        prem_sessions=0,
+        prem_rate=0.0,
+        canary="PASS",
+    )
+    sum_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 2,
+                "generated_at": NOW.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "policy": {"source_revision": "sum-rev-9", "experimental_arm": "treatment"},
+                "pairing": {
+                    "sessions": {
+                        "worker": {"sessions": 2, "turns_total": 20, "duration_s_total": 7200.0}
+                    }
+                },
+                "windows": {
+                    "7d": {
+                        "beads": 4,
+                        "merged": 2,
+                        "workers": [worker_row],
+                        "workers_by_repo": {"alpha-app": [worker_row]},
+                        "leads": [],
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg_sum = BoardConfig(
+        demo=False,
+        evals_magpie_routing_dir=routing_dir,
+        evals_ledger_path=sum_ledger,
+    )
+    snap_sum = build_evals_snapshot(cfg_sum, window="7d", now=NOW)
+    econ_sum = snap_sum["policy_economics"]
+    assert econ_sum["inputs"]["worker_hours"] == 2.0
+    assert econ_sum["accepted_outcomes_per_worker_hour"] == 1.0
+    assert econ_sum["cost_per_accepted_outcome"] == 0.4
+    assert econ_sum["total_requests_per_outcome"] == 0.5
+    assert econ_sum["inputs"]["lead_attribution_ambiguous"] is False
+    assert snap_sum["policy"]["source_revision"] == "sum-rev-9"
+    assert snap_sum["policy"]["experimental_arm"] == "treatment"

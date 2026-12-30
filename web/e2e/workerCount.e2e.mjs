@@ -72,6 +72,14 @@ async function expandWorkers(page, root = SIDE) {
   await page.waitForTimeout(200)
 }
 
+async function expandStats(page, root = SIDE) {
+  const section = page.locator(`${root} [data-testid="worker-stats"]`)
+  if ((await section.getAttribute('data-open')) !== 'true') {
+    await page.locator(`${root} [data-testid="worker-stats-line"]`).click()
+    await page.waitForTimeout(200)
+  }
+}
+
 async function railFacts(page, root) {
   return page.locator(`${root} ${WORKERS}`).evaluate((el) => {
     const shown = (n) => n.getClientRects().length > 0
@@ -83,9 +91,14 @@ async function railFacts(page, root) {
       warningBadge: el.querySelector('[data-unreachable]')?.getAttribute('data-unreachable') ?? '',
       healthyDot: Boolean(el.querySelector('[data-healthy-dot]')),
       rows: [...el.querySelectorAll('[data-worker-row]:not([data-worker-row$=":recent"])')].filter(shown).map((r) => r.getAttribute('data-worker-row')),
+      capacities: [...el.querySelectorAll('[data-worker-row]:not([data-worker-row$=":recent"])')].filter(shown).map((r) => r.getAttribute('data-worker-capacity') || ''),
+      capacityLabels: [...el.querySelectorAll('[data-worker-row]:not([data-worker-row$=":recent"])')].filter(shown).map((r) => r.querySelector('[data-worker-capacity-label]')?.textContent?.replace(/\s+/g, ' ').trim() || ''),
     }
   })
 }
+
+const CAPACITY_ORDER = ['producing_work', 'waiting_for_provider', 'running_tests', 'waiting_external', 'investigating', 'stalled']
+const countStates = (states) => Object.fromEntries(CAPACITY_ORDER.map((s) => [s, states.filter((x) => x === s).length]).filter(([, n]) => n > 0))
 
 function checkFacts(tag, facts) {
   if (facts.summary !== WANT_SUMMARY) fail(`${tag}: summary reads "${facts.summary}", expected "${WANT_SUMMARY}"`)
@@ -95,6 +108,10 @@ function checkFacts(tag, facts) {
   if (facts.clipped) fail(`${tag}: the warning summary clips (${facts.summary})`)
   if (facts.healthyDot) fail(`${tag}: the healthy dot is still shown beside an unreachable host`)
   if (/\bpool-a\b/.test(facts.summary)) fail(`${tag}: reachable host pool-a is named in the warning`)
+  if (facts.capacities.some((c) => !c || c === 'unknown')) {
+    fail(`${tag}: every running row carries an evidence-derived capacity state, got ${JSON.stringify(facts.capacities)}`)
+  }
+  if (facts.capacityLabels.some((l) => !l)) fail(`${tag}: a worker row is missing its capacity label`)
 }
 
 // ---- 1-2. Desktop: nine active workers, one unreachable pool host -------------------
@@ -110,6 +127,31 @@ function checkFacts(tag, facts) {
   const poolRows = open.rows.filter((k) => k.startsWith('worker:w_pool_'))
   if (poolRows.length !== 3) fail(`desktop-1440: pool-a workers listed ${poolRows.length}, expected 3`)
   else log('desktop-1440: the three workers hosted on reachable pool-a are listed')
+  const wantCapacity = {
+    producing_work: 2,
+    waiting_for_provider: 1,
+    running_tests: 1,
+    waiting_external: 1,
+    investigating: 1,
+    stalled: 3,
+  }
+  const rowCapacity = countStates(open.capacities)
+  if (JSON.stringify(rowCapacity) !== JSON.stringify(wantCapacity)) {
+    fail(`desktop-1440: row capacity states ${JSON.stringify(rowCapacity)}, expected ${JSON.stringify(wantCapacity)}`)
+  } else log(`desktop-1440: row capacity states ${JSON.stringify(rowCapacity)}`)
+  await expandStats(page)
+  const breakdown = await page.locator(`${SIDE} [data-testid="worker-stats"]`).evaluate((el) => ({
+    total: el.querySelector('[data-stat="capacity-header"] [data-stat-value="capacity-total"]')?.textContent?.trim() ?? '',
+    states: Object.fromEntries(
+      [...el.querySelectorAll('[data-stat^="capacity-"]')]
+        .filter((n) => n.getAttribute('data-stat') !== 'capacity-header')
+        .map((n) => [String(n.getAttribute('data-stat')).replace(/^capacity-/, ''), Number(n.querySelector('[data-count]')?.getAttribute('data-count') ?? -1)]),
+    ),
+  }))
+  if (breakdown.total !== String(RUNNING)) fail(`desktop-1440: capacity breakdown total is ${JSON.stringify(breakdown.total)}, expected ${RUNNING}`)
+  else if (JSON.stringify(breakdown.states) !== JSON.stringify(wantCapacity)) {
+    fail(`desktop-1440: capacity breakdown ${JSON.stringify(breakdown.states)}, expected ${JSON.stringify(wantCapacity)}`)
+  } else log(`desktop-1440: capacity breakdown matches live evidence (${Object.entries(wantCapacity).map(([k, v]) => `${v} ${k}`).join(', ')})`)
   if (!(await noHorizontalOverflow(page))) fail('desktop-1440: horizontal overflow')
   else log('desktop-1440: no horizontal overflow')
   await ctx.close()
