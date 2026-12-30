@@ -13,6 +13,7 @@ import shlex
 import shutil
 import secrets
 import string
+import threading
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -445,6 +446,9 @@ class BoardConfig:
     groups: dict[str, GroupConfig] = field(default_factory=dict)
     participants: dict[str, ParticipantConfig] = field(default_factory=dict)
     target_kinds: dict[str, str] = field(default_factory=dict)
+    # Guards read workspace/participant/target records concurrently with live reload/undo;
+    # writers swap all four dicts while holding this lock.
+    workspace_lock: Any = field(default_factory=threading.RLock, repr=False)
 
     demo: bool = False
     cwd: str | None = None
@@ -885,6 +889,15 @@ def _participant_kind(raw: Any, label: str, *, default: str = "execution") -> st
     return kind
 
 
+def _parse_int_order(raw: Any, label: str, default: int) -> int:
+    """Strict integer order: preserve explicit 0 and reject booleans/non-integers."""
+    if raw is None:
+        return default
+    if isinstance(raw, bool) or not isinstance(raw, int):
+        raise ValueError(f"{label}: must be an integer")
+    return raw
+
+
 def _parse_workspace_config(
     cfg: BoardConfig,
     raw_workspaces: Any,
@@ -929,6 +942,7 @@ def _parse_workspace_config(
         _reject_native_locators(table, table_name)
 
     parsed_workspaces: dict[str, WorkspaceConfig] = {}
+    panel_group_assignments: list[tuple[str, str, str]] = []
     for raw_id, raw in (raw_workspaces or {}).items():
         ws_id = _workspace_id(raw_id, f"workspaces.{raw_id}")
         if ws_id in parsed_workspaces:
@@ -943,9 +957,16 @@ def _parse_workspace_config(
             raise ValueError(f"workspaces.{raw_id}.groups: duplicate group identifier")
         raw_panels = raw.get("panels") or []
         if isinstance(raw_panels, dict):
-            panels_list = [
-                {"id": pid, **(p if isinstance(p, dict) else {})} for pid, p in raw_panels.items()
-            ]
+            panels_list = []
+            for pid, raw_panel in raw_panels.items():
+                if not isinstance(raw_panel, dict):
+                    raise ValueError(f"workspaces.{raw_id}.panels.{pid}: must be a table")
+                inner_id = raw_panel.get("id")
+                if inner_id is not None and str(inner_id).strip().lower() != str(pid).strip().lower():
+                    raise ValueError(
+                        f"workspaces.{raw_id}.panels.{pid}: inner id {inner_id!r} conflicts with key {pid!r}"
+                    )
+                panels_list.append({**raw_panel, "id": pid})
         elif isinstance(raw_panels, list):
             panels_list = raw_panels
         else:
@@ -968,28 +989,32 @@ def _parse_workspace_config(
                     f"workspaces.{raw_id}.panels.{panel_id}.kind: unsupported panel kind "
                     f"{panel_kind!r}; supported: {supported}"
                 )
-            try:
-                order = int(raw_panel.get("order") or index)
-            except (TypeError, ValueError) as exc:
-                raise ValueError(f"workspaces.{raw_id}.panels.{panel_id}.order: must be an integer") from exc
+            order = _parse_int_order(
+                raw_panel.get("order"), f"workspaces.{raw_id}.panels.{panel_id}.order", index
+            )
+            raw_group = raw_panel.get("group")
+            panel_group = (
+                _workspace_id(raw_group, f"workspaces.{raw_id}.panels.{panel_id}.group")
+                if raw_group is not None and str(raw_group).strip()
+                else ""
+            )
             panels.append(
                 WorkspacePanelConfig(
                     id=panel_id,
                     kind=panel_kind,
                     title=str(raw_panel.get("title") or ""),
                     target=str(raw_panel.get("target") or ""),
-                    group=str(raw_panel.get("group") or ""),
+                    group=panel_group,
                     order=order,
                 )
             )
-        try:
-            ws_order = int(raw.get("order") or 0)
-        except (TypeError, ValueError) as exc:
-            raise ValueError(f"workspaces.{raw_id}.order: must be an integer") from exc
+            if panel_group:
+                panel_group_assignments.append((panel_id, panel_group, f"workspaces.{raw_id}.panels.{panel_id}.group"))
+        ws_order = _parse_int_order(raw.get("order"), f"workspaces.{raw_id}.order", 0)
         parsed_workspaces[ws_id] = WorkspaceConfig(
             id=ws_id,
             title=str(raw.get("title") or ws_id),
-            kind=str(raw.get("kind") or "").strip().lower(),
+            kind=_participant_kind(raw.get("kind"), f"workspaces.{raw_id}", default=""),
             shortcut=str(raw.get("shortcut") or ""),
             order=ws_order,
             panels=panels,
@@ -1017,16 +1042,32 @@ def _parse_workspace_config(
                 raise ValueError(f"groups.{raw_id}.panels: panel {ref!r} already belongs to another group")
             refs.append(ref)
             group_panel_refs.add(ref)
-        try:
-            g_order = int(raw.get("order") or 0)
-        except (TypeError, ValueError) as exc:
-            raise ValueError(f"groups.{raw_id}.order: must be an integer") from exc
+        g_order = _parse_int_order(raw.get("order"), f"groups.{raw_id}.order", 0)
         parsed_groups[group_id] = GroupConfig(
             id=group_id,
             title=str(raw.get("title") or group_id),
             order=g_order,
             panels=refs,
         )
+    # A panel may belong to at most one group, whether named by [groups.*].panels
+    # or by its own panel.group field.
+    panel_group_owner: dict[str, str] = {}
+    for group_id, group in parsed_groups.items():
+        for ref in group.panels:
+            owner = panel_group_owner.get(ref)
+            if owner is not None and owner != group_id:
+                raise ValueError(
+                    f"groups.{group_id}.panels: panel {ref!r} already belongs to group {owner!r}"
+                )
+            panel_group_owner[ref] = group_id
+    for panel_id, group_id, label in panel_group_assignments:
+        owner = panel_group_owner.get(panel_id)
+        if owner is not None and owner != group_id:
+            raise ValueError(
+                f"{label}: panel {panel_id!r} already belongs to group {owner!r}; "
+                "a panel can belong to only one group"
+            )
+        panel_group_owner[panel_id] = group_id
     cfg.groups = parsed_groups
 
     parsed_participants: dict[str, ParticipantConfig] = {}
@@ -1055,10 +1096,18 @@ def _parse_workspace_config(
     cfg.participants = parsed_participants
 
     target_kinds: dict[str, str] = {}
+    seen_target_ids: dict[str, str] = {}
     for raw_id, raw in (raw_targets or {}).items():
         tid = str(raw_id or "").strip()
         if not tid:
             raise ValueError("targets: empty target identifier")
+        folded = tid.casefold()
+        if folded in seen_target_ids:
+            raise ValueError(
+                f"targets.{raw_id}: duplicate target identifier (case-insensitive conflict with "
+                f"{seen_target_ids[folded]!r})"
+            )
+        seen_target_ids[folded] = tid
         if isinstance(raw, str):
             raw = {"kind": raw}
         if not isinstance(raw, dict):
