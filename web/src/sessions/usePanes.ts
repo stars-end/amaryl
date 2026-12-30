@@ -23,7 +23,12 @@ import {
 import {
   decideTier,
   defaultProfile,
+  defaultProfiles,
+  DEFAULT_WORKSPACE_ID,
   migrateProfiles,
+  migrateWorkspaceProfiles,
+  normalizeWorkspaceKey,
+  persistWorkspaceProfiles,
   PHONE_SHELL_MAX_PX,
   PROFILES_KEY,
   resetProfile,
@@ -31,6 +36,8 @@ import {
   TIER_SETTLE_MS,
   tierForWidth,
   withProfile,
+  WORKSPACE_PROFILES_KEY,
+  workspaceProfilesFor,
   type LayoutTier,
   type PendingTier,
   type ProfilesDoc,
@@ -120,6 +127,8 @@ export interface Panes {
   layout: SlotsLayout
   /** The viewport tier whose profile is on screen: ultrawide, laptop or phone. */
   tier: LayoutTier
+  /** The workspace whose layout is mounted (execution, strategy, or a configured id). */
+  workspace: string
   /** Every tier's saved layout. The active one is `layout`. */
   profiles: ProfilesDoc
   /** Restore one viewport tier to its default layout and persist it; other tiers stay untouched. */
@@ -162,7 +171,9 @@ export function usePanes(
   model: SessionModel,
   targetsAvailable: boolean | null,
   opts?: { isUltra?: boolean; isWide?: boolean; unreadTargets?: ReadonlySet<string> },
+  workspace = DEFAULT_WORKSPACE_ID,
 ): Panes {
+  const workspaceId = normalizeWorkspaceKey(workspace) || DEFAULT_WORKSPACE_ID
   const isUltra = Boolean(opts?.isUltra)
   // Default true preserves the old model for callers (and tests) that omit the width flag.
   const isWide = opts?.isWide ?? true
@@ -188,20 +199,31 @@ export function usePanes(
     const flat = read(SLOTS_KEY)
     const legacy = flat == null ? migrateLayout(read) : null
     const migrated = migrateProfiles(flat, read(PROFILES_KEY), bootWidth(), legacy ?? undefined)
+    const workspaceBoot = migrateWorkspaceProfiles(
+      workspaceId,
+      serializeProfiles(migrated),
+      read(WORKSPACE_PROFILES_KEY),
+      bootWidth(),
+      flat,
+      legacy ?? undefined,
+    )
     // Desktop tiers default to distinct column themes when this device has no explicit
     // global scheme stored. Phone and single-slot layouts never take the preset.
-    let profiles = migrated
+    let profiles = workspaceBoot.profiles
     if (!hasExplicitScheme()) {
       for (const desktopTier of ['ultrawide', 'laptop'] as const) {
         const themed = applyDefaultColumnThemes(profiles.profiles[desktopTier], true)
         if (themed !== profiles.profiles[desktopTier]) profiles = withProfile(profiles, desktopTier, themed)
       }
     }
-    return { profiles, tier: tierForWidth(bootWidth()) }
+    return { profiles, workspace: workspaceBoot.workspace, tier: tierForWidth(bootWidth()) }
   })
   const [state, setState] = useState<SlotState>(() => initialSlotState(booted.profiles.profiles[booted.tier]))
   // Every tier's layout. The reducer only ever sees the active one; the others wait here untouched.
   const [profiles, setProfiles] = useState<ProfilesDoc>(booted.profiles)
+  const [activeWorkspace, setActiveWorkspace] = useState<string>(booted.workspace)
+  const activeWorkspaceRef = useRef(activeWorkspace)
+  activeWorkspaceRef.current = activeWorkspace
   const [tier, setTier] = useState<LayoutTier>(booted.tier)
   const tierRef = useRef(tier)
   tierRef.current = tier
@@ -211,7 +233,9 @@ export function usePanes(
   const dispatch = useCallback((action: SlotAction) => setState((cur) => slots(cur, action)), [])
   const { layout } = state
   // True when nothing was saved for this origin before this load: only then may defaults be seeded.
-  const [freshStart] = useState(() => read(SLOTS_KEY) == null && read(PROFILES_KEY) == null)
+  const [freshStart] = useState(
+    () => read(SLOTS_KEY) == null && read(PROFILES_KEY) == null && read(WORKSPACE_PROFILES_KEY) == null,
+  )
   const [notice, setNotice] = useState('')
   const seededRef = useRef(false)
   const quadSeededRef = useRef(false)
@@ -225,15 +249,41 @@ export function usePanes(
   useEffect(() => {
     setProfiles((cur) => withProfile(cur, tierRef.current, state.layout))
   }, [state.layout])
-  // Every tier's layout is persisted per device in one versioned key (active/back/undo are
-  // session state, not persisted). The old flat key is never written: it stays for rollback.
+  // Every tier's layout is persisted per device in workspace-scoped storage (active/back/undo
+  // are session state, not persisted). The write merges the active workspace into whatever is
+  // already stored so two windows (execution + strategy) never clobber each other's layout.
+  // The legacy single-workspace key keeps the execution layout for rollback.
   useEffect(() => {
     try {
-      window.localStorage.setItem(PROFILES_KEY, serializeProfiles(profiles))
+      persistWorkspaceProfiles(window.localStorage, activeWorkspace, profiles)
+      if (activeWorkspace === DEFAULT_WORKSPACE_ID) {
+        window.localStorage.setItem(PROFILES_KEY, serializeProfiles(profiles))
+      }
     } catch {
       /* storage full or blocked */
     }
-  }, [profiles])
+  }, [profiles, activeWorkspace])
+
+  // Navigating to another workspace loads that workspace's own layout; the workspace
+  // being left saves its final layout first. Focus, navigation and undo stay per window.
+  useEffect(() => {
+    if (workspaceId === activeWorkspaceRef.current) return
+    try {
+      const merged = persistWorkspaceProfiles(window.localStorage, activeWorkspaceRef.current, profilesRef.current)
+      const nextProfiles = workspaceProfilesFor(merged, workspaceId)
+      activeWorkspaceRef.current = workspaceId
+      setActiveWorkspace(workspaceId)
+      setProfiles(nextProfiles)
+      setState(initialSlotState(nextProfiles.profiles[tierRef.current]))
+    } catch {
+      /* storage unavailable: switch in memory to defaults */
+      const nextProfiles = defaultProfiles()
+      activeWorkspaceRef.current = workspaceId
+      setActiveWorkspace(workspaceId)
+      setProfiles(nextProfiles)
+      setState(initialSlotState(nextProfiles.profiles[tierRef.current]))
+    }
+  }, [workspaceId])
 
   // ---- Tier switching ------------------------------------------------------------
   // The window's tier changes only when the width crosses a threshold by 40px and then
@@ -610,6 +660,7 @@ export function usePanes(
   return {
     layout,
     tier,
+    workspace: activeWorkspace,
     profiles,
     resetLayout,
     slots: layout.slots,

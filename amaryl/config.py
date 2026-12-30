@@ -45,6 +45,42 @@ LEAD_TONES = frozenset({"slate", "indigo", "emerald", "amber", "sky", "teal", "r
 AGY_MODES = frozenset({"auto", "daemon", "embedded"})
 AGY_ACCOUNT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 AGY_APP_DATA_DIR_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+WORKSPACE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+PARTICIPANT_KINDS = frozenset({"strategy", "execution"})
+FORBIDDEN_NATIVE_LOCATOR_KEYS = frozenset(
+    {
+        "window_id",
+        "block_id",
+        "pane_id",
+        "pid",
+        "tty",
+        "screen",
+        "rect",
+        "bounds",
+        "geometry",
+        "position",
+    }
+)
+SUPPORTED_PANEL_KINDS = frozenset(
+    {
+        "sessions",
+        "strategy",
+        "strategy-overview",
+        "strategy-discussions",
+        "strategy-decisions",
+        "strategy-research",
+        "overview",
+        "discussions",
+        "decisions",
+        "research",
+        "inbox",
+        "fleet",
+        "issues",
+        "artifacts",
+        "shortcut",
+        "custom",
+    }
+)
 
 
 @dataclass(slots=True)
@@ -72,6 +108,47 @@ class PairTargetConfig:
     title: str
     repo: Path
     tab: str
+
+
+@dataclass(slots=True)
+class WorkspacePanelConfig:
+    id: str
+    kind: str = "sessions"
+    title: str = ""
+    target: str = ""
+    group: str = ""
+    order: int = 0
+
+
+@dataclass(slots=True)
+class WorkspaceConfig:
+    id: str
+    title: str = ""
+    kind: str = ""
+    shortcut: str = ""
+    order: int = 0
+    panels: list[WorkspacePanelConfig] = field(default_factory=list)
+    groups: list[str] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class GroupConfig:
+    id: str
+    title: str = ""
+    order: int = 0
+    panels: list[str] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class ParticipantConfig:
+    id: str
+    kind: str = "execution"
+    display: str = ""
+    role: str = ""
+    lead: str = ""
+    target: str = ""
+    workspace: str = ""
+    aliases: list[str] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -359,6 +436,15 @@ class BoardConfig:
     strategy_helper_cmd: list[str] = field(default_factory=list)
     strategy_decisions_index: Path | None = None
     strategy_timeout_seconds: int = 20
+
+    # Declarative multi-window workspace config ([workspaces.*], [groups.*], [participants.*]).
+    # Panels/groups are UI composition only; participant/target kind is authoritative and
+    # is never derived from workspace UI config.
+    config_path: Path | None = None
+    workspaces: dict[str, WorkspaceConfig] = field(default_factory=dict)
+    groups: dict[str, GroupConfig] = field(default_factory=dict)
+    participants: dict[str, ParticipantConfig] = field(default_factory=dict)
+    target_kinds: dict[str, str] = field(default_factory=dict)
 
     demo: bool = False
     cwd: str | None = None
@@ -783,6 +869,204 @@ def _validate_http_origin_url(raw: str, label: str) -> str:
     return cleaned
 
 
+def _workspace_id(raw: Any, label: str) -> str:
+    value = str(raw or "").strip().lower()
+    if not WORKSPACE_ID_RE.fullmatch(value):
+        raise ValueError(f"{label}: invalid identifier {raw!r} (use lowercase letters, digits, '_' or '-')")
+    return value
+
+
+def _participant_kind(raw: Any, label: str, *, default: str = "execution") -> str:
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return default
+    kind = str(raw).strip().lower()
+    if kind not in PARTICIPANT_KINDS:
+        raise ValueError(f"{label}: kind must be 'strategy' or 'execution', got {raw!r}")
+    return kind
+
+
+def _parse_workspace_config(
+    cfg: BoardConfig,
+    raw_workspaces: Any,
+    raw_groups: Any,
+    raw_participants: Any,
+    raw_targets: Any,
+) -> None:
+    """Parse declarative [workspaces.*], [groups.*], [participants.*] and [targets.*].
+
+    Strict at config-load time (invalid TOML values raise ValueError); the live
+    workspace store catches these and keeps the last-good snapshot with actionable
+    placeholders instead of crashing the running server.
+    """
+    if raw_workspaces and not isinstance(raw_workspaces, dict):
+        raise ValueError("workspaces: must be a table")
+    if raw_groups and not isinstance(raw_groups, dict):
+        raise ValueError("groups: must be a table")
+    if raw_participants and not isinstance(raw_participants, dict):
+        raise ValueError("participants: must be a table")
+    if raw_targets and not isinstance(raw_targets, dict):
+        raise ValueError("targets: must be a table")
+
+    def _reject_native_locators(value: Any, label: str) -> None:
+        if isinstance(value, dict):
+            for key, item in value.items():
+                key_l = str(key).strip().lower()
+                if key_l in FORBIDDEN_NATIVE_LOCATOR_KEYS:
+                    raise ValueError(
+                        f"{label}.{key}: raw native locators are not allowed in shared workspace config"
+                    )
+                _reject_native_locators(item, f"{label}.{key}")
+        elif isinstance(value, list):
+            for index, item in enumerate(value):
+                _reject_native_locators(item, f"{label}[{index}]")
+
+    for table_name, table in (
+        ("workspaces", raw_workspaces or {}),
+        ("groups", raw_groups or {}),
+        ("participants", raw_participants or {}),
+        ("targets", raw_targets or {}),
+    ):
+        _reject_native_locators(table, table_name)
+
+    parsed_workspaces: dict[str, WorkspaceConfig] = {}
+    for raw_id, raw in (raw_workspaces or {}).items():
+        ws_id = _workspace_id(raw_id, f"workspaces.{raw_id}")
+        if ws_id in parsed_workspaces:
+            raise ValueError(f"workspaces.{raw_id}: duplicate workspace identifier {ws_id!r}")
+        if not isinstance(raw, dict):
+            raise ValueError(f"workspaces.{raw_id}: must be a table")
+        ws_groups_raw = raw.get("groups") or []
+        if not isinstance(ws_groups_raw, list):
+            raise ValueError(f"workspaces.{raw_id}.groups: must be a list")
+        ws_groups = [_workspace_id(g, f"workspaces.{raw_id}.groups") for g in ws_groups_raw]
+        if len(set(ws_groups)) != len(ws_groups):
+            raise ValueError(f"workspaces.{raw_id}.groups: duplicate group identifier")
+        raw_panels = raw.get("panels") or []
+        if isinstance(raw_panels, dict):
+            panels_list = [
+                {"id": pid, **(p if isinstance(p, dict) else {})} for pid, p in raw_panels.items()
+            ]
+        elif isinstance(raw_panels, list):
+            panels_list = raw_panels
+        else:
+            raise ValueError(f"workspaces.{raw_id}.panels: must be a list or table")
+        panels: list[WorkspacePanelConfig] = []
+        seen_panels: set[str] = set()
+        for index, raw_panel in enumerate(panels_list):
+            if not isinstance(raw_panel, dict):
+                raise ValueError(f"workspaces.{raw_id}.panels[{index}]: must be a table")
+            panel_id = _workspace_id(raw_panel.get("id"), f"workspaces.{raw_id}.panels[{index}].id")
+            if panel_id in seen_panels:
+                raise ValueError(
+                    f"workspaces.{raw_id}.panels: duplicate panel identifier {panel_id!r}"
+                )
+            seen_panels.add(panel_id)
+            panel_kind = str(raw_panel.get("kind") or "sessions").strip().lower()
+            if panel_kind not in SUPPORTED_PANEL_KINDS:
+                supported = ", ".join(sorted(SUPPORTED_PANEL_KINDS))
+                raise ValueError(
+                    f"workspaces.{raw_id}.panels.{panel_id}.kind: unsupported panel kind "
+                    f"{panel_kind!r}; supported: {supported}"
+                )
+            try:
+                order = int(raw_panel.get("order") or index)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"workspaces.{raw_id}.panels.{panel_id}.order: must be an integer") from exc
+            panels.append(
+                WorkspacePanelConfig(
+                    id=panel_id,
+                    kind=panel_kind,
+                    title=str(raw_panel.get("title") or ""),
+                    target=str(raw_panel.get("target") or ""),
+                    group=str(raw_panel.get("group") or ""),
+                    order=order,
+                )
+            )
+        try:
+            ws_order = int(raw.get("order") or 0)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"workspaces.{raw_id}.order: must be an integer") from exc
+        parsed_workspaces[ws_id] = WorkspaceConfig(
+            id=ws_id,
+            title=str(raw.get("title") or ws_id),
+            kind=str(raw.get("kind") or "").strip().lower(),
+            shortcut=str(raw.get("shortcut") or ""),
+            order=ws_order,
+            panels=panels,
+            groups=ws_groups,
+        )
+    cfg.workspaces = parsed_workspaces
+
+    parsed_groups: dict[str, GroupConfig] = {}
+    group_panel_refs: set[str] = set()
+    for raw_id, raw in (raw_groups or {}).items():
+        group_id = _workspace_id(raw_id, f"groups.{raw_id}")
+        if group_id in parsed_groups:
+            raise ValueError(f"groups.{raw_id}: duplicate group identifier {group_id!r}")
+        if not isinstance(raw, dict):
+            raise ValueError(f"groups.{raw_id}: must be a table")
+        raw_panels = raw.get("panels") or []
+        if not isinstance(raw_panels, list):
+            raise ValueError(f"groups.{raw_id}.panels: must be a list")
+        refs: list[str] = []
+        for index, raw_ref in enumerate(raw_panels):
+            ref = _workspace_id(raw_ref, f"groups.{raw_id}.panels[{index}]")
+            if ref in refs:
+                raise ValueError(f"groups.{raw_id}.panels: duplicate panel identifier {ref!r}")
+            if ref in group_panel_refs:
+                raise ValueError(f"groups.{raw_id}.panels: panel {ref!r} already belongs to another group")
+            refs.append(ref)
+            group_panel_refs.add(ref)
+        try:
+            g_order = int(raw.get("order") or 0)
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"groups.{raw_id}.order: must be an integer") from exc
+        parsed_groups[group_id] = GroupConfig(
+            id=group_id,
+            title=str(raw.get("title") or group_id),
+            order=g_order,
+            panels=refs,
+        )
+    cfg.groups = parsed_groups
+
+    parsed_participants: dict[str, ParticipantConfig] = {}
+    for raw_id, raw in (raw_participants or {}).items():
+        pid = _workspace_id(raw_id, f"participants.{raw_id}")
+        if pid in parsed_participants:
+            raise ValueError(f"participants.{raw_id}: duplicate participant identifier {pid!r}")
+        if isinstance(raw, str):
+            raw = {"kind": raw}
+        if not isinstance(raw, dict):
+            raise ValueError(f"participants.{raw_id}: must be a table")
+        kind = _participant_kind(raw.get("kind"), f"participants.{raw_id}")
+        aliases_raw = raw.get("aliases") or []
+        if not isinstance(aliases_raw, list):
+            raise ValueError(f"participants.{raw_id}.aliases: must be a list")
+        parsed_participants[pid] = ParticipantConfig(
+            id=pid,
+            kind=kind,
+            display=str(raw.get("display") or ""),
+            role=str(raw.get("role") or ""),
+            lead=str(raw.get("lead") or ""),
+            target=str(raw.get("target") or ""),
+            workspace=str(raw.get("workspace") or ""),
+            aliases=[str(a) for a in aliases_raw if str(a).strip()],
+        )
+    cfg.participants = parsed_participants
+
+    target_kinds: dict[str, str] = {}
+    for raw_id, raw in (raw_targets or {}).items():
+        tid = str(raw_id or "").strip()
+        if not tid:
+            raise ValueError("targets: empty target identifier")
+        if isinstance(raw, str):
+            raw = {"kind": raw}
+        if not isinstance(raw, dict):
+            raise ValueError(f"targets.{raw_id}: must be a table")
+        target_kinds[tid] = _participant_kind(raw.get("kind"), f"targets.{raw_id}")
+    cfg.target_kinds = target_kinds
+
+
 def load_config(config_path: str | Path | None = None, *, demo: bool = False, cwd: str | None = None) -> BoardConfig:
     cfg = BoardConfig(demo=demo, cwd=cwd)
     raw_path = config_path or os.environ.get("AMARYL_CONFIG")
@@ -796,8 +1080,16 @@ def load_config(config_path: str | Path | None = None, *, demo: bool = False, cw
     if path is not None and path.exists():
         with path.open("rb") as handle:
             data = tomllib.load(handle)
+    cfg.config_path = path
 
     if demo:
+        _parse_workspace_config(
+            cfg,
+            data.get("workspaces") or {},
+            data.get("groups") or {},
+            data.get("participants") or {},
+            data.get("targets") or {},
+        )
         return _apply_demo_presentation(cfg, data)
 
     board = data.get("board") or {}
@@ -822,6 +1114,10 @@ def load_config(config_path: str | Path | None = None, *, demo: bool = False, cw
     workers = data.get("workers") or {}
     strategy = data.get("strategy") or {}
     shipping_speed = data.get("shipping_speed") or {}
+    workspaces = data.get("workspaces") or {}
+    groups = data.get("groups") or {}
+    participants = data.get("participants") or {}
+    targets = data.get("targets") or {}
 
     for key in ("title", "owner_name", "actor", "timezone"):
         if board.get(key):
@@ -1221,6 +1517,8 @@ def load_config(config_path: str | Path | None = None, *, demo: bool = False, cw
             cfg.strategy_decisions_index = _expand(str(strategy["decisions_index"]))
         if "timeout_seconds" in strategy:
             cfg.strategy_timeout_seconds = max(1, min(120, int(strategy["timeout_seconds"])))
+
+    _parse_workspace_config(cfg, workspaces, groups, participants, targets)
 
     env_map = {
         "AMARYL_TITLE": "title",

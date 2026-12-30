@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { QueueItem, ReviewTarget, SessionEventPayload } from '../types'
 import {
+  claimNotificationDelivery,
   computeSessionCueSets,
   createNotificationGate,
   diffNewNeedsGates,
@@ -126,6 +127,9 @@ export function useSessionNotifications(
 
   const gateRef = useRef(createNotificationGate())
   const seenNeedsRef = useRef<Set<string> | null>(null)
+  // One stable owner per window; the claim map dedupes OS notifications/chimes
+  // when two windows subscribe to the same SSE stream.
+  const ownerIdRef = useRef<string>(`win_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`)
   const optsRef = useRef(opts)
   optsRef.current = opts
   const prefsRef = useRef({ browserEnabled, chimeEnabled })
@@ -152,6 +156,19 @@ export function useSessionNotifications(
       }
     }
 
+    const external = decision.channel === 'browser' || wantChime
+    const claimTag = decision.tag || `${ev.kind}:${ev.target_name || ev.issue_id || ''}:${ev.turn_id || ev.at || ''}`
+    let storage: Storage | null = null
+    try {
+      storage = typeof window !== 'undefined' ? window.localStorage : null
+    } catch {
+      storage = null
+    }
+    if (external && !claimNotificationDelivery(claimTag, Date.now(), storage, ownerIdRef.current)) {
+      // Another window already delivered this external notification; stay quiet here.
+      return
+    }
+
     if (wantChime) {
       playSubtleChime()
     }
@@ -164,7 +181,8 @@ export function useSessionNotifications(
             tag: decision.tag,
           })
           n.onclick = () => {
-            window.focus()
+            // Only focus after the founder clicks the OS notification; SSE arrival never steals focus.
+            if (typeof document !== 'undefined' && document.hidden) window.focus()
             jump()
             n.close()
           }

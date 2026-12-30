@@ -44,6 +44,123 @@ _CACHE: TtlCache[tuple[str, str], dict[str, str] | None] = TtlCache(
 )
 
 
+class StrategyTargetError(ValueError):
+    """Raised when an execution action targets a kind='strategy' participant/target."""
+
+
+def normalize_participant_kind(raw: object) -> str | None:
+    """Return the persisted authoritative kind, or None when absent/invalid.
+
+    Never inferred from workspace UI config; only explicit participant/target
+    records may carry a kind.
+    """
+    if not isinstance(raw, str):
+        return None
+    kind = raw.strip().lower()
+    return kind if kind in {"strategy", "execution"} else None
+
+
+def _participant_matches(participant: object, target_name: str) -> bool:
+    key = target_name.strip()
+    if not key:
+        return False
+    lower = key.lower()
+    for attr in ("id", "lead", "target", "display"):
+        value = getattr(participant, attr, "")
+        if isinstance(value, str) and value.strip() and value.strip().lower() == lower:
+            return True
+    aliases = getattr(participant, "aliases", ()) or ()
+    return any(isinstance(alias, str) and alias.strip().lower() == lower for alias in aliases)
+
+
+def resolve_target_kind(cfg: object, target_name: str) -> str:
+    """Resolve the authoritative persisted kind for a participant/target.
+
+    Returns 'strategy', 'execution', or '' when no record names the target.
+    Conflicting records fail closed to 'strategy' so a strategy participant can
+    never be elevated to execution by a duplicate execution record.
+    """
+    key = (target_name or "").strip()
+    if not key:
+        return ""
+    kinds: set[str] = set()
+    target_kinds = getattr(cfg, "target_kinds", {}) or {}
+    if isinstance(target_kinds, dict):
+        for raw_key, raw_kind in target_kinds.items():
+            if isinstance(raw_key, str) and raw_key.strip().lower() == key.lower():
+                kind = normalize_participant_kind(raw_kind)
+                if kind:
+                    kinds.add(kind)
+    participants = getattr(cfg, "participants", {}) or {}
+    if isinstance(participants, dict):
+        for participant in participants.values():
+            if _participant_matches(participant, key):
+                kind = normalize_participant_kind(getattr(participant, "kind", ""))
+                if kind:
+                    kinds.add(kind)
+    if "strategy" in kinds:
+        return "strategy"
+    if "execution" in kinds:
+        return "execution"
+    return ""
+
+
+def is_strategy_target(cfg: object, target_name: str) -> bool:
+    return resolve_target_kind(cfg, target_name) == "strategy"
+
+
+def assert_execution_target_allowed(cfg: object, target_name: str, *, action: str = "execution action") -> None:
+    """Fail closed when an execution action targets a kind='strategy' participant."""
+    if is_strategy_target(cfg, target_name):
+        raise StrategyTargetError(
+            f"{action} refused: {target_name!r} is an authoritative kind='strategy' participant"
+        )
+
+
+def participant_record(cfg: object, target_name: str) -> dict[str, object]:
+    """Return the persisted participant/target record (with kind) for one target."""
+    key = (target_name or "").strip()
+    participants = getattr(cfg, "participants", {}) or {}
+    if isinstance(participants, dict):
+        for pid, participant in participants.items():
+            if _participant_matches(participant, key):
+                kind = normalize_participant_kind(getattr(participant, "kind", "")) or "execution"
+                return {
+                    "id": getattr(participant, "id", pid),
+                    "kind": kind,
+                    "display": getattr(participant, "display", ""),
+                    "role": getattr(participant, "role", ""),
+                    "lead": getattr(participant, "lead", ""),
+                    "target": getattr(participant, "target", ""),
+                    "workspace": getattr(participant, "workspace", ""),
+                    "aliases": list(getattr(participant, "aliases", ()) or ()),
+                }
+    kind = resolve_target_kind(cfg, key)
+    return {"id": key, "kind": kind or "execution"} if key else {}
+
+
+def annotate_target_kind(cfg: object, row: dict[str, Any]) -> dict[str, Any]:
+    """Attach the authoritative persisted kind to a target/participant row."""
+    if not isinstance(row, dict):
+        return row
+    names = [
+        str(row.get(key) or "").strip()
+        for key in ("target_name", "lead", "target", "participant_id", "id", "name")
+        if str(row.get(key) or "").strip()
+    ]
+    kind = ""
+    for name in names:
+        resolved = resolve_target_kind(cfg, name)
+        if resolved == "strategy":
+            kind = "strategy"
+            break
+        if resolved and not kind:
+            kind = resolved
+    out = dict(row)
+    out["kind"] = kind or "execution"
+    return out
+
+
 def _trusted_cli_path(raw: object) -> Path | None:
     """Return only a strict, user-owned, versioned OpenCode executable."""
     if not isinstance(raw, (str, Path)):

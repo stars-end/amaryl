@@ -377,3 +377,62 @@ max_parallel = 2
 # endpoint_url = "https://your-colab-tunnel.example.com"
 # token_file = "~/.config/amaryl/colab-token"
 # max_parallel = 2
+
+# Multi-window workspaces (Stage 2). Built-in execution and strategy workspaces are
+# always addressable; declare extra workspaces/panels/groups here. Changes are picked
+# up live without a restart; an invalid save keeps the last-good layout with actionable
+# placeholders, and /api/workspaces/undo restores the previous valid snapshot.
+# Raw native window/pane locators (window_id, pid, tty, screen, rect, bounds, ...)
+# are rejected: windows are native browser/PWA tabs, not OS-managed windows.
+#
+# [workspaces.execution]
+# title = "Execution"
+# kind = "execution"
+# order = 0
+# groups = ["delivery"]
+#
+# [[workspaces.execution.panels]]
+# id = "sessions"
+# kind = "sessions"
+# title = "Sessions"
+# order = 0
+# group = "delivery"
+#
+# [workspaces.strategy]
+# title = "Strategy"
+# kind = "strategy"
+# order = 1
+#
+# [[workspaces.strategy.panels]]
+# id = "strategy-overview"
+# kind = "strategy-overview"
+# title = "Overview"
+# order = 0
+#
+# [groups.delivery]
+# title = "Delivery"
+# order = 0
+# panels = ["sessions"]
+#
+# Participant/target `kind` is authoritative and persisted only here: it is never
+# inferred from workspace UI composition. Strategy participants fail closed for every
+# execution action (lead prompts, dispatch, pair launch, review requests, pane input,
+# agy/OpenCode/harness prompts).
+#
+# [participants.atlas-lead]
+# kind = "execution"          # execution | strategy
+# display = "Atlas lead"
+# role = "lead"
+# lead = "atlas-lead"
+# target = "atlas-lead"
+# workspace = "execution"
+# aliases = ["atlas"]
+#
+# [participants.strategy-analyst]
+# kind = "strategy"
+# display = "Strategy analyst"
+# role = "analyst"
+# workspace = "strategy"
+#
+# [targets.atlas-lead]
+# kind = "execution"
