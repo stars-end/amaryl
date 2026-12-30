@@ -57,6 +57,12 @@ function notify(entry: ResourceEntry<unknown>): void {
   for (const listener of [...entry.listeners]) listener()
 }
 
+function evictIfIdle(entry: ResourceEntry<unknown>): void {
+  if (entry.consumers === 0 && entry.listeners.size === 0 && !entry.inFlight) {
+    if (entries.get(entry.key) === entry) entries.delete(entry.key)
+  }
+}
+
 function errorText(err: unknown, fallback: string): string {
   return err instanceof Error && err.message ? err.message : fallback
 }
@@ -82,6 +88,7 @@ function startFetch<T>(entry: ResourceEntry<T>): Promise<void> {
       entry.inFlight = null
       entry.loading = false
       notify(entry as ResourceEntry<unknown>)
+      evictIfIdle(entry as ResourceEntry<unknown>)
     })
   entry.inFlight = request
   return request
@@ -110,6 +117,7 @@ export function releaseStrategyResource(key: string): void {
   const entry = entries.get(key) as ResourceEntry<unknown> | undefined
   if (!entry) return
   entry.consumers = Math.max(0, entry.consumers - 1)
+  evictIfIdle(entry)
 }
 
 export function subscribeStrategyResource(key: string, listener: () => void): () => void {
@@ -117,6 +125,7 @@ export function subscribeStrategyResource(key: string, listener: () => void): ()
   entry.listeners.add(listener)
   return () => {
     entry.listeners.delete(listener)
+    evictIfIdle(entry)
   }
 }
 

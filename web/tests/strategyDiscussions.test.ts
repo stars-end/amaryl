@@ -1325,6 +1325,36 @@ describe('strategy forum and collaborator readback projection', () => {
     assert.equal(buildStrategyForum(forumFixture({ zero_inference: false })).zeroInference, false)
   })
 
+  it('unions decision references and authority references when the primary list is empty', () => {
+    const view = buildStrategyForum(
+      forumFixture({
+        authoritative_decisions: [],
+        decision_references: [
+          {
+            id: 'XD-201',
+            title: 'Decision reference one',
+            status: 'accepted',
+            href: 'https://example.com/decisions/XD-201',
+          },
+        ],
+        authority_references: [
+          {
+            id: 'XD-202',
+            title: 'Authority reference two',
+            status: 'accepted',
+            reference: 'XD-202',
+          },
+        ],
+      }),
+    )
+    assert.deepEqual(
+      view.authorityRefs.map((item) => item.id),
+      ['XD-201', 'XD-202'],
+    )
+    assert.equal(view.authorityRefs[0].href, 'https://example.com/decisions/XD-201')
+    assert.equal(view.authorityRefs[1].reference, 'XD-202')
+  })
+
   it('falls back to an unavailable forum projection without inferring capability or changes', () => {
     const missing = buildStrategyTopic(topicResponse())
     assert.equal(missing.forum.available, false)
@@ -1620,19 +1650,128 @@ describe('strategy read cache sharing', () => {
     releaseStrategyResource(STRATEGY_OVERVIEW_KEY)
     unsubscribe()
     assert.deepEqual(strategyResourceSnapshot<{ ok: boolean }>(STRATEGY_OVERVIEW_KEY), {
-      data: { ok: true },
+      data: null,
       error: null,
-      loading: false,
+      loading: true,
     })
     acquireStrategyResource(STRATEGY_OVERVIEW_KEY, loader)
     assert.equal(calls, 2)
     const during = strategyResourceSnapshot<{ ok: boolean; call?: number }>(STRATEGY_OVERVIEW_KEY)
     assert.equal(during.loading, true)
-    assert.equal(during.data?.ok, true)
+    assert.equal(during.data, null)
     await flush()
     const after = strategyResourceSnapshot<{ ok: boolean; call?: number }>(STRATEGY_OVERVIEW_KEY)
     assert.equal(after.loading, false)
     assert.equal(after.data?.call, 2)
+    releaseStrategyResource(STRATEGY_OVERVIEW_KEY)
+    assert.deepEqual(strategyResourceSnapshot<{ ok: boolean }>(STRATEGY_OVERVIEW_KEY), {
+      data: null,
+      error: null,
+      loading: true,
+    })
+    resetStrategyReadCache()
+  })
+
+  it('evicts an idle entry after the last consumer unmounts and fetches fresh on remount', async () => {
+    resetStrategyReadCache()
+    let calls = 0
+    const loader = () => {
+      calls += 1
+      return Promise.resolve({ ok: true, call: calls })
+    }
+    const unsubscribeFirst = subscribeStrategyResource(STRATEGY_OVERVIEW_KEY, () => {})
+    acquireStrategyResource(STRATEGY_OVERVIEW_KEY, loader)
+    await flush()
+    assert.deepEqual(strategyResourceSnapshot<{ ok: boolean; call: number }>(STRATEGY_OVERVIEW_KEY), {
+      data: { ok: true, call: 1 },
+      error: null,
+      loading: false,
+    })
+    unsubscribeFirst()
+    releaseStrategyResource(STRATEGY_OVERVIEW_KEY)
+    assert.deepEqual(strategyResourceSnapshot<{ ok: boolean; call: number }>(STRATEGY_OVERVIEW_KEY), {
+      data: null,
+      error: null,
+      loading: true,
+    })
+    const unsubscribeSecond = subscribeStrategyResource(STRATEGY_OVERVIEW_KEY, () => {})
+    acquireStrategyResource(STRATEGY_OVERVIEW_KEY, loader)
+    assert.equal(calls, 2)
+    assert.equal(strategyResourceSnapshot<{ ok: boolean; call: number }>(STRATEGY_OVERVIEW_KEY).loading, true)
+    await flush()
+    assert.equal(strategyResourceSnapshot<{ ok: boolean; call: number }>(STRATEGY_OVERVIEW_KEY).data?.call, 2)
+    unsubscribeSecond()
+    releaseStrategyResource(STRATEGY_OVERVIEW_KEY)
+    resetStrategyReadCache()
+  })
+
+  it('keeps one shared in-flight fetch across unmount and remount and evicts after final release', async () => {
+    resetStrategyReadCache()
+    let resolveFetch!: (value: { ok: boolean }) => void
+    const pending = new Promise<{ ok: boolean }>((resolve) => {
+      resolveFetch = resolve
+    })
+    let calls = 0
+    const loader = () => {
+      calls += 1
+      return pending
+    }
+    const unsubscribeFirst = subscribeStrategyResource(STRATEGY_OVERVIEW_KEY, () => {})
+    acquireStrategyResource(STRATEGY_OVERVIEW_KEY, loader)
+    assert.equal(calls, 1)
+    unsubscribeFirst()
+    releaseStrategyResource(STRATEGY_OVERVIEW_KEY)
+    assert.deepEqual(strategyResourceSnapshot<{ ok: boolean }>(STRATEGY_OVERVIEW_KEY), {
+      data: null,
+      error: null,
+      loading: true,
+    })
+    const unsubscribeSecond = subscribeStrategyResource(STRATEGY_OVERVIEW_KEY, () => {})
+    acquireStrategyResource(STRATEGY_OVERVIEW_KEY, loader)
+    assert.equal(calls, 1)
+    resolveFetch({ ok: true })
+    await flush()
+    assert.deepEqual(strategyResourceSnapshot<{ ok: boolean }>(STRATEGY_OVERVIEW_KEY), {
+      data: { ok: true },
+      error: null,
+      loading: false,
+    })
+    unsubscribeSecond()
+    releaseStrategyResource(STRATEGY_OVERVIEW_KEY)
+    assert.deepEqual(strategyResourceSnapshot<{ ok: boolean }>(STRATEGY_OVERVIEW_KEY), {
+      data: null,
+      error: null,
+      loading: true,
+    })
+    resetStrategyReadCache()
+  })
+
+  it('evicts an in-flight fetch that resolves after its last consumer unmounted', async () => {
+    resetStrategyReadCache()
+    let resolveFetch!: (value: { ok: boolean }) => void
+    const pending = new Promise<{ ok: boolean }>((resolve) => {
+      resolveFetch = resolve
+    })
+    let calls = 0
+    const loader = () => {
+      calls += 1
+      return calls === 1 ? pending : Promise.resolve({ ok: true, call: calls })
+    }
+    const unsubscribe = subscribeStrategyResource(STRATEGY_OVERVIEW_KEY, () => {})
+    acquireStrategyResource(STRATEGY_OVERVIEW_KEY, loader)
+    unsubscribe()
+    releaseStrategyResource(STRATEGY_OVERVIEW_KEY)
+    resolveFetch({ ok: true })
+    await flush()
+    assert.deepEqual(strategyResourceSnapshot<{ ok: boolean }>(STRATEGY_OVERVIEW_KEY), {
+      data: null,
+      error: null,
+      loading: true,
+    })
+    acquireStrategyResource(STRATEGY_OVERVIEW_KEY, loader)
+    assert.equal(calls, 2)
+    await flush()
+    assert.equal(strategyResourceSnapshot<{ ok: boolean; call: number }>(STRATEGY_OVERVIEW_KEY).data?.call, 2)
     releaseStrategyResource(STRATEGY_OVERVIEW_KEY)
     resetStrategyReadCache()
   })
@@ -1661,8 +1800,23 @@ describe('strategy read cache sharing', () => {
     await failing
     assert.deepEqual(strategyResourceSnapshot<unknown>('test:error'), {
       data: null,
+      error: null,
+      loading: true,
+    })
+    const unsubscribeError = subscribeStrategyResource('test:error', () => {})
+    acquireStrategyResource('test:error', () => Promise.reject(new Error('helper down')))
+    await flush()
+    assert.deepEqual(strategyResourceSnapshot<unknown>('test:error'), {
+      data: null,
       error: 'helper down',
       loading: false,
+    })
+    unsubscribeError()
+    releaseStrategyResource('test:error')
+    assert.deepEqual(strategyResourceSnapshot<unknown>('test:error'), {
+      data: null,
+      error: null,
+      loading: true,
     })
     resetStrategyReadCache()
   })

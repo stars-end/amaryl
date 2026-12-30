@@ -2837,6 +2837,7 @@ export interface StrategyForum {
   schema?: string
   checkpoint?: number | null
   explicit_checkpoint?: number | null
+  review_checkpoint?: number | null
   original_question?: string
   current_synthesis?: Record<string, unknown> | string | null
   synthesis?: Record<string, unknown> | string | null
@@ -2857,6 +2858,7 @@ export interface StrategyForum {
   role_states?: Array<Record<string, unknown>>
   authoritative_decisions?: Array<Record<string, unknown> | string>
   decision_references?: Array<Record<string, unknown> | string>
+  authority_references?: Array<Record<string, unknown> | string>
   linked_outcomes?: Array<StrategyForumOutcome | string>
   implementation_outcomes?: Array<StrategyForumOutcome | string>
   experiment_outcomes?: Array<StrategyForumOutcome | string>

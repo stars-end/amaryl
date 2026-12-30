@@ -1259,7 +1259,13 @@ function buildStrategyHandoff(raw: StrategyHandoff | null | undefined, capabilit
 
 function safeHttpHref(value: unknown): string {
   const text = safeString(value).trim()
-  return /^https?:\/\//i.test(text) ? text : ''
+  if (!/^https?:\/\//i.test(text)) return ''
+  try {
+    const parsed = new URL(text)
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? text : ''
+  } catch {
+    return ''
+  }
 }
 
 function conversationSummaryText(raw: unknown): string {
@@ -1844,7 +1850,7 @@ export function buildStrategyForum(raw: StrategyForum | null | undefined, fallba
     .filter((item): item is StrategyRoleStateView => item !== null)
   const authorityRefs: StrategyForumRefView[] = []
   const seenRefs = new Set<string>()
-  for (const source of [raw.authoritative_decisions, raw.decision_references]) {
+  for (const source of [raw.authoritative_decisions, raw.decision_references, raw.authority_references]) {
     if (!Array.isArray(source)) continue
     for (const entry of source) {
       const item = normalizeForumRef(entry)
