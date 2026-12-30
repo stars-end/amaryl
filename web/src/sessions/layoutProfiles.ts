@@ -217,3 +217,128 @@ export function decideTier(
   if (now - next.since < TIER_SETTLE_MS) return { tier: current, pending: next, switched: false }
   return { tier: want, pending: null, switched: true }
 }
+
+// ---- Workspace-scoped profiles ---------------------------------------------------
+// One Amaryl, multiple independently addressable workspaces. Each workspace keeps
+// its own three viewport profiles, persisted under a workspace-scoped key so two
+// browser windows (execution + strategy) never overwrite each other's layout.
+//
+//   amaryl.cockpit.workspaces.v1 = { version: 1, workspaces: { <id>: ProfilesDoc } }
+//
+// Existing single-workspace layouts under PROFILES_KEY (v1) seed the execution
+// workspace once, then remain untouched as the rollback path.
+
+export const WORKSPACE_PROFILES_KEY = 'amaryl.cockpit.workspaces.v1'
+export const WORKSPACE_PROFILES_VERSION = 1
+export const DEFAULT_WORKSPACE_ID = 'execution'
+export const WORKSPACE_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/
+
+export interface WorkspaceProfilesDoc {
+  version: typeof WORKSPACE_PROFILES_VERSION
+  workspaces: Record<string, ProfilesDoc>
+}
+
+export function normalizeWorkspaceKey(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const id = raw.trim().toLowerCase()
+  return id && WORKSPACE_ID_RE.test(id) ? id : null
+}
+
+export function defaultWorkspaceProfiles(): WorkspaceProfilesDoc {
+  return { version: WORKSPACE_PROFILES_VERSION, workspaces: {} }
+}
+
+/** Normalise a workspace document. Malformed entries are dropped, never thrown. */
+export function cleanWorkspaceProfiles(raw: unknown): WorkspaceProfilesDoc {
+  const out = defaultWorkspaceProfiles()
+  if (!isObject(raw)) return out
+  const workspaces = isObject(raw.workspaces) ? raw.workspaces : {}
+  for (const [key, value] of Object.entries(workspaces)) {
+    const id = normalizeWorkspaceKey(key)
+    if (!id) continue
+    out.workspaces[id] = cleanProfiles(value)
+  }
+  return out
+}
+
+/** The profiles for one workspace; missing workspaces boot on their defaults. */
+export function workspaceProfilesFor(doc: WorkspaceProfilesDoc, workspace: string): ProfilesDoc {
+  const id = normalizeWorkspaceKey(workspace) || DEFAULT_WORKSPACE_ID
+  return doc.workspaces[id] ?? defaultProfiles()
+}
+
+/**
+ * Boot one workspace, migrating the legacy single-workspace profiles into the
+ * execution workspace when the workspace document has no entry for it yet.
+ */
+export function migrateWorkspaceProfiles(
+  workspace: string,
+  legacyProfilesRaw: string | null | undefined,
+  workspaceProfilesRaw: string | null | undefined,
+  width: number,
+  flatRaw?: string | null,
+  legacy?: { layout: SlotsLayout },
+): { doc: WorkspaceProfilesDoc; workspace: string; profiles: ProfilesDoc } {
+  const id = normalizeWorkspaceKey(workspace) || DEFAULT_WORKSPACE_ID
+  const parsed = parse(workspaceProfilesRaw)
+  const doc = parsed != null ? cleanWorkspaceProfiles(parsed) : defaultWorkspaceProfiles()
+  if (!doc.workspaces[id]) {
+    doc.workspaces[id] =
+      id === DEFAULT_WORKSPACE_ID
+        ? migrateProfiles(flatRaw, legacyProfilesRaw, width, legacy)
+        : defaultProfiles()
+  }
+  return { doc, workspace: id, profiles: doc.workspaces[id] as ProfilesDoc }
+}
+
+export function serializeWorkspaceProfiles(doc: WorkspaceProfilesDoc): string {
+  return JSON.stringify(doc)
+}
+
+/**
+ * Persist one workspace's profiles while preserving the other workspace entries.
+ * Returns the merged document. Storage failures propagate to the caller's guard.
+ */
+export function persistWorkspaceProfiles(
+  storage: Pick<Storage, 'getItem' | 'setItem'>,
+  workspace: string,
+  profiles: ProfilesDoc,
+): WorkspaceProfilesDoc {
+  const merged = mergeWorkspaceProfiles(storage.getItem(WORKSPACE_PROFILES_KEY), workspace, profiles)
+  storage.setItem(WORKSPACE_PROFILES_KEY, serializeWorkspaceProfiles(merged))
+  return merged
+}
+
+/**
+ * Merge one workspace's profiles into the raw stored workspace document,
+ * preserving every other workspace entry another window may have written.
+ */
+export function mergeWorkspaceProfiles(
+  raw: string | null | undefined,
+  workspace: string,
+  profiles: ProfilesDoc,
+): WorkspaceProfilesDoc {
+  const id = normalizeWorkspaceKey(workspace) || DEFAULT_WORKSPACE_ID
+  const parsed = parse(raw)
+  const doc = parsed != null ? cleanWorkspaceProfiles(parsed) : defaultWorkspaceProfiles()
+  doc.workspaces[id] = cleanProfiles(profiles)
+  return doc
+}
+
+/** Replace one workspace's tier layout in a document. Pure. */
+export function withWorkspaceProfile(
+  doc: WorkspaceProfilesDoc,
+  workspace: string,
+  tier: LayoutTier,
+  layout: SlotsLayout,
+): WorkspaceProfilesDoc {
+  const id = normalizeWorkspaceKey(workspace) || DEFAULT_WORKSPACE_ID
+  const current = doc.workspaces[id] ?? defaultProfiles()
+  const next = withProfile(current, tier, layout)
+  if (next === current && doc.workspaces[id] === current) return doc
+  return {
+    ...doc,
+    version: WORKSPACE_PROFILES_VERSION,
+    workspaces: { ...doc.workspaces, [id]: next },
+  }
+}

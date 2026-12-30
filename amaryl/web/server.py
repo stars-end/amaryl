@@ -77,6 +77,13 @@ from ..fleet_activity import build_fleet_activity
 from ..intents import create_intent
 from ..host_status import HostStatusTracker
 from ..scopes import ScopesTracker, get_demo_scope_detail, trigger_scope_sync, validate_repo_slug
+from ..session_identity import (
+    StrategyTargetError,
+    annotate_target_kind,
+    assert_execution_target_allowed,
+    read_pinned_lead_sessions,
+    resolve_target_kind,
+)
 from ..shipping_speed import ApiLatencyStats, ShippingSpeedReader, WINDOWS as SPEED_WINDOWS, load_demo_snapshot
 from ..opencode_native import (
     ASSET_TYPES,
@@ -108,6 +115,7 @@ from ..usage import UsageTracker
 from ..async_utils import await_or_shutdown
 from .alerts import AlertStore, extract_closed_bead_ids, safe_alert_key, sync_degraded_source_alert
 from .poller import BoardPoller
+from .strategy_workspaces import WorkspaceStore
 from .push import WebPushBridge
 from .session_events import SessionEventMonitor
 from .strategy import (
@@ -862,6 +870,8 @@ def create_app(
     app.state.shipping_speed_reader = speed_reader
     artifact_store = ArtifactStore(cfg)
     app.state.artifact_store = artifact_store
+    workspace_store = WorkspaceStore(cfg)
+    app.state.workspace_store = workspace_store
 
     def require_caller(request: Request) -> CallerIdentity:
         caller = tailscale_auth.verify_request(request)
@@ -879,6 +889,60 @@ def create_app(
             or cfg.owner_name
             or "founder"
         )
+
+    def _refresh_workspace_config() -> None:
+        try:
+            workspace_store.refresh()
+        except Exception:
+            # A broken config must never break an unrelated route: the store keeps
+            # its last-good snapshot and the guards keep the last-good cfg.
+            pass
+
+    def _assert_execution_target(target: str, action: str) -> None:
+        """Fail closed when an execution action names an authoritative strategy participant."""
+        _refresh_workspace_config()
+        try:
+            assert_execution_target_allowed(cfg, target, action=action)
+        except StrategyTargetError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+    def _annotate_targets(inv: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(inv, dict):
+            return inv
+        rows = inv.get("targets")
+        if not isinstance(rows, list):
+            return inv
+        _refresh_workspace_config()
+        return {
+            **inv,
+            "targets": [
+                annotate_target_kind(cfg, row) if isinstance(row, dict) else row
+                for row in rows
+            ],
+        }
+
+    def _target_for_session(session_id: str) -> str:
+        """Resolve an OpenCode session id to its lead/target for fail-closed guards."""
+        sid = (session_id or "").strip()
+        if not sid:
+            return ""
+        try:
+            for lead, pinned_sid in read_pinned_lead_sessions(cfg.resolved_web_session_pins_file):
+                if pinned_sid == sid:
+                    return lead
+        except Exception:
+            pass
+        snap = target_snapshot if isinstance(target_snapshot, dict) else {}
+        for row in snap.get("targets") or []:
+            if not isinstance(row, dict):
+                continue
+            name = str(row.get("target_name") or row.get("lead") or "").strip()
+            if str(row.get("session_id") or "").strip() == sid:
+                return name
+            for worker in row.get("workers") or []:
+                if isinstance(worker, dict) and str(worker.get("session_id") or "").strip() == sid:
+                    return name
+        return ""
 
     def _attach_session_cookie(resp: JSONResponse, token: str | None) -> JSONResponse:
         if token and webauthn_guard.session_ttl_seconds > 0:
@@ -991,6 +1055,57 @@ def create_app(
     @app.get("/api/strategy/index")
     async def api_strategy_index(_: CallerIdentity = Depends(require_caller)) -> JSONResponse:
         payload = await strategy_index(cfg)
+        return JSONResponse(payload, headers={"Cache-Control": "private, no-store"})
+
+    def _workspace_expected_revision(request: Request, body: dict[str, Any]) -> str:
+        return str(
+            body.get("expected_revision")
+            or request.query_params.get("expected_revision")
+            or ""
+        ).strip()
+
+    async def _workspace_stale_response(expected: str) -> JSONResponse:
+        current = await asyncio.to_thread(workspace_store.snapshot)
+        return JSONResponse(
+            status_code=409,
+            content={
+                "ok": False,
+                "error": "stale_revision",
+                "message": "Workspace config changed since this view loaded. Refresh and try again.",
+                "expected_revision": expected,
+                "current_revision": str(current.get("revision") or ""),
+                "workspaces": current,
+            },
+            headers={"Cache-Control": "private, no-store"},
+        )
+
+    @app.get("/api/workspaces")
+    async def api_workspaces(_: CallerIdentity = Depends(require_caller)) -> JSONResponse:
+        payload = await asyncio.to_thread(workspace_store.snapshot)
+        return JSONResponse(payload, headers={"Cache-Control": "private, no-store"})
+
+    @app.post("/api/workspaces/reload")
+    async def api_workspaces_reload(
+        request: Request,
+        _: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        body = await _optional_json_body(request)
+        expected = _workspace_expected_revision(request, body)
+        if expected and not await asyncio.to_thread(workspace_store.check_revision, expected):
+            return await _workspace_stale_response(expected)
+        payload = await asyncio.to_thread(workspace_store.force_reload)
+        return JSONResponse(payload, headers={"Cache-Control": "private, no-store"})
+
+    @app.post("/api/workspaces/undo")
+    async def api_workspaces_undo(
+        request: Request,
+        _: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        body = await _optional_json_body(request)
+        expected = _workspace_expected_revision(request, body)
+        if expected and not await asyncio.to_thread(workspace_store.check_revision, expected):
+            return await _workspace_stale_response(expected)
+        payload = await asyncio.to_thread(workspace_store.undo)
         return JSONResponse(payload, headers={"Cache-Control": "private, no-store"})
 
     @app.post("/api/refresh")
@@ -1160,6 +1275,8 @@ def create_app(
         body_clean = req.body.strip()
         if not body_clean:
             raise HTTPException(status_code=400, detail="Answer body cannot be empty.")
+        if req.lead.strip():
+            _assert_execution_target(req.lead.strip(), "lead prompt")
         expected_rev = req.expected_updated_at.strip()
         digest_payload: dict[str, Any] = {"body": body_clean, "mode": req.mode, "lead": req.lead}
         if expected_rev:
@@ -1522,6 +1639,8 @@ def create_app(
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if canonical.get("action") == "dispatch_to_lead":
+            _assert_execution_target(str(canonical.get("lead") or ""), "dispatch_to_lead")
 
         digest = payload_sha256(canonical)
         tok, nkey = _caller_session(caller)
@@ -1700,7 +1819,7 @@ def create_app(
                             await asyncio.to_thread(
                                 sync_degraded_source_alert, alert_store, rex_source
                             )
-        return _merge_cf_harness_targets(_merge_agy_targets(target_snapshot))
+        return _annotate_targets(_merge_cf_harness_targets(_merge_agy_targets(target_snapshot)))
 
     @app.get("/api/review")
     async def api_review(
@@ -1868,6 +1987,7 @@ def create_app(
         payload: dict[str, Any],
         _: CallerIdentity = Depends(require_caller),
     ) -> JSONResponse:
+        _assert_execution_target(target, "pane input")
         text = str(payload.get("text") or "")
         key = str(payload.get("key") or "")
         press_enter = bool(payload.get("press_enter", True))
@@ -1905,6 +2025,7 @@ def create_app(
         req: FocusSessionBody,
         _: CallerIdentity = Depends(require_caller),
     ) -> JSONResponse:
+        _assert_execution_target(req.target, "focus session")
         result = await asyncio.to_thread(rexapi.focus_session, cfg, req.target)
         return JSONResponse(status_code=200 if result.get("ok") else 404, content=result)
 
@@ -1946,6 +2067,7 @@ def create_app(
         caller: CallerIdentity = Depends(require_caller),
     ) -> JSONResponse:
         target = req.target.strip()
+        _assert_execution_target(target, "pair launch")
         digest = payload_sha256({"target": target})
         tok, nkey = _caller_session(caller)
         new_session = webauthn_guard.verify_assertion(
@@ -1971,6 +2093,7 @@ def create_app(
         prompt = req.prompt.strip()
         if not target:
             raise HTTPException(status_code=400, detail="Review target is required.")
+        _assert_execution_target(target, "review request")
         digest = payload_sha256({"target": target, "prompt": prompt, "force": bool(req.force)})
         tok, nkey = _caller_session(caller)
         new_session = webauthn_guard.verify_assertion(
@@ -2185,6 +2308,7 @@ def create_app(
         req: AgySwitchBody,
         _: CallerIdentity = Depends(require_caller),
     ) -> JSONResponse:
+        _assert_execution_target(target, "agy conversation switch")
         try:
             snap = await agy_manager.switch_conversation(target, req.session_id)
             return JSONResponse(snap, headers={"Cache-Control": "private, no-store"})
@@ -2201,6 +2325,7 @@ def create_app(
         req: AgyPromptBody,
         _: CallerIdentity = Depends(require_caller),
     ) -> JSONResponse:
+        _assert_execution_target(target, "agy prompt")
         try:
             res = await agy_manager.send_prompt(
                 target, req.text, images=req.images, source="web", send_now=req.send_now
@@ -2230,6 +2355,7 @@ def create_app(
         target: str,
         _: CallerIdentity = Depends(require_caller),
     ) -> JSONResponse:
+        _assert_execution_target(target, "agy retry")
         try:
             res = await agy_manager.retry_stalled(target)
             return JSONResponse(res, headers={"Cache-Control": "private, no-store"})
@@ -2242,6 +2368,7 @@ def create_app(
 
     @app.post("/api/agy/sessions/{target}/cancel")
     async def api_agy_cancel(target: str, _: CallerIdentity = Depends(require_caller)) -> JSONResponse:
+        _assert_execution_target(target, "agy cancel")
         try:
             res = await agy_manager.cancel_turn(target)
             return JSONResponse(res, headers={"Cache-Control": "private, no-store"})
@@ -2254,6 +2381,7 @@ def create_app(
         req: AgyConfigBody,
         _: CallerIdentity = Depends(require_caller),
     ) -> JSONResponse:
+        _assert_execution_target(target, "agy config")
         try:
             snap = await agy_manager.set_config(target, req.config_id, req.value)
             return JSONResponse(snap, headers={"Cache-Control": "private, no-store"})
@@ -2270,6 +2398,7 @@ def create_app(
         request: Request,
         caller: CallerIdentity = Depends(require_caller),
     ) -> JSONResponse:
+        _assert_execution_target(target, "agy carryover clear")
         body = await _optional_json_body(request)
         challenge_id = str(body.get("challenge_id") or "").strip()
         webauthn_raw = body.get("webauthn")
@@ -2299,6 +2428,7 @@ def create_app(
     @app.delete("/api/agy/sessions/{target}")
     async def api_agy_delete(target: str, _: CallerIdentity = Depends(require_caller)) -> JSONResponse:
         nonlocal target_at
+        _assert_execution_target(target, "agy delete")
         try:
             res = await agy_manager.delete_session(target)
             target_at = float("-inf")
@@ -2420,10 +2550,15 @@ def create_app(
 
     @app.get("/api/cf-harness/targets")
     async def api_cf_harness_targets(_: CallerIdentity = Depends(require_caller)) -> JSONResponse:
+        _refresh_workspace_config()
+        rows = cf_harness.list_targets()
         return JSONResponse(
             {
                 "enabled": cf_harness.is_enabled,
-                "targets": cf_harness.list_targets(),
+                "targets": [
+                    annotate_target_kind(cfg, row) if isinstance(row, dict) else row
+                    for row in rows
+                ],
             },
             headers={"Cache-Control": "private, no-store"},
         )
@@ -2451,6 +2586,7 @@ def create_app(
         req: CfHarnessPromptBody,
         _: CallerIdentity = Depends(require_caller),
     ) -> JSONResponse:
+        _assert_execution_target(target, "harness prompt")
         try:
             status, payload = await cf_harness.send_prompt(target, req.model_dump(exclude_none=True))
             return JSONResponse(status_code=status, content=payload, headers={"Cache-Control": "private, no-store"})
@@ -2484,6 +2620,7 @@ def create_app(
         req: CfHarnessSnippetSaveBody,
         _: CallerIdentity = Depends(require_caller),
     ) -> JSONResponse:
+        _assert_execution_target(target, "harness snippet save")
         try:
             status, payload = await cf_harness.save_snippet(target, req.model_dump())
             return JSONResponse(status_code=status, content=payload, headers={"Cache-Control": "private, no-store"})
@@ -2502,6 +2639,7 @@ def create_app(
         req: CfHarnessSnippetRunBody,
         _: CallerIdentity = Depends(require_caller),
     ) -> JSONResponse:
+        _assert_execution_target(target, "harness snippet run")
         try:
             status, payload = await cf_harness.run_snippet(target, req.model_dump(exclude_none=True))
             return JSONResponse(status_code=status, content=payload, headers={"Cache-Control": "private, no-store"})
@@ -2758,6 +2896,7 @@ def create_app(
             raise HTTPException(status_code=400, detail="Prompt text is required.")
         clean_srv = (req.pool_host or req.server or pool_host or server or "").strip()
         clean_delivery = "queue" if (req.delivery or "").strip().lower() == "queue" else "steer"
+        _assert_execution_target(_target_for_session(sid) or sid, "opencode prompt")
         digest_payload: dict[str, Any] = {
             "session_id": sid,
             "text": clean_text,
@@ -2801,6 +2940,7 @@ def create_app(
             sid = validate_session_id(session_id)
         except OpenCodeBadRequestError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _assert_execution_target(_target_for_session(sid) or sid, "opencode abort")
         body = await _optional_json_body(request)
         body_server = str(body.get("server") or "").strip()
         body_pool = str(body.get("pool_host") or "").strip()
@@ -2851,6 +2991,7 @@ def create_app(
             raise HTTPException(status_code=400, detail="decision must be 'once', 'always', or 'reject'.")
         clean_msg = (req.message or "").strip()
         clean_srv = (req.pool_host or req.server or pool_host or server or "").strip()
+        _assert_execution_target(_target_for_session(sid) or sid, "opencode permission reply")
         digest_payload: dict[str, Any] = {
             "session_id": sid,
             "perm_id": pid,

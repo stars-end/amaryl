@@ -189,6 +189,8 @@ interface Props {
   /** Device-local colour scheme + pane tint (the top-bar picker shares the Shortcuts dialog hook). */
   appearance: Appearance
   onAppearanceChange: (patch: Partial<Appearance>) => void
+  /** Workspace id this canvas is mounted for (execution, strategy, or a configured workspace). */
+  workspace?: string
 }
 
 // OpenCode switches to its phone layout below 768px; keep the conversation pane above that in Split.
@@ -232,6 +234,7 @@ export function SessionCanvas({
   onCopyId,
   appearance,
   onAppearanceChange,
+  workspace,
 }: Props) {
   // Per-slot metadata lives outside SessionCanvas state: token/usage ticks wake only
   // the tiny meter subscribed to their own slot, never the whole four-pane canvas.
@@ -643,6 +646,7 @@ export function SessionCanvas({
         data-slots={panes.layout.visible}
         data-solo-pane={single || undefined}
         data-tier={panes.tier}
+        data-workspace={workspace || panes.workspace}
         aria-label="Sessions"
       >
         {/* The slot layouts (1 | 2x1 | 4x1 | 2x2) and the split controls are desktop chrome: the phone has one session and no toolbar. */}
@@ -804,7 +808,7 @@ export function SessionCanvas({
         </header>
         )}
 
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background" ref={canvasRef}>
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background" ref={canvasRef} data-workspace={workspace || panes.workspace}>
           {/* Phone bar */}
           <div
             className="oc-phone-bar relative z-10 hidden shrink-0 items-center gap-1 border-b border-border bg-card px-1.5 pt-[env(safe-area-inset-top,0px)] pb-0.5 max-md:flex max-md:min-h-11"

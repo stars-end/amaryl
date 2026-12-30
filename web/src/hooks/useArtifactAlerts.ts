@@ -33,7 +33,12 @@ import {
   type ArtifactAlertChannel,
   type ArtifactAlertPrefs,
 } from '../lib/artifactAlerts.ts'
+import { claimNotificationDelivery } from './sessionNotificationModel.ts'
 import { playSubtleChime } from './useSessionNotifications.ts'
+
+// One stable owner per window: two windows seeing the same artifact arrival claim
+// the shared tag so only the first raises the chime/browser alert.
+const ARTIFACT_ALERT_OWNER_ID = `art_win_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`
 
 export interface UseArtifactAlertsOptions {
   /** The `/api/artifacts` listing, as `App` loaded it. Untrusted; parsed by the model. */
@@ -42,6 +47,8 @@ export interface UseArtifactAlertsOptions {
   listingReady: boolean
   /** The client's reviewed set (lib/feedDock.ts). Done is read. */
   reviewed: ReadonlySet<string>
+  /** Optional per-window owner for cross-window alert dedupe (tests). */
+  ownerId?: string
   isHidden: boolean
   prefs: ArtifactAlertPrefs
   storage?: { getItem(key: string): string | null; setItem(key: string, value: string): void } | null
@@ -117,6 +124,18 @@ export function useArtifactAlerts(opts: UseArtifactAlertsOptions): ArtifactAlert
     if (seedSeen.size > 0) markSeenAll(seedSeen)
     if (arrived.length === 0) return
     const { channel, chime } = artifactArrivalDecision(liveRef.current.prefs, liveRef.current.isHidden)
+    const storage = liveRef.current.storage ?? defaultStorage()
+    const claimTag = `artifact:${arrived.map((a) => a.id).sort().join(',')}`
+    if (
+      !claimNotificationDelivery(
+        claimTag,
+        Date.now(),
+        storage,
+        liveRef.current.ownerId || ARTIFACT_ALERT_OWNER_ID,
+      )
+    ) {
+      return
+    }
     // One chime for the batch, and one alert carrying the whole batch: the caller
     // decides how a batch is said. The badge counts every artifact of it either way.
     if (chime) playSubtleChime()

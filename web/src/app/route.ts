@@ -16,9 +16,46 @@ export type Route =
   | { name: 'review'; artifactId?: string }
   /** Read-only Strategy destination; a bare `#/strategy` opens Overview. */
   | { name: 'strategy'; section?: StrategySection; topicId?: string }
+  /** Directly addressable workspace window (`#/w/execution`, `#/w/strategy`, `#/w/<id>`). */
+  | { name: 'workspace'; workspace: string; section?: StrategySection; topicId?: string }
   | { name: 'session'; target?: string }
 
 export type RouteName = Route['name']
+
+/** The workspace id a route belongs to; legacy routes use the execution workspace. */
+export const DEFAULT_WORKSPACE = 'execution'
+export const STRATEGY_WORKSPACE = 'strategy'
+export const WORKSPACE_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/
+
+export function normalizeWorkspaceId(raw: string | null | undefined): string | null {
+  const id = (raw || '').trim().toLowerCase()
+  if (!id || !WORKSPACE_ID_RE.test(id)) return null
+  return id
+}
+
+/** The layout/notification workspace for any route. */
+export function workspaceForRoute(route: Route): string {
+  if (route.name === 'workspace') return route.workspace
+  if (route.name === 'strategy') return STRATEGY_WORKSPACE
+  return DEFAULT_WORKSPACE
+}
+
+function parseStrategySection(parts: string[], offset: number): Pick<Extract<Route, { name: 'strategy' }>, 'section' | 'topicId'> {
+  switch (parts[offset]) {
+    case 'overview':
+      return { section: 'overview' }
+    case 'discussions':
+      return parts[offset + 1]
+        ? { section: 'discussions', topicId: parts[offset + 1] }
+        : { section: 'discussions' }
+    case 'decisions':
+      return { section: 'decisions' }
+    case 'research':
+      return { section: 'research' }
+    default:
+      return {}
+  }
+}
 
 function normalizeIssuesFilter(raw: string | null): IssuesFilter {
   switch (raw) {
@@ -77,20 +114,17 @@ export function parseHash(hash: string): Route {
     }
     case 'strategy': {
       // A bare #/strategy opens Overview; the explicit section paths stay addressable.
-      switch (parts[1]) {
-        case 'overview':
-          return { name: 'strategy', section: 'overview' }
-        case 'discussions':
-          return parts[2]
-            ? { name: 'strategy', section: 'discussions', topicId: parts[2] }
-            : { name: 'strategy', section: 'discussions' }
-        case 'decisions':
-          return { name: 'strategy', section: 'decisions' }
-        case 'research':
-          return { name: 'strategy', section: 'research' }
-        default:
-          return { name: 'strategy' }
+      return { name: 'strategy', ...parseStrategySection(parts, 1) }
+    }
+    case 'w': {
+      // Directly addressable workspace windows: #/w/execution, #/w/strategy, #/w/<id>.
+      // Unknown/malformed ids fall back to home rather than mounting an arbitrary workspace.
+      const workspace = normalizeWorkspaceId(parts[1])
+      if (!workspace) return { name: 'home' }
+      if (workspace === STRATEGY_WORKSPACE) {
+        return { name: 'workspace', workspace, ...parseStrategySection(parts, 2) }
       }
+      return { name: 'workspace', workspace }
     }
     default:
       return { name: 'home' }
@@ -130,6 +164,18 @@ export function routeHash(route: Route): string {
       if (route.section === 'research') return '#/strategy/research'
       if (route.section === 'overview') return '#/strategy/overview'
       return '#/strategy'
+    }
+    case 'workspace': {
+      const base = `#/w/${encodeURIComponent(route.workspace)}`
+      if (route.workspace !== STRATEGY_WORKSPACE) return base
+      if (route.section === 'discussions')
+        return route.topicId
+          ? `${base}/discussions/${encodeURIComponent(route.topicId)}`
+          : `${base}/discussions`
+      if (route.section === 'decisions') return `${base}/decisions`
+      if (route.section === 'research') return `${base}/research`
+      if (route.section === 'overview') return `${base}/overview`
+      return base
     }
     case 'home':
       return '#/'

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Activity, Columns2, Compass, Copy, Home, Inbox, Layers, LayoutGrid, MessagesSquare, Package, Palette as PaletteIcon, Plus, RefreshCw, RotateCcw, Settings, Share2, Sparkles, SquarePen, Terminal, Users, X } from 'lucide-react'
 import { askQuestion, BUILD_STALE_EVENT, deleteAgySession, deliverAgain, markNotNeeded, fetchAlerts, UNREACHABLE, focusSession, getAgyAccounts, getAgySessions, getBoard, getClientBuildId, getDetail, getEvals, getFleetActivity, getShippingSpeed, getHealth, getQueue, getTelemetryStatus, getScopes, getUsage, getWork, refreshProductScope, resolveAlert, sendAgyPrompt, sendOpenCodePrompt, submitAnswer, submitBeadAction, submitParkOrDefer, switchAgyAccount, triggerRefresh } from './api'
-import { useRoute, parseHash, routeHash, type Route } from './app/route'
+import { useRoute, parseHash, routeHash, workspaceForRoute, STRATEGY_WORKSPACE, type Route } from './app/route'
 import { useAppearance, type Appearance } from './hooks/appearance'
 import { SCHEME_LABELS, SCHEMES } from './lib/schemes'
 import { ThemePicker } from './shell/ThemePicker'
@@ -289,6 +289,8 @@ export function App() {
   const askNavGuardRef = useRef<((proceed: () => void) => void) | null>(null)
   const routeNameRef = useRef(route.name)
   routeNameRef.current = route.name
+  const workspaceId = workspaceForRoute(route)
+  const workspaceCanvas = route.name === 'workspace' && route.workspace !== STRATEGY_WORKSPACE
   const routeTabRef = useRef(route.name === 'fleet' ? route.tab || 'activity' : 'activity')
   routeTabRef.current = route.name === 'fleet' ? route.tab || 'activity' : 'activity'
   const [detail, setDetail] = useState<DetailResponse | null>(null)
@@ -1045,7 +1047,7 @@ export function App() {
   // `notifications` (below) owns the finished-unread set. The ultrawide auto slots rank on it
   // through a ref, so nothing feeds back into the notifications hook (that would loop).
   const unreadForPanesRef = useRef<ReadonlySet<string>>(new Set())
-  const panes = usePanes(model, available, { isUltra, isWide, unreadTargets: unreadForPanesRef.current })
+  const panes = usePanes(model, available, { isUltra, isWide, unreadTargets: unreadForPanesRef.current }, workspaceId)
   // The shell renders the away banner whenever the desktop sidebar is collapsed or the
   // viewport is a phone (the sidebar is not mounted there); the expanded desktop sidebar
   // renders its own from the same snapshot, so the banner never appears twice.
@@ -1215,7 +1217,7 @@ export function App() {
     () => (sidePaneArtifactId ? artifacts.find((a) => a.id === sidePaneArtifactId) ?? null : null),
     [sidePaneArtifactId, artifacts],
   )
-  const onSessionRoute = route.name === 'session'
+  const onSessionRoute = route.name === 'session' || workspaceCanvas
   // The focused session's label, as the Inbox names it.
   const activeSlot = panes.slots[panes.activeSlot] ?? null
   const focusedLabel = onSessionRoute ? stageTargetLabel(followedTarget, targets, activeSlot?.label) : ''
@@ -1386,7 +1388,7 @@ export function App() {
 
   const activeVisibleTargets = useMemo(() => {
     const set = new Set<string>()
-    if (route.name !== 'session') return set
+    if (!onSessionRoute) return set
     if (isPhone) {
       const name = panes.panes[panes.activePane].targetName
       if (name) set.add(name)
@@ -1403,7 +1405,7 @@ export function App() {
 
   const selectedTargets = useMemo(() => {
     const set = new Set<string>()
-    if (route.name === 'session') {
+    if (onSessionRoute) {
       for (const slot of panes.slots) if (slot.targetName && panes.onScreenSlot(panes.slots.indexOf(slot))) set.add(slot.targetName)
     }
     return set
@@ -2740,6 +2742,7 @@ export function App() {
     (jump: StageJump) => {
       if (!panes.slots[jump.slot]?.targetName) return
       panes.setActiveIndex(jump.slot)
+      if (workspaceCanvas) return
       if (route.name !== 'session') navigate({ name: 'session' })
     },
     [panes, route.name, navigate],
@@ -2902,6 +2905,15 @@ export function App() {
         return
       }
       // Slot model shortcuts: everything below is a reducer action.
+      if (mod && !e.shiftKey && !e.altKey && /^Digit[1-4]$/.test(e.code) && workspaceCanvas) {
+        // Cmd+1..4 on a workspace canvas: focus slot N, same as the session route.
+        const slot = Number(e.code.slice(5)) - 1
+        if (panes.onScreenSlot(slot)) {
+          e.preventDefault()
+          panes.setActiveIndex(slot)
+        }
+        return
+      }
       if (mod && !e.shiftKey && !e.altKey && /^Digit[1-4]$/.test(e.code) && route.name === 'session') {
         // Cmd+1..4: focus slot N. Browser tab switching only applies without a canvas.
         const slot = Number(e.code.slice(5)) - 1
@@ -2911,7 +2923,7 @@ export function App() {
         }
         return
       }
-      if (mod && e.shiftKey && !e.altKey && /^Digit[1-4]$/.test(e.code) && route.name === 'session') {
+      if (mod && e.shiftKey && !e.altKey && /^Digit[1-4]$/.test(e.code) && onSessionRoute) {
         // Cmd+Shift+N: place the active session in slot N (a move, never a duplicate).
         const slot = Number(e.code.slice(5)) - 1
         const cur = panes.slots[panes.activeSlot]
@@ -2921,14 +2933,14 @@ export function App() {
         }
         return
       }
-      if (mod && e.shiftKey && e.key === '[' && route.name === 'session') {
+      if (mod && e.shiftKey && e.key === '[' && onSessionRoute) {
         // Cmd+[: back. The toast's slot wins while the toast is live; else the active slot.
         const slot = panes.undo ? panes.undo.slot : panes.activeSlot
         e.preventDefault()
         panes.back(slot)
         return
       }
-      if (mod && !e.shiftKey && key === 'w' && route.name === 'session' && !e.altKey && !inTextInput(e)) {
+      if (mod && !e.shiftKey && key === 'w' && onSessionRoute && !e.altKey && !inTextInput(e)) {
         // Cmd+W: close the active slot (the browser keeps its own Cmd+W only if nothing is open).
         if (panes.slots[panes.activeSlot]?.targetName) {
           e.preventDefault()
@@ -2936,7 +2948,7 @@ export function App() {
         }
         return
       }
-      if (mod && e.shiftKey && key === 'm' && route.name === 'session') {
+      if (mod && e.shiftKey && key === 'm' && onSessionRoute) {
         e.preventDefault()
         panes.setMaximized(panes.maximized ? null : panes.activePane)
         return
@@ -3059,6 +3071,13 @@ export function App() {
   }, [panes, rail.primaryLeads, route.name, selectedItem, navigate, openSession, toggleAgy, sync, copyId, cycleFocusArea, toast, jumpNextAttention, closeFeed, railOverlay, railDocked, restoreRailWidth, openSettings])
 
   // ---- palette ----
+  // Native browser/PWA window actions: the OS owns placement (top/bottom, monitor),
+  // Amaryl only opens the directly addressable workspace URL in a new window.
+  const launchWorkspaceWindow = useCallback((workspace: string) => {
+    const url = new URL(window.location.href)
+    url.hash = routeHash({ name: 'workspace', workspace })
+    window.open(url.toString(), '_blank', 'noopener')
+  }, [])
   const paletteItems = useMemo<PaletteItem[]>(() => {
     const items: PaletteItem[] = needs.map((i) => ({
       id: `ask:${i.id}`,
@@ -3084,6 +3103,22 @@ export function App() {
     for (const v of viewRoutes) {
       items.push({ id: v.id, group: 'Go to', label: v.label, shortcut: v.shortcut, icon: v.icon, run: () => navigate(v.route) })
     }
+    items.push({
+      id: 'window:execution',
+      group: 'Actions',
+      label: 'Open Execution window',
+      keywords: 'workspace multi window new tab execution',
+      icon: <Columns2 size={14} />,
+      run: () => launchWorkspaceWindow('execution'),
+    })
+    items.push({
+      id: 'window:strategy',
+      group: 'Actions',
+      label: 'Open Strategy window',
+      keywords: 'workspace multi window new tab strategy',
+      icon: <Compass size={14} />,
+      run: () => launchWorkspaceWindow('strategy'),
+    })
     items.push({
       id: 'view:fleet-usage',
       group: 'Go to',
@@ -3697,7 +3732,7 @@ export function App() {
         onResolveGate={onResolveReviewGate}
       />
     )
-  else if (route.name === 'strategy')
+  else if (route.name === 'strategy' || (route.name === 'workspace' && route.workspace === STRATEGY_WORKSPACE))
     view = (
       <StrategyView
         section={route.section || 'overview'}
@@ -3706,10 +3741,14 @@ export function App() {
       />
     )
 
-  const phoneTopBar = isPhone && route.name !== 'session' && !(route.name === 'needs' && routeAskId)
+  const phoneTopBar = isPhone && !onSessionRoute && !(route.name === 'needs' && routeAskId)
 
   return (
-    <div className="oc-shell am-app flex h-full w-full min-h-0 min-w-0 overflow-hidden bg-background text-foreground" data-route={route.name}>
+    <div
+      className="oc-shell am-app flex h-full w-full min-h-0 min-w-0 overflow-hidden bg-background text-foreground"
+      data-route={route.name}
+      data-workspace={workspaceId}
+    >
       {!isPhone && <Sidebar variant="side" collapsed={collapsed} onToggleCollapsed={() => setCollapsed((v) => !v)} {...sidebarProps} />}
 
       <main className="am-main relative flex min-h-0 min-w-0 flex-1 flex-col bg-background">
@@ -3790,10 +3829,10 @@ export function App() {
         <div className="am-stage flex min-h-0 min-w-0 flex-1" ref={workspaceRef} data-artifact-pane={sidePaneManifest ? 'true' : undefined}>
           {/* On a phone the Artifact pane is the whole screen, so nothing else shows under
               it: the view and the session both stand down until the pane closes. */}
-        <div className="am-view" hidden={route.name === 'session' || sidePaneTakesOver}>
+        <div className="am-view" hidden={onSessionRoute || sidePaneTakesOver}>
           {view}
         </div>
-        <div className="am-canvas" hidden={route.name !== 'session' || sidePaneTakesOver}>
+        <div className="am-canvas" hidden={!onSessionRoute || sidePaneTakesOver}>
           <ComposerContext.Provider value={composerBridge}>
             <SessionCanvas
               model={model}
@@ -3801,7 +3840,8 @@ export function App() {
               available={available}
               opencodeDown={opencodeDown}
               onRestartOpencode={onRestartOpencode}
-              visible={route.name === 'session'}
+              visible={onSessionRoute}
+              workspace={workspaceId}
               isPhone={isPhone}
               singlePane={sidePaneSingleSession}
               widgetsPresentation={stageChipMode ? 'chip' : 'inline'}
@@ -3891,6 +3931,10 @@ export function App() {
               // Already reading a session: re-navigating to it would do nothing, so the tab opens
               // the full Sessions sheet over it instead.
               if (route.name === 'session') {
+                setSheetOpen(true)
+                return
+              }
+              if (workspaceCanvas) {
                 setSheetOpen(true)
                 return
               }
@@ -4031,7 +4075,7 @@ export function App() {
         items={paletteItems}
         issues={board?.all_issues || []}
         artifacts={artifacts}
-        currentTarget={route.name === 'session' ? panes.panes[panes.activePane].targetName : undefined}
+        currentTarget={onSessionRoute ? panes.panes[panes.activePane].targetName : undefined}
         onOpenIssue={setDetailId}
         // The Artifacts scope jumps to the gallery with that artifact open, the same place
         // the gallery's own row click lands; opening it marks it seen, like every other open.

@@ -587,3 +587,32 @@ def test_loopback_inventory_ignores_job_endpoint_failures(
     grouped = session_identity.list_loopback_workers("http://127.0.0.1:4096", {"ses_lead"}, pw_file)
     assert [w["session_id"] for w in grouped["ses_lead"]] == ["ses_w1"]
     assert grouped["ses_lead"][0]["active"] is True
+
+
+def test_participant_kind_is_authoritative_and_strategy_actions_fail_closed() -> None:
+    from amaryl.config import BoardConfig, ParticipantConfig
+
+    cfg = BoardConfig()
+    cfg.participants = {
+        "atlas": ParticipantConfig(id="atlas", kind="execution", lead="atlas", target="atlas"),
+        "analyst": ParticipantConfig(id="analyst", kind="strategy", lead="analyst", target="analyst"),
+        "conflict": ParticipantConfig(id="conflict", kind="strategy", lead="conflict"),
+    }
+    cfg.target_kinds = {"atlas": "execution", "analyst": "strategy", "conflict": "execution"}
+
+    assert session_identity.normalize_participant_kind(" Strategy ") == "strategy"
+    assert session_identity.normalize_participant_kind("bogus") is None
+    assert session_identity.resolve_target_kind(cfg, "atlas") == "execution"
+    assert session_identity.resolve_target_kind(cfg, "analyst") == "strategy"
+    # Conflicting target/participant records fail closed to strategy.
+    assert session_identity.resolve_target_kind(cfg, "conflict") == "strategy"
+    assert session_identity.is_strategy_target(cfg, "analyst") is True
+    assert session_identity.is_strategy_target(cfg, "atlas") is False
+
+    session_identity.assert_execution_target_allowed(cfg, "atlas", action="prompt")
+    with pytest.raises(session_identity.StrategyTargetError, match="kind='strategy'"):
+        session_identity.assert_execution_target_allowed(cfg, "analyst", action="lead prompt")
+
+    annotated = session_identity.annotate_target_kind(cfg, {"target_name": "analyst"})
+    assert annotated["kind"] == "strategy"
+    assert session_identity.participant_record(cfg, "analyst")["kind"] == "strategy"

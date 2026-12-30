@@ -10,6 +10,9 @@ import type { ReviewTarget, SessionEventPayload, WorkerSession } from '../types'
 export const DEFAULT_NOTIFICATION_COOLDOWN_MS = 15_000
 export const TURN_SEEN_STORAGE_KEY = 'amaryl.turn.seen.v1'
 export const PENDING_TURN_ALERTS_STORAGE_KEY = 'amaryl.turn.pending.v1'
+export const NOTIFY_CLAIMS_STORAGE_KEY = 'amaryl.notify.claims.v1'
+export const NOTIFY_CLAIM_TTL_MS = 20_000
+export const MAX_NOTIFY_CLAIMS = 200
 export const MAX_TURN_SEEN_ENTRIES = 250
 export const MAX_PENDING_TURN_ALERTS = 100
 
@@ -80,6 +83,60 @@ function defaultStorage(): StorageLike | null {
     /* ignore storage access errors */
   }
   return null
+}
+
+interface NotificationClaim {
+  owner: string
+  at: number
+}
+
+/**
+ * Cross-window external-notification claim. Two Amaryl windows (execution +
+ * strategy) both receive the same SSE event; the first window claims the tag in
+ * device-local storage and the other window skips the duplicate OS notification
+ * and chime. Uses a plain localStorage map rather than a BroadcastChannel: no
+ * live channel is needed for a one-shot claim, and the TTL keeps it self-healing
+ * if a window closes before acknowledging.
+ */
+export function claimNotificationDelivery(
+  tag: string,
+  nowMs: number,
+  storage: StorageLike | null,
+  ownerId: string,
+  ttlMs: number = NOTIFY_CLAIM_TTL_MS,
+): boolean {
+  if (!tag || !storage || !ownerId) return true
+  try {
+    let claims: Record<string, NotificationClaim> = {}
+    const raw = storage.getItem(NOTIFY_CLAIMS_STORAGE_KEY)
+    if (raw) {
+      const parsed: unknown = JSON.parse(raw)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+          if (!value || typeof value !== 'object') continue
+          const row = value as Partial<NotificationClaim>
+          if (typeof row.owner === 'string' && typeof row.at === 'number' && Number.isFinite(row.at)) {
+            claims[key] = { owner: row.owner, at: row.at }
+          }
+        }
+      }
+    }
+    const live: Record<string, NotificationClaim> = {}
+    const entries = Object.entries(claims)
+      .filter(([, claim]) => nowMs - claim.at < ttlMs && claim.at <= nowMs + ttlMs)
+      .sort((a, b) => b[1].at - a[1].at)
+      .slice(0, MAX_NOTIFY_CLAIMS)
+    for (const [key, claim] of entries) live[key] = claim
+    const existing = live[tag]
+    if (existing && existing.owner !== ownerId && nowMs - existing.at < ttlMs) {
+      return false
+    }
+    live[tag] = { owner: ownerId, at: nowMs }
+    storage.setItem(NOTIFY_CLAIMS_STORAGE_KEY, JSON.stringify(live))
+    return true
+  } catch {
+    return true
+  }
 }
 
 export function resolveSessionId(input: { targetName?: string; sessionId?: string }): string {
