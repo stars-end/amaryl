@@ -4,6 +4,8 @@ import type { Route } from '../app/route'
 
 interface Props {
   route: Route
+  /** Workspace kind from /api/workspaces for #/w/<id> routes. */
+  workspaceKind?: string
   needsCount: number
   triageCount: number
   unreadSessionsCount?: number
@@ -11,7 +13,13 @@ interface Props {
   onSessions: () => void
 }
 
-export function TabBar({ route, needsCount, triageCount, unreadSessionsCount = 0, onNavigate, onSessions }: Props) {
+export function TabBar({ route, workspaceKind, needsCount, triageCount, unreadSessionsCount = 0, onNavigate, onSessions }: Props) {
+  const inWorkspace = route.name === 'workspace'
+  const strategyActive =
+    route.name === 'strategy' ||
+    (inWorkspace && (route.workspace === 'strategy' || workspaceKind === 'strategy'))
+  const sessionsActive =
+    route.name === 'session' || (inWorkspace && !strategyActive)
   const tab = (
     label: string,
     icon: React.ReactNode,
@@ -65,7 +73,7 @@ export function TabBar({ route, needsCount, triageCount, unreadSessionsCount = 0
       {tab(
         'Sessions',
         <MessagesSquare size={20} />,
-        route.name === 'session',
+        sessionsActive,
         onSessions,
         unreadSessionsCount,
         'accent',
@@ -73,7 +81,7 @@ export function TabBar({ route, needsCount, triageCount, unreadSessionsCount = 0
       )}
       {tab('Fleet', <Activity size={20} />, route.name === 'fleet', () => onNavigate({ name: 'fleet' }))}
       {tab('Issues', <Layers size={20} />, route.name === 'issues', () => onNavigate({ name: 'issues' }), triageCount)}
-      {tab('Strategy', <Compass size={20} />, route.name === 'strategy', () => onNavigate({ name: 'strategy' }))}
+      {tab('Strategy', <Compass size={20} />, strategyActive, () => onNavigate({ name: 'strategy' }))}
     </nav>
   )
 }

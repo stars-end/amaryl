@@ -5,6 +5,7 @@ import {
   HelpCircle,
   Home,
   Layers,
+  LayoutGrid,
   MessagesSquare,
   PanelLeftClose,
   PanelLeftOpen,
@@ -14,7 +15,7 @@ import {
   Settings,
   X,
 } from 'lucide-react'
-import type { BoardResponse, QueueItem, SoftAlert } from '../types'
+import type { BoardResponse, QueueItem, SoftAlert, WorkspaceConfigDto } from '../types'
 import { AwayBanner } from './AwayBanner'
 import { buildAwaySnapshot, type AwaySnapshot } from '../lib/awayDigest'
 import { Badge } from '@/components/ui/badge'
@@ -33,6 +34,7 @@ import { WorkerStats } from './WorkerStats'
 import { buildRepoGroups, isNeedsYou, type RepoGroup } from './sidebarRepoModel'
 import { overdueHash } from '../lib/telemetryModel'
 import { parseHash } from '../app/route'
+import { formatWorkspaceShortcut } from '../workspaces/workspaceConfig'
 import { HoverPreviewProvider } from './HoverPreviewCard'
 import { buildHoverPreview } from './hoverPreviewModel'
 import { Emblem } from './Emblem'
@@ -55,6 +57,8 @@ import type { TargetTurnRef } from '../hooks/sessionNotificationModel'
 export interface SidebarProps {
   variant: 'side' | 'sheet'
   route: Route
+  /** Configured workspaces from /api/workspaces; custom ones get their own nav entry. */
+  workspaces?: WorkspaceConfigDto[]
   onNavigate: (route: Route) => void
   needsCount: number
   triageCount: number
@@ -120,6 +124,17 @@ const NAV: { name: RouteName; label: string; short: string; icon: typeof Home; k
   { name: 'issues', label: 'Issues', short: 'Issues', icon: Layers, key: 'G I' },
   { name: 'strategy', label: 'Strategy', short: 'Strategy', icon: Compass, key: 'G G' },
 ]
+
+interface NavItem {
+  key: string
+  label: string
+  short: string
+  icon: typeof Home
+  shortcut: string
+  route: Route
+  countName?: RouteName
+  active: boolean
+}
 
 function statusDotClass(tone: 'live' | 'attn' | 'risk' | 'unread' | 'agy' | 'idle') {
   switch (tone) {
@@ -231,10 +246,37 @@ export function Sidebar(props: SidebarProps) {
   // The rail's fold choices (workers, slots, recent, stats), remembered per device.
   const [railPrefs, toggleRailPref] = useRailPrefs()
 
-  const isNavActive = (name: RouteName) =>
-    route.name === name || (name === 'home' && route.name === 'needs')
+  const navItems = useMemo<NavItem[]>(() => {
+    const builtins: NavItem[] = NAV.map((n) => ({
+      key: n.name,
+      label: n.label,
+      short: n.short,
+      icon: n.icon,
+      shortcut: n.key,
+      route: { name: n.name } as Route,
+      countName: n.name,
+      active:
+        route.name === n.name ||
+        (n.name === 'home' && route.name === 'needs') ||
+        (n.name === 'session' && route.name === 'workspace' && route.workspace === 'execution') ||
+        (n.name === 'strategy' && route.name === 'workspace' && route.workspace === 'strategy'),
+    }))
+    const custom: NavItem[] = (props.workspaces || [])
+      .filter((ws) => ws.id !== 'execution' && ws.id !== 'strategy')
+      .map((ws) => ({
+        key: `workspace:${ws.id}`,
+        label: ws.title || ws.id,
+        short: ws.title || ws.id,
+        icon: LayoutGrid,
+        shortcut: ws.shortcut ? formatWorkspaceShortcut(ws.shortcut) : '',
+        route: { name: 'workspace', workspace: ws.id } as Route,
+        active: route.name === 'workspace' && route.workspace === ws.id,
+      }))
+    return [...builtins, ...custom]
+  }, [route, props.workspaces])
   // Amber on the Inbox count only when something needs the founder; otherwise it is a quiet outline.
-  const count = (name: RouteName) => (name === 'home' ? needsCount : name === 'issues' ? props.triageCount : 0)
+  const count = (item: NavItem) =>
+    item.countName === 'home' ? needsCount : item.countName === 'issues' ? props.triageCount : 0
   if (variant === 'side' && collapsed) {
     return (
       <TooltipProvider>
@@ -277,10 +319,10 @@ export function Sidebar(props: SidebarProps) {
 
           <Separator className="my-1 w-6 bg-sidebar-border" />
 
-          {NAV.map((n) => {
-            const active = isNavActive(n.name)
+          {navItems.map((n) => {
+            const active = n.active
             return (
-              <Tooltip key={n.name}>
+              <Tooltip key={n.key}>
                 <TooltipTrigger asChild>
                   <Button
                     type="button"
@@ -291,12 +333,13 @@ export function Sidebar(props: SidebarProps) {
                       active && 'bg-sidebar-accent text-foreground',
                     )}
                     data-selected={active}
+                    data-workspace-nav={n.key.startsWith('workspace:') ? n.key.slice('workspace:'.length) : undefined}
                     aria-current={active ? 'page' : undefined}
                     aria-label={n.label}
-                    onClick={() => props.onNavigate({ name: n.name } as Route)}
+                    onClick={() => props.onNavigate(n.route)}
                   >
                     <n.icon size={15} />
-                    {n.name === 'home' && needsCount > 0 && (
+                    {n.countName === 'home' && needsCount > 0 && (
                       <span className="sb-count--needs-you absolute -top-0.5 -right-0.5 min-w-3.5 rounded-sm px-0.5 text-center font-mono text-[9px] font-semibold leading-3.5 tabular-nums">
                         {needsCount}
                       </span>
@@ -304,7 +347,7 @@ export function Sidebar(props: SidebarProps) {
                   </Button>
                 </TooltipTrigger>
                 <TooltipContent side="right">
-                  {n.label} ({n.key})
+                  {n.label}{n.shortcut ? ` (${n.shortcut})` : ''}
                 </TooltipContent>
               </Tooltip>
             )
@@ -477,12 +520,12 @@ export function Sidebar(props: SidebarProps) {
           </button>
 
           <nav className="am-nav sb-nav flex min-w-0 flex-col gap-0.5" aria-label="Views">
-            {NAV.map((n) => {
-              const c = count(n.name)
-              const active = isNavActive(n.name)
+            {navItems.map((n) => {
+              const c = count(n)
+              const active = n.active
               return (
                 <button
-                  key={n.name}
+                  key={n.key}
                   type="button"
                   className={cn(
                     'sb-item flex h-7 max-sm:min-h-10 w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 text-[12.5px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
@@ -490,11 +533,12 @@ export function Sidebar(props: SidebarProps) {
                       ? 'bg-sidebar-accent text-sidebar-accent-foreground'
                       : 'text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground',
                   )}
-                  title={`${n.label} (${n.key})`}
+                  title={`${n.label}${n.shortcut ? ` (${n.shortcut})` : ''}`}
                   aria-label={variant === 'sheet' ? n.label : undefined}
                   aria-current={active ? 'page' : undefined}
                   data-selected={active}
-                  onClick={() => props.onNavigate({ name: n.name } as Route)}
+                  data-workspace-nav={n.key.startsWith('workspace:') ? n.key.slice('workspace:'.length) : undefined}
+                  onClick={() => props.onNavigate(n.route)}
                 >
                   <span className="inline-flex min-w-0 items-center gap-2">
                     <n.icon size={14} strokeWidth={1.75} className={cn('shrink-0', active ? 'text-[var(--color-accent-ink)]' : 'text-muted-foreground')} />
@@ -503,14 +547,14 @@ export function Sidebar(props: SidebarProps) {
                   {c > 0 ? (
                     <Badge
                       variant="outline"
-                      className={cn('h-4 shrink-0 px-1.5 text-[10px]', n.name === 'home' && 'sb-count--needs-you')}
-                      data-testid={n.name === 'home' ? 'inbox-count' : undefined}
-                      data-needs-you={n.name === 'home' || undefined}
+                      className={cn('h-4 shrink-0 px-1.5 text-[10px]', n.countName === 'home' && 'sb-count--needs-you')}
+                      data-testid={n.countName === 'home' ? 'inbox-count' : undefined}
+                      data-needs-you={n.countName === 'home' || undefined}
                     >
                       {c}
                     </Badge>
-                  ) : variant === 'side' ? (
-                    <span className="shrink-0 font-mono text-[10px] text-muted-foreground">{n.key}</span>
+                  ) : variant === 'side' && n.shortcut ? (
+                    <span className="shrink-0 font-mono text-[10px] text-muted-foreground">{n.shortcut}</span>
                   ) : null}
                 </button>
               )
