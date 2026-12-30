@@ -18,8 +18,24 @@ from urllib.parse import urlsplit
 
 from ..backend import validate_bead_id
 
-ALLOWED_SUBCOMMANDS = frozenset({"voices", "list", "resume", "participants"})
+ALLOWED_SUBCOMMANDS = frozenset(
+    {"voices", "list", "resume", "participants", "catchup", "obligations", "collaborator"}
+)
 DEFAULT_TIMEOUT_SECONDS = 20.0
+ROLE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+SAFE_REASON_RE = re.compile(r"^[a-z0-9_]{1,64}$")
+COLLABORATOR_CAPABILITIES = frozenset(
+    {"board-only", "open original", "attach existing", "continue in Amaryl", "unavailable"}
+)
+NATIVE_HANDOFF_INSTRUCTIONS = (
+    "Read-only here. Continue this strategy conversation in your native Desktop app "
+    "through the Beads strategy forum; Amaryl does not host a live strategy chat for "
+    "this harness (managed hosting is CONDITIONAL)."
+)
+UNAVAILABLE_HANDOFF_INSTRUCTIONS = (
+    "Collaborator capability is unavailable because the strategy helper did not return "
+    "a collaborator projection."
+)
 
 SESSION_RE = re.compile(r"\bses_[A-Za-z0-9_-]+", re.IGNORECASE)
 RAW_REF_TOKEN_RE = re.compile(
@@ -336,6 +352,28 @@ def _safe_issue_id(raw: Any) -> str:
     return validate_bead_id(str(raw or ""))
 
 
+def _safe_role_id(raw: Any) -> str:
+    value = str(raw or "").strip().lower()
+    if not value or len(value) > 64 or not ROLE_ID_RE.fullmatch(value):
+        raise ValueError("invalid collaborator role")
+    return value
+
+
+def _validated_checkpoint(value: Any) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError("since_revision must be a non-negative integer")
+    return value
+
+
+def _safe_reason_code(raw: Any, default: str = "helper_failed") -> str:
+    value = str(raw or "").strip().lower()
+    if SAFE_REASON_RE.fullmatch(value):
+        return value
+    return default
+
+
 def build_helper_argv(
     cfg: Any,
     subcommand: str,
@@ -352,21 +390,53 @@ def build_helper_argv(
     if subcommand in {"voices", "list"}:
         if args:
             raise ValueError(f"{subcommand} takes no positional arguments")
+        if since_revision is not None:
+            raise ValueError(f"since_revision is not supported for {subcommand}")
         argv.append("--json")
         return argv
     if subcommand == "resume":
         if len(args) != 1:
             raise ValueError("resume requires exactly one record id")
+        checkpoint = _validated_checkpoint(since_revision)
         argv.extend([_safe_issue_id(args[0]), "--json"])
-        if since_revision is not None:
-            if isinstance(since_revision, bool) or not isinstance(since_revision, int) or since_revision < 0:
-                raise ValueError("since_revision must be a non-negative integer")
-            argv.extend(["--since-revision", str(since_revision)])
+        if checkpoint is not None:
+            argv.extend(["--since-revision", str(checkpoint)])
         return argv
-    if len(args) != 1:
-        raise ValueError("participants requires exactly one topic id")
-    argv.extend([_safe_issue_id(args[0]), "--json"])
-    return argv
+    if subcommand == "participants":
+        if len(args) != 1:
+            raise ValueError("participants requires exactly one topic id")
+        if since_revision is not None:
+            raise ValueError("since_revision is not supported for participants")
+        argv.extend([_safe_issue_id(args[0]), "--json"])
+        return argv
+    if subcommand == "catchup":
+        if len(args) != 1:
+            raise ValueError("catchup requires exactly one topic id")
+        checkpoint = _validated_checkpoint(since_revision)
+        argv.append(_safe_issue_id(args[0]))
+        if checkpoint is not None:
+            argv.extend(["--checkpoint", str(checkpoint)])
+        argv.append("--json")
+        return argv
+    if subcommand == "obligations":
+        if len(args) > 1:
+            raise ValueError("obligations accepts at most one topic id")
+        if since_revision is not None:
+            raise ValueError("since_revision is not supported for obligations")
+        if args:
+            argv.append(_safe_issue_id(args[0]))
+        argv.append("--json")
+        return argv
+    if subcommand == "collaborator":
+        if len(args) > 1:
+            raise ValueError("collaborator accepts at most one role")
+        if since_revision is not None:
+            raise ValueError("since_revision is not supported for collaborator")
+        if args:
+            argv.append(_safe_role_id(args[0]))
+        argv.append("--json")
+        return argv
+    raise ValueError(f"unsupported strategy helper subcommand: {subcommand!r}")
 
 
 def _helper_timeout(cfg: Any) -> float:
@@ -1827,11 +1897,1010 @@ async def build_overview(cfg: Any) -> dict[str, Any]:
 
     merged = _merge_participant_entries(voices_raw, resume_participants)
     participants = [p for p in (_normalize_participant(item) for item in merged) if p]
+
+    role_entries: list[tuple[str, str]] = []
+    seen_roles: set[str] = set()
+    for entry in merged:
+        if not isinstance(entry, dict):
+            continue
+        role_raw = _text(
+            _ci_get(entry, "role") or _ci_get(entry, "name") or _ci_get(entry, "id")
+        )
+        if not role_raw or role_raw in seen_roles:
+            continue
+        seen_roles.add(role_raw)
+        display_raw = _text(
+            _ci_get(entry, "display") or _ci_get(entry, "display_name") or role_raw
+        )
+        role_entries.append((role_raw, display_raw))
+
+    async def safe_helper(subcommand: str, *args: str) -> tuple[Any, str | None]:
+        try:
+            return await _run_helper(cfg, subcommand, *args), None
+        except HelperFailure as exc:
+            return None, exc.reason
+
+    specs: list[tuple[str, str, str | None]] = []
+    for role_raw, display_raw in role_entries:
+        try:
+            role_id = _safe_role_id(role_raw)
+        except ValueError:
+            specs.append((role_raw, display_raw, "invalid_role"))
+            continue
+        specs.append((role_id, display_raw, None))
+    valid_specs = [spec for spec in specs if spec[2] is None]
+    gathered = await asyncio.gather(
+        safe_helper("obligations"),
+        *[safe_helper("collaborator", spec[0]) for spec in valid_specs],
+    )
+    obligations_data, obligations_reason = gathered[0] if gathered else (None, "helper_failed")
+    collab_by_role = {
+        spec[0]: gathered[index + 1] for index, spec in enumerate(valid_specs)
+    }
+    collaborators: list[dict[str, Any]] = []
+    for role_raw, display_raw, pre_reason in specs:
+        if pre_reason is not None:
+            collaborators.append(
+                _normalize_collaborator(role_raw, display_raw, None, reason=pre_reason)
+            )
+            continue
+        data, reason = collab_by_role.get(role_raw, (None, "helper_failed"))
+        collaborators.append(
+            _normalize_collaborator(
+                role_raw,
+                display_raw,
+                data,
+                reason=reason,
+                obligations_data=obligations_data if obligations_reason is None else None,
+            )
+        )
+
     return {
         "available": True,
         "observed_at": observed,
         "homes": homes,
         "participants": participants,
+        "collaborators": collaborators,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Stage 4A forum projection and collaborator normalization
+# ---------------------------------------------------------------------------
+
+FORUM_SCHEMA = "strategy-forum-projection-v1"
+
+
+def _normalize_plain_dict(
+    raw: Any,
+    *,
+    string_keys: tuple[str, ...] = (),
+    int_keys: tuple[str, ...] = (),
+    bool_keys: tuple[str, ...] = (),
+    list_keys: tuple[str, ...] = (),
+) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    out: dict[str, Any] = {}
+    for key in string_keys:
+        value = _ci_get(raw, key)
+        if isinstance(value, (str, int, float)) and not isinstance(value, bool):
+            text = _text(value)
+            if text:
+                out[key] = text
+    for key in int_keys:
+        value = _int_or_none(_ci_get(raw, key))
+        if value is not None:
+            out[key] = value
+    for key in bool_keys:
+        value = _ci_get(raw, key)
+        if isinstance(value, bool):
+            out[key] = value
+    for key in list_keys:
+        value = _ci_get(raw, key)
+        if isinstance(value, (list, tuple)):
+            items = _normalize_text_items(list(value))
+            if items:
+                out[key] = items
+    return out or None
+
+
+def _dedupe_texts(values: list[str]) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for value in values:
+        text = sanitize_text(value)
+        if not text or text in seen:
+            continue
+        seen.add(text)
+        out.append(text)
+    return out
+
+
+def _merge_items(existing: list[dict[str, Any]], incoming: list[dict[str, Any]], key_fields: tuple[str, ...]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in list(existing) + list(incoming):
+        if not isinstance(item, dict) or not item:
+            continue
+        key = "|".join(str(item.get(field) or "") for field in key_fields)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(item)
+    return out
+
+
+def _normalize_conversation_summary(raw: Any) -> dict[str, Any] | None:
+    return _normalize_plain_dict(
+        raw,
+        string_keys=("conversation_key", "app", "profile", "alias", "status", "state"),
+        int_keys=("binding_revision", "comment_revision", "revision"),
+        bool_keys=("is_current",),
+    )
+
+
+def _normalize_conversation(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    out: dict[str, Any] = {}
+    for key in (
+        "conversation_key",
+        "role",
+        "home",
+        "app",
+        "profile",
+        "alias",
+        "state",
+        "status",
+        "actor",
+        "created_at",
+        "at",
+    ):
+        value = _ci_get(raw, key)
+        if value not in (None, ""):
+            text = _text(value)
+            if text:
+                out[key] = text
+    for key in ("binding_revision", "comment_revision", "revision"):
+        value = _int_or_none(_ci_get(raw, key))
+        if value is not None:
+            out[key] = value
+    for key in ("is_current", "is_fork"):
+        value = _ci_get(raw, key)
+        if isinstance(value, bool):
+            out[key] = value
+    status = str(out.get("status") or "").strip().lower()
+    if status not in {"current", "replaced", "closed"}:
+        if out.get("is_current") is True:
+            status = "current"
+        elif out.get("is_current") is False:
+            status = "replaced"
+        else:
+            status = "unknown"
+    out["status"] = status
+    out["is_current"] = status == "current"
+    for key in ("successor", "replaced_by"):
+        nested = _ci_get(raw, key)
+        if isinstance(nested, dict):
+            summary = _normalize_conversation_summary(nested)
+            if summary:
+                out[key] = summary
+    closed = _ci_get(raw, "closed_by_left")
+    if isinstance(closed, dict):
+        summary = _normalize_plain_dict(
+            closed,
+            string_keys=("actor", "at", "state", "reason"),
+            int_keys=("binding_revision", "comment_revision", "revision"),
+            bool_keys=("closed",),
+        )
+        if summary:
+            out["closed_by_left"] = summary
+    return out or None
+
+
+def _normalize_obligation(raw: Any) -> dict[str, Any] | None:
+    if isinstance(raw, str):
+        text = sanitize_text(raw)
+        return {"summary": text} if text else None
+    if not isinstance(raw, dict):
+        return None
+    out: dict[str, Any] = {}
+    for key in (
+        "role",
+        "participant",
+        "slot",
+        "agent",
+        "topic",
+        "topic_alias",
+        "source",
+        "kind",
+        "state",
+        "status",
+        "summary",
+        "question",
+        "mode",
+        "exposure",
+        "from",
+        "deadline",
+        "round_key",
+        "round",
+        "response_status",
+    ):
+        value = _ci_get(raw, key)
+        if value in (None, ""):
+            continue
+        text = _text(value)
+        if text:
+            out[key] = text
+    for key in ("revision", "binding_revision", "comment_revision"):
+        value = _int_or_none(_ci_get(raw, key))
+        if value is not None:
+            out[key] = value
+    for key in (
+        "outstanding",
+        "missing",
+        "satisfied",
+        "relayed",
+        "absent",
+        "declined",
+        "partial",
+        "answered",
+        "cancelled",
+        "expired",
+        "late",
+        "guest",
+    ):
+        value = _ci_get(raw, key)
+        if isinstance(value, bool):
+            out[key] = value
+    evidence = _normalize_text_items(_ci_get(raw, "evidence"))
+    if evidence:
+        out["evidence"] = evidence
+    late = _ci_get(raw, "late_response")
+    if isinstance(late, dict):
+        summary = _normalize_plain_dict(
+            late,
+            string_keys=("status", "state", "role", "participant", "summary", "reason"),
+            int_keys=("revision",),
+        )
+        if summary:
+            out["late_response"] = summary
+    if "outstanding" not in out and "missing" in out:
+        out["outstanding"] = out["missing"]
+    if "missing" not in out and "outstanding" in out:
+        out["missing"] = out["outstanding"]
+    return out or None
+
+
+def _normalize_role_state(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    out: dict[str, Any] = {}
+    for key in ("role", "display", "slot", "agent", "harness", "topic", "topic_alias", "state"):
+        value = _ci_get(raw, key)
+        if value in (None, ""):
+            continue
+        text = _text(value)
+        if text:
+            out[key] = text
+    for key in ("eligible", "joined", "has_reply", "joined_no_answer", "bound", "ambiguous", "missing", "owed_reply", "outstanding"):
+        value = _ci_get(raw, key)
+        if isinstance(value, bool):
+            out[key] = value
+    checkpoint = _int_or_none(_ci_get(raw, "checkpoint"))
+    if checkpoint is not None:
+        out["checkpoint"] = checkpoint
+    membership = _ci_get(raw, "membership")
+    if isinstance(membership, dict):
+        summary = _normalize_plain_dict(
+            membership,
+            string_keys=("state", "role", "topic"),
+            int_keys=("checkpoint", "revision", "comment_revision"),
+        )
+        if summary:
+            out["membership"] = summary
+    obligations = [
+        item
+        for item in (_normalize_obligation(entry) for entry in _as_list(_ci_get(raw, "obligations")))
+        if item
+    ]
+    if obligations:
+        out["obligations"] = obligations
+    unanswered = [
+        item
+        for item in (
+            _normalize_obligation(entry)
+            for entry in _as_list(
+                _ci_get(raw, "outstanding_obligations") or _ci_get(raw, "unanswered_obligations")
+            )
+        )
+        if item
+    ]
+    if not unanswered:
+        unanswered = [row for row in obligations if row.get("outstanding") or row.get("missing")]
+    if unanswered:
+        out["unanswered_obligations"] = unanswered
+    return out or None
+
+
+def _normalize_outcome_items(value: Any) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for entry in _as_list(value):
+        if isinstance(entry, str):
+            text = sanitize_text(entry)
+            if text:
+                out.append({"title": text})
+            continue
+        if not isinstance(entry, dict):
+            continue
+        item: dict[str, Any] = {}
+        for key in ("id", "title", "status", "outcome", "category", "issue_type", "updated_at", "state"):
+            raw_value = _ci_get(entry, key)
+            if raw_value in (None, ""):
+                continue
+            text = _text(raw_value)
+            if text:
+                item[key] = text
+        labels = _string_list(_ci_get(entry, "labels"))
+        if labels:
+            item["labels"] = labels
+        relations = _string_list(_ci_get(entry, "relation_types"))
+        if relations:
+            item["relation_types"] = relations
+        missing = _ci_get(entry, "missing")
+        if isinstance(missing, bool):
+            item["missing"] = missing
+        for key in ("href", "url", "link"):
+            raw_value = _ci_get(entry, key)
+            if raw_value:
+                href = safe_http_url(raw_value)
+                if href:
+                    item["href"] = href
+                else:
+                    ref = _plain_reference(raw_value)
+                    if ref:
+                        item["reference"] = ref
+                break
+        if item:
+            out.append(item)
+    return out
+
+
+def _normalize_collaborator_position(raw: Any) -> dict[str, Any] | None:
+    if isinstance(raw, str):
+        text = sanitize_text(raw)
+        return {"summary": text} if text else None
+    if not isinstance(raw, dict):
+        return None
+    out: dict[str, Any] = {}
+    for key in (
+        "target",
+        "target_kind",
+        "target_alias",
+        "target_title",
+        "role",
+        "summary",
+        "open_question",
+        "call_for_evidence",
+        "uncertainty",
+        "founder_direction",
+        "round_key",
+        "created_at",
+    ):
+        value = _ci_get(raw, key)
+        if value in (None, ""):
+            continue
+        text = _text(value)
+        if text:
+            out[key] = text
+    position = _normalize_position(_ci_get(raw, "position"))
+    out["position"] = position
+    take = _normalize_take(_ci_get(raw, "take"))
+    out["take"] = take
+    relayed_from = _text(_ci_get(raw, "relayed_from")) or None
+    out["provenance"] = _normalize_provenance(_ci_get(raw, "provenance"), relayed_from)
+    if relayed_from:
+        out["relayed_from"] = relayed_from
+    for key in ("revision", "comment_revision"):
+        value = _int_or_none(_ci_get(raw, key))
+        if value is not None:
+            out[key] = value
+    evidence = _normalize_text_items(_ci_get(raw, "evidence"))
+    if evidence:
+        out["evidence"] = evidence
+    authority = _normalize_text_items(
+        _ci_get(raw, "authority_references") or _ci_get(raw, "authority_ref")
+    )
+    if authority:
+        out["authority_references"] = authority
+    return out
+
+
+def _collaborator_capability(available: bool, reason: str | None = None) -> dict[str, Any]:
+    """Honest capability state; never inferred from alias, app or model."""
+    if not available:
+        return {
+            "capability": "unavailable",
+            "capability_label": "Unavailable",
+            "capability_reason": _safe_reason_code(reason, "collaborator_unavailable"),
+            "live_chat_enabled": False,
+            "handoff": {
+                "label": "Capability unavailable",
+                "instructions": UNAVAILABLE_HANDOFF_INSTRUCTIONS,
+            },
+        }
+    return {
+        "capability": "board-only",
+        "capability_label": "Board-only",
+        "capability_reason": None,
+        "live_chat_enabled": False,
+        "handoff": {
+            "label": "Continue in native Desktop app",
+            "instructions": NATIVE_HANDOFF_INSTRUCTIONS,
+        },
+    }
+
+
+def _role_obligations_from_data(obligations_data: Any, role: str) -> list[dict[str, Any]]:
+    if not isinstance(obligations_data, dict):
+        return []
+    rows = _as_list(_ci_get(obligations_data, "obligations"))
+    if not rows:
+        for section in _sections(obligations_data):
+            for topic in _as_list(_ci_get(section, "topics")):
+                if isinstance(topic, dict):
+                    rows.extend(_as_list(_ci_get(topic, "obligations")))
+    out: list[dict[str, Any]] = []
+    for entry in rows:
+        item = _normalize_obligation(entry)
+        if item and (item.get("role") == role or item.get("participant") == role):
+            out.append(item)
+    return out
+
+
+def _empty_collaborator(role: str, display: str, reason: str | None) -> dict[str, Any]:
+    role_text = _text(role) or sanitize_text(role)
+    display_text = _text(display) or role_text
+    capability = _collaborator_capability(False, reason)
+    return {
+        "role": role_text,
+        "display": display_text,
+        "slot": "",
+        "agent": "",
+        "harness": "",
+        "available": False,
+        "reason": capability["capability_reason"],
+        "bound": None,
+        "ambiguous": None,
+        "state": "unavailable",
+        "capability": capability["capability"],
+        "capability_label": capability["capability_label"],
+        "capability_reason": capability["capability_reason"],
+        "live_chat_enabled": False,
+        "handoff": capability["handoff"],
+        "current_conversation": None,
+        "conversation_history": [],
+        "replaced_conversations": [],
+        "positions": [],
+        "evidence": [],
+        "open_obligations": [],
+        "open_questions": [],
+        "history_count": 0,
+        "replaced_count": 0,
+    }
+
+
+def _normalize_collaborator(
+    role: str,
+    display: str,
+    data: Any,
+    *,
+    reason: str | None = None,
+    obligations_data: Any = None,
+) -> dict[str, Any]:
+    if not isinstance(data, dict) or reason is not None:
+        return _empty_collaborator(role, display, reason or "collaborator_unavailable")
+    sections = _sections(data)
+
+    def pick(*keys: str) -> Any:
+        return _pick(sections, *keys)
+
+    role_text = _text(role) or sanitize_text(role)
+    display_text = _text(pick("display", "name")) or _text(display) or role_text
+    history = [
+        item
+        for item in (_normalize_conversation(entry) for entry in _as_list(pick("conversation_history", "conversations")))
+        if item
+    ]
+    current_raw = pick("current_conversation")
+    current = _normalize_conversation(current_raw) if isinstance(current_raw, dict) else None
+    if current is None:
+        active = [entry for entry in history if entry.get("is_current")]
+        if len(active) == 1:
+            current = active[0]
+    replaced = [
+        item
+        for item in (
+            _normalize_conversation(entry)
+            for entry in _as_list(pick("replaced_conversations", "prior_conversations"))
+        )
+        if item
+    ]
+    if not replaced:
+        replaced = [entry for entry in history if not entry.get("is_current")]
+    if not history:
+        history = ([current] if current else []) + replaced
+
+    positions = [
+        item
+        for item in (
+            _normalize_collaborator_position(entry)
+            for entry in _as_list(pick("positions", "prior_positions"))
+        )
+        if item
+    ]
+    evidence = _normalize_text_items(pick("evidence"))
+    obligations = _merge_items(
+        [
+            item
+            for item in (_normalize_obligation(entry) for entry in _as_list(pick("obligations")))
+            if item
+        ],
+        _role_obligations_from_data(obligations_data, role_text),
+        ("topic", "source", "kind", "round_key", "role", "state"),
+    )
+    open_obligations = _merge_items(
+        [
+            item
+            for item in (
+                _normalize_obligation(entry)
+                for entry in _as_list(
+                    pick("open_obligations", "outstanding_obligations", "unanswered_obligations")
+                )
+            )
+            if item
+        ],
+        [row for row in obligations if row.get("outstanding") or row.get("missing")],
+        ("topic", "source", "kind", "round_key", "role", "state"),
+    )
+    if not open_obligations:
+        open_obligations = [row for row in obligations if row.get("outstanding") or row.get("missing")]
+    open_questions = _dedupe_texts(
+        [_first_item_text(item) for item in _normalize_text_items(pick("open_questions", "open_question"))]
+        + [str(position.get("open_question") or "") for position in positions]
+        + [str(row.get("question") or "") for row in open_obligations]
+    )
+    bound = _bool_or_none(pick("bound"))
+    ambiguous = _bool_or_none(pick("ambiguous"))
+    active_count = len([entry for entry in history if entry.get("is_current")])
+    if bound is None:
+        bound = active_count == 1
+    if ambiguous is None:
+        ambiguous = active_count > 1
+    state = _text(pick("state"))
+    if not state:
+        state = "ambiguous" if ambiguous else ("bound" if bound else "unbound")
+    capability = _collaborator_capability(True)
+    history_count = _int_or_none(pick("history_count"))
+    if history_count is None:
+        history_count = len(history)
+    replaced_count = _int_or_none(pick("replaced_count"))
+    if replaced_count is None:
+        replaced_count = len(replaced)
+    return {
+        "role": role_text,
+        "display": display_text,
+        "slot": _text(pick("slot")),
+        "agent": _text(pick("agent")),
+        "harness": _text(pick("harness")),
+        "available": True,
+        "reason": None,
+        "bound": bound,
+        "ambiguous": ambiguous,
+        "state": state,
+        "capability": capability["capability"],
+        "capability_label": capability["capability_label"],
+        "capability_reason": capability["capability_reason"],
+        "live_chat_enabled": False,
+        "handoff": capability["handoff"],
+        "current_conversation": current,
+        "conversation_history": history,
+        "replaced_conversations": replaced,
+        "positions": positions,
+        "evidence": evidence,
+        "open_obligations": open_obligations,
+        "open_questions": open_questions,
+        "history_count": history_count,
+        "replaced_count": replaced_count,
+    }
+
+
+def _normalize_dissent_items(value: Any) -> list[Any]:
+    out: list[Any] = []
+    for entry in _as_list(value):
+        if isinstance(entry, dict):
+            if any(
+                _ci_has(entry, key)
+                for key in ("position", "capture_key", "role", "actor", "model", "take", "provenance")
+            ):
+                item = _normalize_capture(entry)
+            else:
+                item = _normalize_item(entry)
+        elif isinstance(entry, str):
+            item = sanitize_text(entry)
+        else:
+            item = None
+        if item:
+            out.append(item)
+    return out
+
+
+def _normalize_late_correction(raw: Any) -> dict[str, Any] | None:
+    if isinstance(raw, str):
+        text = sanitize_text(raw)
+        return {"summary": text} if text else None
+    if not isinstance(raw, dict):
+        return None
+    out: dict[str, Any] = {}
+    for key in ("source", "role", "participant", "summary", "reason", "key"):
+        value = _ci_get(raw, key)
+        if value in (None, ""):
+            continue
+        text = _text(value)
+        if text:
+            out[key] = text
+    position_raw = _ci_get(raw, "position")
+    if position_raw is not None:
+        out["position"] = _normalize_position(position_raw)
+    revision = _int_or_none(_ci_get(raw, "revision"))
+    if revision is not None:
+        out["revision"] = revision
+    return out or None
+
+
+def _empty_forum(reason: str, observed: str, since_revision: int | None) -> dict[str, Any]:
+    return {
+        "available": False,
+        "reason": _safe_reason_code(reason, "helper_failed"),
+        "observed_at": observed,
+        "schema": FORUM_SCHEMA,
+        "checkpoint": since_revision,
+        "explicit_checkpoint": None,
+        "original_question": "",
+        "current_synthesis": None,
+        "synthesis": None,
+        "through_revision": None,
+        "revisions_since_checkpoint": [],
+        "captures_since_checkpoint": [],
+        "syntheses_since_checkpoint": [],
+        "dissent": [],
+        "disagreements": [],
+        "calls_for_evidence": [],
+        "obligations": [],
+        "unanswered_obligations": [],
+        "outstanding_obligations": [],
+        "role_obligations": [],
+        "unanswered_role_obligations": [],
+        "missing_roles": [],
+        "missing_slots": [],
+        "role_states": [],
+        "authoritative_decisions": [],
+        "decision_references": [],
+        "linked_outcomes": [],
+        "implementation_outcomes": [],
+        "experiment_outcomes": [],
+        "post_synthesis_changes": False,
+        "late_corrections": [],
+        "cursor_status": "",
+        "cursor": None,
+        "state_hash": "",
+        "flags": {},
+        "state": {},
+        "source": None,
+        "personal_unread": None,
+        "wake_delivery": None,
+        "read_only": True,
+        "non_dispatching": True,
+        "zero_inference": True,
+    }
+
+
+def _normalize_forum(
+    catchup_data: Any,
+    obligations_data: Any,
+    *,
+    reason: str | None = None,
+    observed: str | None = None,
+    since_revision: int | None = None,
+) -> dict[str, Any]:
+    observed_value = observed or observed_at()
+    if reason is not None:
+        return _empty_forum(reason, observed_value, since_revision)
+    if not isinstance(catchup_data, dict):
+        return _empty_forum("invalid_json", observed_value, since_revision)
+    cp_sections = _sections(catchup_data)
+    ob_sections = _sections(obligations_data) if isinstance(obligations_data, dict) else []
+
+    def cp_pick(*keys: str) -> Any:
+        return _pick(cp_sections, *keys)
+
+    def ob_pick(*keys: str) -> Any:
+        return _pick(ob_sections, *keys)
+
+    original_raw = cp_pick("original_question", "question")
+    if isinstance(original_raw, dict):
+        original_question = _first_item_text(_normalize_item(original_raw))
+    else:
+        original_question = _text(original_raw)
+    current_synthesis = _normalize_synthesis(cp_pick("current_synthesis"))
+    synthesis = _normalize_synthesis(cp_pick("synthesis")) or current_synthesis
+    if current_synthesis is None:
+        current_synthesis = synthesis
+    through_revision = _int_or_none(cp_pick("through_revision", "synthesis_through_revision"))
+    if through_revision is None and current_synthesis:
+        through_revision = current_synthesis.get("through")
+    revisions_since = [
+        item
+        for item in (
+            _normalize_item(entry)
+            for entry in _as_list(cp_pick("revisions_since_checkpoint", "new_history"))
+        )
+        if item
+    ]
+    captures_since = [
+        item
+        for item in (
+            _normalize_capture(entry)
+            for entry in _as_list(cp_pick("captures_since_checkpoint", "new_captures"))
+        )
+        if item
+    ]
+    syntheses_since = [
+        item
+        for item in (
+            _normalize_synthesis(entry)
+            for entry in _as_list(cp_pick("syntheses_since_checkpoint", "new_syntheses"))
+        )
+        if item
+    ]
+    dissent = _normalize_dissent_items(cp_pick("dissent"))
+    for item in _normalize_dissent_items(cp_pick("disagreements")):
+        if item not in dissent:
+            dissent.append(item)
+    calls_raw = cp_pick("calls_for_evidence")
+    if calls_raw is None:
+        calls_raw = cp_pick("evidence_calls")
+    calls_for_evidence = _normalize_text_items(calls_raw)
+    obligations = _merge_items(
+        [
+            item
+            for item in (_normalize_obligation(entry) for entry in _as_list(cp_pick("obligations")))
+            if item
+        ],
+        [
+            item
+            for item in (_normalize_obligation(entry) for entry in _as_list(ob_pick("obligations")))
+            if item
+        ],
+        ("topic", "source", "kind", "round_key", "role", "state"),
+    )
+    unanswered = _merge_items(
+        [
+            item
+            for item in (
+                _normalize_obligation(entry)
+                for entry in _as_list(cp_pick("unanswered_obligations", "outstanding_obligations"))
+            )
+            if item
+        ],
+        [
+            item
+            for item in (
+                _normalize_obligation(entry)
+                for entry in _as_list(ob_pick("unanswered_obligations", "outstanding_obligations"))
+            )
+            if item
+        ],
+        ("topic", "source", "kind", "round_key", "role", "state"),
+    )
+    if not unanswered:
+        unanswered = [row for row in obligations if row.get("outstanding") or row.get("missing")]
+    role_obligations = _merge_items(
+        [
+            item
+            for item in (_normalize_obligation(entry) for entry in _as_list(cp_pick("role_obligations")))
+            if item
+        ],
+        [
+            item
+            for item in (_normalize_obligation(entry) for entry in _as_list(ob_pick("role_obligations")))
+            if item
+        ],
+        ("topic", "source", "kind", "round_key", "role", "state"),
+    )
+    unanswered_role = _merge_items(
+        [
+            item
+            for item in (
+                _normalize_obligation(entry)
+                for entry in _as_list(cp_pick("unanswered_role_obligations"))
+            )
+            if item
+        ],
+        [
+            item
+            for item in (
+                _normalize_obligation(entry)
+                for entry in _as_list(ob_pick("unanswered_role_obligations"))
+            )
+            if item
+        ],
+        ("topic", "source", "kind", "round_key", "role", "state"),
+    )
+    if not unanswered_role:
+        unanswered_role = [row for row in role_obligations if row.get("outstanding") or row.get("missing")]
+    missing_roles = _dedupe_texts(_string_list(cp_pick("missing_roles")) + _string_list(ob_pick("missing_roles")))
+    missing_slots = _dedupe_texts(_string_list(cp_pick("missing_slots")) + _string_list(ob_pick("missing_slots")))
+    role_states = _merge_items(
+        [
+            item
+            for item in (_normalize_role_state(entry) for entry in _as_list(cp_pick("role_states")))
+            if item
+        ],
+        [
+            item
+            for item in (_normalize_role_state(entry) for entry in _as_list(ob_pick("role_states")))
+            if item
+        ],
+        ("role", "slot", "topic"),
+    )
+    authoritative = _merge_ref_items(
+        _normalize_ref_items(cp_pick("authoritative_decisions", "decision_references")),
+        _normalize_ref_items(ob_pick("authoritative_decisions", "decision_references")),
+    )
+    linked_outcomes = _normalize_outcome_items(cp_pick("linked_outcomes"))
+    if not linked_outcomes:
+        linked_outcomes = _normalize_outcome_items(ob_pick("linked_outcomes"))
+    implementation_outcomes = _normalize_outcome_items(cp_pick("implementation_outcomes"))
+    experiment_outcomes = _normalize_outcome_items(cp_pick("experiment_outcomes"))
+    post_raw = cp_pick("post_synthesis_changes")
+    post_synthesis = cp_pick("post_synthesis")
+    post_changes: bool | None
+    if isinstance(post_raw, dict):
+        post_synthesis = post_raw
+        post_changes = _bool_or_none(_ci_get(post_raw, "post_synthesis_changes"))
+    else:
+        post_changes = _bool_or_none(post_raw)
+    late_corrections = [
+        item
+        for item in (
+            _normalize_late_correction(entry)
+            for entry in _as_list(cp_pick("late_corrections"))
+        )
+        if item
+    ]
+    if isinstance(post_synthesis, dict) and not late_corrections:
+        late_corrections = [
+            item
+            for item in (
+                _normalize_late_correction(entry)
+                for entry in _as_list(_ci_get(post_synthesis, "late_corrections"))
+            )
+            if item
+        ]
+    if post_changes is None:
+        if isinstance(post_synthesis, dict):
+            post_changes = _bool(_ci_get(post_synthesis, "post_synthesis_changes"))
+        else:
+            post_changes = bool(late_corrections)
+    cursor = _normalize_plain_dict(
+        cp_pick("cursor", "cursor_recovery"),
+        string_keys=("status", "action", "reason", "source"),
+        int_keys=("requested_checkpoint", "effective_checkpoint", "revision", "source_revision"),
+        bool_keys=("stale", "recovered"),
+        list_keys=("duplicate_events", "duplicate_comment_ids", "revision_gaps"),
+    )
+    cursor_status = _text(cp_pick("cursor_status")) or str((cursor or {}).get("status") or "")
+    cursor_status = cursor_status.lower()
+    checkpoint = _int_or_none(cp_pick("checkpoint", "effective_checkpoint"))
+    if checkpoint is None:
+        checkpoint = since_revision
+    explicit_checkpoint = _int_or_none(cp_pick("explicit_checkpoint"))
+    schema_raw = _text(cp_pick("projection_schema", "schema"))
+    schema = schema_raw if re.fullmatch(r"[a-z0-9-]{1,64}", schema_raw) else FORUM_SCHEMA
+    flags = _normalize_plain_dict(
+        cp_pick("flags"),
+        string_keys=("mode",),
+        bool_keys=(
+            "post_synthesis_changes",
+            "missing_obligations",
+            "duplicate_events",
+            "stale_cursor",
+            "read_only",
+            "non_dispatching",
+        ),
+        list_keys=("missing_roles", "missing_slots"),
+    ) or {}
+    flags["read_only"] = True
+    flags["non_dispatching"] = True
+    wake_delivery = _normalize_plain_dict(
+        cp_pick("wake_delivery"),
+        string_keys=("default", "state", "reason", "status", "requested", "delivery"),
+        int_keys=("revision", "count"),
+        bool_keys=("delivered", "requested", "opt_in", "enabled"),
+    )
+    personal_unread_raw = cp_pick("personal_unread")
+    if isinstance(personal_unread_raw, dict):
+        personal_unread: Any = _normalize_plain_dict(
+            personal_unread_raw,
+            string_keys=("role", "state", "status", "reason"),
+            int_keys=("checkpoint", "revision", "count", "unread_count"),
+            bool_keys=("unread", "available", "has_unread"),
+            list_keys=("revisions",),
+        )
+    else:
+        personal_unread = _int_or_none(personal_unread_raw)
+    source = _normalize_plain_dict(
+        cp_pick("source"),
+        string_keys=("owner", "record", "target"),
+        int_keys=("revision",),
+    )
+    state_hash = _text(cp_pick("state_hash", "state_fingerprint"))
+    state = {
+        "personal_unread": personal_unread,
+        "review_checkpoint": _int_or_none(cp_pick("review_checkpoint")),
+        "outstanding_role_obligations": unanswered_role,
+        "outstanding_obligations": unanswered,
+        "wake_delivery": wake_delivery,
+        "cursor": cursor,
+        "post_synthesis_changes": bool(post_changes),
+        "missing_roles": missing_roles,
+        "missing_slots": missing_slots,
+    }
+    return {
+        "available": True,
+        "reason": None,
+        "observed_at": observed_value,
+        "schema": schema,
+        "checkpoint": checkpoint,
+        "explicit_checkpoint": explicit_checkpoint,
+        "original_question": original_question,
+        "current_synthesis": current_synthesis,
+        "synthesis": synthesis,
+        "through_revision": through_revision,
+        "revisions_since_checkpoint": revisions_since,
+        "captures_since_checkpoint": captures_since,
+        "syntheses_since_checkpoint": syntheses_since,
+        "dissent": dissent,
+        "disagreements": dissent,
+        "calls_for_evidence": calls_for_evidence,
+        "obligations": obligations,
+        "unanswered_obligations": unanswered,
+        "outstanding_obligations": unanswered,
+        "role_obligations": role_obligations,
+        "unanswered_role_obligations": unanswered_role,
+        "missing_roles": missing_roles,
+        "missing_slots": missing_slots,
+        "role_states": role_states,
+        "authoritative_decisions": authoritative,
+        "decision_references": authoritative,
+        "linked_outcomes": linked_outcomes,
+        "implementation_outcomes": implementation_outcomes,
+        "experiment_outcomes": experiment_outcomes,
+        "post_synthesis_changes": bool(post_changes),
+        "late_corrections": late_corrections,
+        "cursor_status": cursor_status,
+        "cursor": cursor,
+        "state_hash": state_hash,
+        "flags": flags,
+        "state": state,
+        "source": source,
+        "personal_unread": personal_unread,
+        "wake_delivery": wake_delivery,
+        "read_only": True,
+        "non_dispatching": True,
+        "zero_inference": True,
     }
 
 
@@ -2005,20 +3074,39 @@ async def build_topic(cfg: Any, issue_id: str, since_revision: int | None = None
     if not getattr(cfg, "strategy_helper_cmd", None):
         return unavailable("helper_unconfigured")
     observed = observed_at()
-    try:
-        resume_data, participants_data = await asyncio.gather(
-            _run_helper(cfg, "resume", issue_id, since_revision=since_revision),
-            _run_helper(cfg, "participants", issue_id),
-        )
-    except HelperFailure as exc:
-        return unavailable(exc.reason)
-    return _normalize_topic(
+    results = await asyncio.gather(
+        _run_helper(cfg, "resume", issue_id, since_revision=since_revision),
+        _run_helper(cfg, "participants", issue_id),
+        _run_helper(cfg, "catchup", issue_id, since_revision=since_revision),
+        _run_helper(cfg, "obligations", issue_id),
+        return_exceptions=True,
+    )
+    resume_data, participants_data, catchup_data, obligations_data = results
+    for value in (resume_data, participants_data):
+        if isinstance(value, BaseException):
+            reason = value.reason if isinstance(value, HelperFailure) else "helper_failed"
+            return unavailable(reason)
+    forum_reason: str | None = None
+    if isinstance(catchup_data, BaseException):
+        forum_reason = catchup_data.reason if isinstance(catchup_data, HelperFailure) else "helper_failed"
+    elif isinstance(obligations_data, BaseException):
+        forum_reason = obligations_data.reason if isinstance(obligations_data, HelperFailure) else "helper_failed"
+    forum = _normalize_forum(
+        None if isinstance(catchup_data, BaseException) else catchup_data,
+        None if isinstance(obligations_data, BaseException) else obligations_data,
+        reason=forum_reason,
+        observed=observed,
+        since_revision=since_revision,
+    )
+    payload = _normalize_topic(
         issue_id,
         resume_data,
         participants_data,
         since_revision=since_revision,
         observed=observed,
     )
+    payload["forum"] = forum
+    return payload
 
 
 # ---------------------------------------------------------------------------

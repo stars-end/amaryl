@@ -8,6 +8,12 @@
  * records keep their own model/actor/role instead of borrowing the current one.
  */
 import type {
+  StrategyCapability,
+  StrategyCollaborator,
+  StrategyCollaboratorPosition,
+  StrategyConversation,
+  StrategyForum,
+  StrategyHandoff,
   StrategyHome,
   StrategyHomeRef,
   StrategyIndexResponse,
@@ -89,6 +95,7 @@ export interface StrategyOverviewView {
   observedAt: string | null
   homes: StrategyHomeView[]
   participants: StrategyParticipantView[]
+  collaborators: StrategyCollaboratorView[]
 }
 
 const STATE_LABELS: Record<StrategyPairingState, string> = {
@@ -515,15 +522,21 @@ export function normalizeStrategyParticipant(raw: StrategyParticipant): Strategy
 }
 
 export function buildStrategyOverview(data: StrategyOverviewResponse | null | undefined): StrategyOverviewView {
-  if (!data) return { observedAt: null, homes: [], participants: [] }
+  if (!data) return { observedAt: null, homes: [], participants: [], collaborators: [] }
   const homes = Array.isArray(data.homes) ? data.homes.map((home, index) => normalizeStrategyHome(home, index)) : []
   const participants = Array.isArray(data.participants)
     ? data.participants.map((participant) => normalizeStrategyParticipant(participant))
+    : []
+  const collaborators = Array.isArray(data.collaborators)
+    ? data.collaborators
+        .map((entry) => normalizeCollaborator(entry))
+        .filter((item): item is StrategyCollaboratorView => item !== null)
     : []
   return {
     observedAt: safeString(data.observed_at) || null,
     homes,
     participants,
+    collaborators,
   }
 }
 
@@ -734,6 +747,7 @@ export interface StrategyTopicView {
   ambiguous: boolean
   checkpointChanges: StrategyCheckpointChanges | null
   rawDecisions: StrategyDecisionView[]
+  forum: StrategyForumView
 }
 
 export interface StrategyDecisionView {
@@ -867,6 +881,227 @@ export interface StrategyCompareView {
   synthesis: StrategyCompareSynthesisView[]
 }
 
+export interface StrategyHandoffView {
+  label: string
+  instructions: string
+}
+
+export interface StrategyConversationView {
+  key: string
+  label: string
+  role: string
+  home: string
+  app: string
+  profile: string
+  alias: string
+  state: string
+  status: string
+  actor: string
+  at: string | null
+  bindingRevision: number | null
+  commentRevision: number | null
+  revision: number | null
+  isCurrent: boolean
+  isFork: boolean
+  successor: string
+  replacedBy: string
+  closedByLeft: string
+}
+
+export interface StrategyPositionView {
+  target: string
+  targetKind: string
+  targetAlias: string
+  targetTitle: string
+  role: string
+  summary: string
+  openQuestion: string
+  callForEvidence: string
+  uncertainty: string
+  founderDirection: string
+  roundKey: string
+  at: string | null
+  position: StrategyPosition
+  positionLabel: string
+  take: StrategyTake
+  takeLabel: string
+  provenance: StrategyProvenanceView
+  revision: number | null
+  commentRevision: number | null
+  evidence: string[]
+  authorityReferences: string[]
+}
+
+export interface StrategyObligationView {
+  owner: string
+  role: string
+  participant: string
+  slot: string
+  agent: string
+  topic: string
+  topicAlias: string
+  source: string
+  kind: string
+  state: string
+  status: string
+  summary: string
+  question: string
+  text: string
+  mode: string
+  exposure: string
+  from: string
+  deadline: string
+  roundKey: string
+  round: string
+  responseStatus: string
+  revision: number | null
+  bindingRevision: number | null
+  commentRevision: number | null
+  outstanding: boolean
+  missing: boolean
+  answered: boolean
+  late: boolean
+  cancelled: boolean
+  expired: boolean
+  declined: boolean
+  partial: boolean
+  relayed: boolean
+  guest: boolean
+  evidence: string[]
+  lateResponse: string
+}
+
+export interface StrategyForumRefView {
+  id: string
+  title: string
+  alias: string
+  name: string
+  label: string
+  slot: string
+  status: string
+  domain: string
+  state: string
+  relation: string
+  href: string
+  reference: string
+  text: string
+}
+
+export interface StrategyOutcomeView {
+  id: string
+  title: string
+  status: string
+  outcome: string
+  category: string
+  issueType: string
+  updatedAt: string | null
+  state: string
+  labels: string[]
+  relationTypes: string[]
+  missing: boolean
+  href: string
+  reference: string
+  text: string
+}
+
+export interface StrategyRoleStateView {
+  role: string
+  display: string
+  slot: string
+  agent: string
+  harness: string
+  topic: string
+  topicAlias: string
+  state: string
+  eligible: boolean
+  joined: boolean
+  hasReply: boolean
+  joinedNoAnswer: boolean
+  bound: boolean
+  ambiguous: boolean
+  missing: boolean
+  owedReply: boolean
+  outstanding: boolean
+  checkpoint: number | null
+  membershipText: string
+  obligations: StrategyObligationView[]
+  unansweredObligations: StrategyObligationView[]
+  identity: string
+}
+
+export interface StrategyLateCorrectionView {
+  key: string
+  source: string
+  role: string
+  participant: string
+  summary: string
+  reason: string
+  position: StrategyPosition
+  positionLabel: string
+  revision: number | null
+  text: string
+}
+
+export interface StrategyForumView {
+  available: boolean
+  reason: string | null
+  observedAt: string | null
+  schema: string
+  checkpoint: number | null
+  explicitCheckpoint: number | null
+  originalQuestion: string
+  currentSynthesis: StrategySynthesisView | null
+  throughRevision: number | null
+  revisionsSinceCheckpoint: string[]
+  capturesSinceCheckpoint: StrategyCaptureView[]
+  synthesesSinceCheckpoint: StrategySynthesisView[]
+  dissent: StrategyDissentView[]
+  callsForEvidence: string[]
+  unansweredObligations: StrategyObligationView[]
+  missingRoles: string[]
+  missingSlots: string[]
+  roleStates: StrategyRoleStateView[]
+  authorityRefs: StrategyForumRefView[]
+  outcomes: StrategyOutcomeView[]
+  postSynthesisChanges: boolean
+  lateCorrections: StrategyLateCorrectionView[]
+  cursorStatus: string
+  cursorLabel: string
+  stateHash: string
+  readOnly: boolean
+  nonDispatching: boolean
+  zeroInference: boolean
+  hasChangesSinceCheckpoint: boolean
+}
+
+export interface StrategyCollaboratorView {
+  role: string
+  display: string
+  slot: string
+  agent: string
+  harness: string
+  available: boolean
+  reason: string | null
+  bound: boolean | null
+  ambiguous: boolean | null
+  state: string
+  stateLabel: string
+  capability: StrategyCapability
+  capabilityLabel: string
+  capabilityReason: string | null
+  liveChatEnabled: false
+  handoff: StrategyHandoffView
+  currentConversation: StrategyConversationView | null
+  conversationHistory: StrategyConversationView[]
+  replacedConversations: StrategyConversationView[]
+  positions: StrategyPositionView[]
+  evidence: string[]
+  openObligations: StrategyObligationView[]
+  openQuestions: string[]
+  historyCount: number
+  replacedCount: number
+}
+
 function intOrNull(value: unknown): number | null {
   if (typeof value === 'number' && Number.isFinite(value)) return Math.trunc(value)
   if (typeof value === 'string' && value.trim()) {
@@ -958,6 +1193,802 @@ function normalizeProvenance(
           ? 'Provenance unknown'
           : 'Direct'
   return { provenance, label, relayedFrom, isGuest, isRelay, isLegacy }
+}
+
+const STRATEGY_CAPABILITY_KEYS: Record<string, StrategyCapability> = {
+  'board-only': 'board-only',
+  'open original': 'open original',
+  'attach existing': 'attach existing',
+  'continue in amaryl': 'continue in Amaryl',
+  unavailable: 'unavailable',
+}
+
+const STRATEGY_CAPABILITY_LABELS: Record<StrategyCapability, string> = {
+  'board-only': 'Board-only',
+  'open original': 'Open original',
+  'attach existing': 'Attach existing',
+  'continue in Amaryl': 'Continue in Amaryl',
+  unavailable: 'Unavailable',
+}
+
+const STRATEGY_HANDOFF_DEFAULTS: Record<StrategyCapability, StrategyHandoffView> = {
+  'board-only': {
+    label: 'Continue in native Desktop app',
+    instructions:
+      'Read-only here. Continue this strategy conversation in your native Desktop app through the Beads strategy forum; Amaryl does not host a live strategy chat for this harness.',
+  },
+  'open original': {
+    label: 'Open in the original app',
+    instructions:
+      'Read-only here. Open the original conversation in its native app; Amaryl does not host a live strategy chat.',
+  },
+  'attach existing': {
+    label: 'Attach an existing conversation',
+    instructions:
+      'Read-only here. Choose an existing native conversation outside Amaryl; Amaryl does not host a live strategy chat.',
+  },
+  'continue in Amaryl': {
+    label: 'Continue in Amaryl',
+    instructions:
+      'Read-only here. Continue this strategy conversation through the strategy forum; live chat is not hosted in Amaryl for this harness.',
+  },
+  unavailable: {
+    label: 'Capability unavailable',
+    instructions:
+      'Collaborator capability is unavailable because the strategy helper did not return a collaborator projection.',
+  },
+}
+
+function normalizeStrategyCapability(raw: unknown): StrategyCapability {
+  const key = safeString(raw).trim().toLowerCase()
+  return STRATEGY_CAPABILITY_KEYS[key] || 'unavailable'
+}
+
+export function strategyCapabilityLabel(capability: StrategyCapability): string {
+  return STRATEGY_CAPABILITY_LABELS[capability] || 'Unavailable'
+}
+
+function buildStrategyHandoff(raw: StrategyHandoff | null | undefined, capability: StrategyCapability): StrategyHandoffView {
+  const fallback = STRATEGY_HANDOFF_DEFAULTS[capability] || STRATEGY_HANDOFF_DEFAULTS.unavailable
+  if (!isRecord(raw)) return { ...fallback }
+  return {
+    label: firstString(raw.label) || fallback.label,
+    instructions: firstString(raw.instructions) || fallback.instructions,
+  }
+}
+
+function safeHttpHref(value: unknown): string {
+  const text = safeString(value).trim()
+  return /^https?:\/\//i.test(text) ? text : ''
+}
+
+function conversationSummaryText(raw: unknown): string {
+  if (!isRecord(raw)) return ''
+  const parts = [
+    firstString(raw.app),
+    firstString(raw.profile),
+    firstString(raw.alias),
+    firstString(raw.state, raw.status),
+  ].filter(Boolean)
+  return parts.join(' · ')
+}
+
+function normalizeConversation(raw: StrategyConversation | null | undefined): StrategyConversationView | null {
+  if (!raw || !isRecord(raw)) return null
+  const key = firstString(raw.conversation_key, raw.key, raw.id)
+  const app = firstString(raw.app)
+  const profile = firstString(raw.profile)
+  const alias = firstString(raw.alias)
+  const state = firstString(raw.state)
+  const status = firstString(raw.status)
+  const role = firstString(raw.role)
+  const home = firstString(raw.home, raw.domain, raw.slot)
+  if (!key && !app && !profile && !alias && !state && !status && !role && !home) return null
+  const label = [app, profile, alias].filter(Boolean).join(' · ') || [state, status].filter(Boolean).join(' · ') || 'Conversation'
+  return {
+    key,
+    label,
+    role,
+    home,
+    app,
+    profile,
+    alias,
+    state,
+    status,
+    actor: firstString(raw.actor),
+    at: firstString(raw.created_at, raw.at, raw.updated_at) || null,
+    bindingRevision: intOrNull(raw.binding_revision),
+    commentRevision: intOrNull(raw.comment_revision),
+    revision: intOrNull(raw.revision),
+    isCurrent: raw.is_current === true,
+    isFork: raw.is_fork === true,
+    successor: conversationSummaryText(raw.successor),
+    replacedBy: conversationSummaryText(raw.replaced_by),
+    closedByLeft: conversationSummaryText(raw.closed_by_left),
+  }
+}
+
+function normalizeCollaboratorPosition(
+  raw: StrategyCollaboratorPosition | string | null | undefined,
+): StrategyPositionView | null {
+  if (typeof raw === 'string') {
+    const summary = safeString(raw)
+    if (!summary) return null
+    return {
+      target: '',
+      targetKind: '',
+      targetAlias: '',
+      targetTitle: '',
+      role: '',
+      summary,
+      openQuestion: '',
+      callForEvidence: '',
+      uncertainty: '',
+      founderDirection: '',
+      roundKey: '',
+      at: null,
+      position: 'unknown',
+      positionLabel: strategyPositionLabel('unknown'),
+      take: 'unknown',
+      takeLabel: strategyTakeLabel('unknown'),
+      provenance: normalizeProvenance('direct', null, false, false),
+      revision: null,
+      commentRevision: null,
+      evidence: [],
+      authorityReferences: [],
+    }
+  }
+  if (!raw || !isRecord(raw)) return null
+  const summary = firstString(raw.summary, raw.text, raw.statement)
+  const target = firstString(raw.target)
+  const targetTitle = firstString(raw.target_title)
+  const targetAlias = firstString(raw.target_alias)
+  const openQuestion = strategyTextItem(raw.open_question)
+  const callForEvidence = strategyTextItem(raw.call_for_evidence)
+  const uncertainty = strategyTextItem(raw.uncertainty)
+  const founderDirection = strategyTextItem(raw.founder_direction)
+  const evidence = textItems(raw.evidence)
+  const authorityReferences = textItems(raw.authority_references)
+  if (
+    !summary &&
+    !target &&
+    !targetTitle &&
+    !targetAlias &&
+    !openQuestion &&
+    !callForEvidence &&
+    !uncertainty &&
+    !founderDirection &&
+    !evidence.length &&
+    !authorityReferences.length
+  )
+    return null
+  const position = normalizePosition(raw.position)
+  const take = normalizeTake(raw.take)
+  return {
+    target,
+    targetKind: firstString(raw.target_kind),
+    targetAlias,
+    targetTitle,
+    role: firstString(raw.role),
+    summary,
+    openQuestion,
+    callForEvidence,
+    uncertainty,
+    founderDirection,
+    roundKey: firstString(raw.round_key),
+    at: firstString(raw.created_at, raw.at) || null,
+    position,
+    positionLabel: strategyPositionLabel(position),
+    take,
+    takeLabel: strategyTakeLabel(take),
+    provenance: normalizeProvenance(raw.provenance, raw.relayed_from, raw.guest, raw.legacy),
+    revision: intOrNull(raw.revision),
+    commentRevision: intOrNull(raw.comment_revision),
+    evidence,
+    authorityReferences,
+  }
+}
+
+function emptyObligationView(overrides: Partial<StrategyObligationView> = {}): StrategyObligationView {
+  return {
+    owner: '',
+    role: '',
+    participant: '',
+    slot: '',
+    agent: '',
+    topic: '',
+    topicAlias: '',
+    source: '',
+    kind: '',
+    state: '',
+    status: '',
+    summary: '',
+    question: '',
+    text: '',
+    mode: '',
+    exposure: '',
+    from: '',
+    deadline: '',
+    roundKey: '',
+    round: '',
+    responseStatus: '',
+    revision: null,
+    bindingRevision: null,
+    commentRevision: null,
+    outstanding: false,
+    missing: false,
+    answered: false,
+    late: false,
+    cancelled: false,
+    expired: false,
+    declined: false,
+    partial: false,
+    relayed: false,
+    guest: false,
+    evidence: [],
+    lateResponse: '',
+    ...overrides,
+  }
+}
+
+function normalizeObligation(raw: unknown): StrategyObligationView | null {
+  if (typeof raw === 'string' || typeof raw === 'number') {
+    const summary = safeString(raw)
+    if (!summary) return null
+    return emptyObligationView({ summary, text: summary })
+  }
+  if (!isRecord(raw)) return null
+  const role = firstString(raw.role)
+  const participant = firstString(raw.participant)
+  const slot = firstString(raw.slot)
+  const agent = firstString(raw.agent)
+  const topic = firstString(raw.topic)
+  const topicAlias = firstString(raw.topic_alias)
+  const summary = firstString(raw.summary, raw.text, raw.statement)
+  const question = strategyTextItem(raw.question)
+  const evidence = textItems(raw.evidence)
+  const lateRaw = isRecord(raw.late_response) ? raw.late_response : null
+  const lateResponse = lateRaw
+    ? firstString(lateRaw.summary, lateRaw.reason, lateRaw.status, lateRaw.state)
+    : strategyTextItem(raw.late_response)
+  if (
+    !summary &&
+    !question &&
+    !role &&
+    !participant &&
+    !slot &&
+    !agent &&
+    !topic &&
+    !topicAlias &&
+    !evidence.length &&
+    !lateResponse
+  )
+    return null
+  const outstanding = raw.outstanding === true || raw.missing === true
+  const missing = raw.missing === true || raw.outstanding === true
+  const owner = role || participant || slot || agent || 'Unassigned role'
+  const text = summary || question || firstString(raw.kind, raw.status, raw.state) || 'Reply outstanding'
+  return {
+    owner,
+    role,
+    participant,
+    slot,
+    agent,
+    topic,
+    topicAlias,
+    source: firstString(raw.source),
+    kind: firstString(raw.kind),
+    state: firstString(raw.state),
+    status: firstString(raw.status),
+    summary,
+    question,
+    text,
+    mode: firstString(raw.mode),
+    exposure: firstString(raw.exposure),
+    from: firstString(raw.from),
+    deadline: firstString(raw.deadline),
+    roundKey: firstString(raw.round_key),
+    round: firstString(raw.round),
+    responseStatus: firstString(raw.response_status),
+    revision: intOrNull(raw.revision),
+    bindingRevision: intOrNull(raw.binding_revision),
+    commentRevision: intOrNull(raw.comment_revision),
+    outstanding,
+    missing,
+    answered: raw.answered === true,
+    late: raw.late === true,
+    cancelled: raw.cancelled === true,
+    expired: raw.expired === true,
+    declined: raw.declined === true,
+    partial: raw.partial === true,
+    relayed: raw.relayed === true,
+    guest: raw.guest === true,
+    evidence,
+    lateResponse,
+  }
+}
+
+function normalizeObligationList(value: unknown): StrategyObligationView[] {
+  if (!Array.isArray(value)) return []
+  const out: StrategyObligationView[] = []
+  const seen = new Set<string>()
+  for (const entry of value) {
+    const item = normalizeObligation(entry)
+    if (!item) continue
+    const key = [item.owner, item.topic, item.topicAlias, item.source, item.kind, item.roundKey, item.state, item.text]
+      .join('|')
+      .toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(item)
+  }
+  return out
+}
+
+function normalizeForumRef(raw: unknown): StrategyForumRefView | null {
+  if (typeof raw === 'string' || typeof raw === 'number') {
+    const text = safeString(raw)
+    if (!text) return null
+    return {
+      id: '',
+      title: '',
+      alias: '',
+      name: '',
+      label: '',
+      slot: '',
+      status: '',
+      domain: '',
+      state: '',
+      relation: '',
+      href: '',
+      reference: '',
+      text,
+    }
+  }
+  if (!isRecord(raw)) return null
+  const id = firstString(raw.id, raw.key)
+  const title = firstString(raw.title)
+  const alias = firstString(raw.alias)
+  const name = firstString(raw.name)
+  const label = firstString(raw.label)
+  const href = safeHttpHref(raw.href)
+  const reference = firstString(raw.reference)
+  const text = title || name || label || alias || id || reference
+  if (!text && !href) return null
+  return {
+    id,
+    title,
+    alias,
+    name,
+    label,
+    slot: firstString(raw.slot),
+    status: firstString(raw.status),
+    domain: firstString(raw.domain),
+    state: firstString(raw.state),
+    relation: firstString(raw.relation),
+    href,
+    reference,
+    text: text || 'Reference',
+  }
+}
+
+function normalizeOutcome(raw: unknown, fallbackGroup = ''): StrategyOutcomeView | null {
+  if (typeof raw === 'string' || typeof raw === 'number') {
+    const text = safeString(raw)
+    if (!text) return null
+    return {
+      id: '',
+      title: text,
+      status: '',
+      outcome: '',
+      category: fallbackGroup,
+      issueType: '',
+      updatedAt: null,
+      state: '',
+      labels: [],
+      relationTypes: [],
+      missing: false,
+      href: '',
+      reference: '',
+      text,
+    }
+  }
+  if (!isRecord(raw)) return null
+  const id = firstString(raw.id, raw.key)
+  const title = firstString(raw.title, raw.name)
+  const outcome = firstString(raw.outcome)
+  const reference = firstString(raw.reference)
+  const href = safeHttpHref(raw.href)
+  const text = title || outcome || id || reference
+  if (!text && !href) return null
+  return {
+    id,
+    title,
+    status: firstString(raw.status),
+    outcome,
+    category: firstString(raw.category) || fallbackGroup,
+    issueType: firstString(raw.issue_type),
+    updatedAt: firstString(raw.updated_at) || null,
+    state: firstString(raw.state),
+    labels: Array.isArray(raw.labels) ? raw.labels.map((item) => safeString(item)).filter(Boolean) : [],
+    relationTypes: Array.isArray(raw.relation_types)
+      ? raw.relation_types.map((item) => safeString(item)).filter(Boolean)
+      : [],
+    missing: raw.missing === true,
+    href,
+    reference,
+    text: text || 'Outcome',
+  }
+}
+
+function normalizeOutcomeList(value: unknown, fallbackGroup = ''): StrategyOutcomeView[] {
+  if (!Array.isArray(value)) return []
+  const out: StrategyOutcomeView[] = []
+  const seen = new Set<string>()
+  for (const entry of value) {
+    const item = normalizeOutcome(entry, fallbackGroup)
+    if (!item) continue
+    const key = [item.id, item.title, item.outcome, item.category].join('|').toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(item)
+  }
+  return out
+}
+
+function normalizeRoleState(raw: unknown): StrategyRoleStateView | null {
+  if (!isRecord(raw)) return null
+  const role = firstString(raw.role)
+  const rawDisplay = firstString(raw.display, raw.role)
+  const slot = firstString(raw.slot)
+  const agent = firstString(raw.agent)
+  const harness = firstString(raw.harness)
+  const topic = firstString(raw.topic)
+  const topicAlias = firstString(raw.topic_alias)
+  const state = firstString(raw.state)
+  const identity = rawDisplay || role || slot || agent
+  if (!identity && !state && !topic && !topicAlias) return null
+  const membership = isRecord(raw.membership) ? raw.membership : null
+  const membershipParts = membership
+    ? [
+        firstString(membership.state),
+        firstString(membership.role),
+        firstString(membership.topic),
+        intOrNull(membership.checkpoint) != null ? `checkpoint ${intOrNull(membership.checkpoint)}` : '',
+        intOrNull(membership.revision) != null ? `revision ${intOrNull(membership.revision)}` : '',
+      ].filter(Boolean)
+    : []
+  const membershipCheckpoint = membership ? intOrNull(membership.checkpoint) : null
+  return {
+    role,
+    display: rawDisplay,
+    slot,
+    agent,
+    harness,
+    topic,
+    topicAlias,
+    state,
+    eligible: raw.eligible === true,
+    joined: raw.joined === true,
+    hasReply: raw.has_reply === true,
+    joinedNoAnswer: raw.joined_no_answer === true,
+    bound: raw.bound === true,
+    ambiguous: raw.ambiguous === true,
+    missing: raw.missing === true,
+    owedReply: raw.owed_reply === true,
+    outstanding: raw.outstanding === true,
+    checkpoint: intOrNull(raw.checkpoint) ?? membershipCheckpoint,
+    membershipText: membershipParts.join(' · '),
+    obligations: normalizeObligationList(raw.obligations),
+    unansweredObligations: normalizeObligationList(raw.unanswered_obligations),
+    identity: identity || 'Unknown role',
+  }
+}
+
+function normalizeLateCorrection(raw: unknown): StrategyLateCorrectionView | null {
+  if (typeof raw === 'string' || typeof raw === 'number') {
+    const summary = safeString(raw)
+    if (!summary) return null
+    return {
+      key: '',
+      source: '',
+      role: '',
+      participant: '',
+      summary,
+      reason: '',
+      position: 'unknown',
+      positionLabel: strategyPositionLabel('unknown'),
+      revision: null,
+      text: summary,
+    }
+  }
+  if (!isRecord(raw)) return null
+  const summary = firstString(raw.summary, raw.text, raw.statement)
+  const reason = firstString(raw.reason)
+  const source = firstString(raw.source)
+  const role = firstString(raw.role)
+  const participant = firstString(raw.participant)
+  if (!summary && !reason && !source && !role && !participant) return null
+  const position = normalizePosition(raw.position)
+  return {
+    key: firstString(raw.key, raw.id),
+    source,
+    role,
+    participant,
+    summary,
+    reason,
+    position,
+    positionLabel: strategyPositionLabel(position),
+    revision: intOrNull(raw.revision),
+    text: summary || reason || 'Late correction recorded',
+  }
+}
+
+function forumCursorLabel(raw: unknown): string {
+  if (!isRecord(raw)) return typeof raw === 'string' ? safeString(raw) : ''
+  const parts: string[] = []
+  const status = firstString(raw.status)
+  if (status) parts.push(status)
+  const action = firstString(raw.action)
+  if (action) parts.push(action)
+  const requested = intOrNull(raw.requested_checkpoint)
+  if (requested != null) parts.push(`requested revision ${requested}`)
+  const effective = intOrNull(raw.effective_checkpoint)
+  if (effective != null) parts.push(`effective revision ${effective}`)
+  const revision = intOrNull(raw.revision)
+  if (revision != null) parts.push(`revision ${revision}`)
+  const sourceRevision = intOrNull(raw.source_revision)
+  if (sourceRevision != null) parts.push(`source revision ${sourceRevision}`)
+  if (raw.stale === true) parts.push('stale')
+  if (raw.recovered === true) parts.push('recovered')
+  const duplicates = Array.isArray(raw.duplicate_events) ? raw.duplicate_events.length : 0
+  if (duplicates) parts.push(`${duplicates} duplicate event(s)`)
+  const gaps = Array.isArray(raw.revision_gaps) ? raw.revision_gaps.length : 0
+  if (gaps) parts.push(`${gaps} revision gap(s)`)
+  const reason = firstString(raw.reason)
+  if (reason) parts.push(reason)
+  return parts.join(' · ')
+}
+
+function emptyStrategyForum(checkpoint: number | null = null): StrategyForumView {
+  return {
+    available: false,
+    reason: null,
+    observedAt: null,
+    schema: '',
+    checkpoint,
+    explicitCheckpoint: null,
+    originalQuestion: '',
+    currentSynthesis: null,
+    throughRevision: null,
+    revisionsSinceCheckpoint: [],
+    capturesSinceCheckpoint: [],
+    synthesesSinceCheckpoint: [],
+    dissent: [],
+    callsForEvidence: [],
+    unansweredObligations: [],
+    missingRoles: [],
+    missingSlots: [],
+    roleStates: [],
+    authorityRefs: [],
+    outcomes: [],
+    postSynthesisChanges: false,
+    lateCorrections: [],
+    cursorStatus: '',
+    cursorLabel: '',
+    stateHash: '',
+    readOnly: true,
+    nonDispatching: true,
+    zeroInference: true,
+    hasChangesSinceCheckpoint: false,
+  }
+}
+
+export function buildStrategyForum(raw: StrategyForum | null | undefined, fallbackCheckpoint: number | null = null): StrategyForumView {
+  const empty = emptyStrategyForum(fallbackCheckpoint)
+  if (!raw || !isRecord(raw)) return empty
+  if (raw.available !== true) {
+    return {
+      ...empty,
+      available: false,
+      reason: firstString(raw.reason) || null,
+      observedAt: firstString(raw.observed_at) || null,
+      schema: firstString(raw.schema),
+      checkpoint: intOrNull(raw.checkpoint) ?? fallbackCheckpoint,
+      explicitCheckpoint: intOrNull(raw.explicit_checkpoint),
+    }
+  }
+  const checkpoint = intOrNull(raw.checkpoint) ?? fallbackCheckpoint
+  const explicitCheckpoint = intOrNull(raw.explicit_checkpoint)
+  const currentSynthesis = buildSynthesisFromRaw(raw.current_synthesis) || buildSynthesisFromRaw(raw.synthesis)
+  const throughRevision = intOrNull(raw.through_revision) ?? currentSynthesis?.through ?? null
+  const revisionsSinceCheckpoint = buildTextDedup([raw.revisions_since_checkpoint])
+  const capturesSinceCheckpoint = buildCaptureList(raw.captures_since_checkpoint)
+  const synthesesSinceCheckpoint = dedupeSyntheses(
+    (Array.isArray(raw.syntheses_since_checkpoint) ? raw.syntheses_since_checkpoint : [])
+      .map((entry) => buildSynthesisFromRaw(entry))
+      .filter((item): item is StrategySynthesisView => item !== null),
+  )
+  const dissent: StrategyDissentView[] = []
+  const seenDissent = new Set<string>()
+  for (const source of [raw.dissent, raw.disagreements]) {
+    if (!Array.isArray(source)) continue
+    for (const entry of source) {
+      const item = dissentViewFromRaw(entry)
+      if (!item) continue
+      const key = `${item.positionLabel}|${item.display}|${item.text}`.toLowerCase()
+      if (seenDissent.has(key)) continue
+      seenDissent.add(key)
+      dissent.push(item)
+    }
+  }
+  const callsForEvidence = buildTextDedup([raw.calls_for_evidence])
+  const unansweredCandidates = [
+    ...(Array.isArray(raw.unanswered_obligations) ? raw.unanswered_obligations : []),
+    ...(Array.isArray(raw.outstanding_obligations) ? raw.outstanding_obligations : []),
+    ...(Array.isArray(raw.unanswered_role_obligations) ? raw.unanswered_role_obligations : []),
+  ]
+  let unansweredObligations = normalizeObligationList(unansweredCandidates)
+  if (!unansweredObligations.length) {
+    unansweredObligations = normalizeObligationList(
+      (Array.isArray(raw.obligations) ? raw.obligations : []).filter((entry) => {
+        if (!isRecord(entry)) return false
+        return entry.outstanding === true || entry.missing === true
+      }),
+    )
+  }
+  const missingRoles = Array.isArray(raw.missing_roles) ? raw.missing_roles.map((entry) => safeString(entry)).filter(Boolean) : []
+  const missingSlots = Array.isArray(raw.missing_slots) ? raw.missing_slots.map((entry) => safeString(entry)).filter(Boolean) : []
+  const roleStates = (Array.isArray(raw.role_states) ? raw.role_states : [])
+    .map((entry) => normalizeRoleState(entry))
+    .filter((item): item is StrategyRoleStateView => item !== null)
+  const authorityRefs: StrategyForumRefView[] = []
+  const seenRefs = new Set<string>()
+  for (const source of [raw.authoritative_decisions, raw.decision_references]) {
+    if (!Array.isArray(source)) continue
+    for (const entry of source) {
+      const item = normalizeForumRef(entry)
+      if (!item) continue
+      const key = [item.id, item.text, item.href, item.reference].join('|').toLowerCase()
+      if (seenRefs.has(key)) continue
+      seenRefs.add(key)
+      authorityRefs.push(item)
+    }
+  }
+  const outcomes: StrategyOutcomeView[] = []
+  const seenOutcomes = new Set<string>()
+  const outcomeSources: Array<[unknown, string]> = [
+    [raw.linked_outcomes, 'Linked outcome'],
+    [raw.implementation_outcomes, 'Implementation outcome'],
+    [raw.experiment_outcomes, 'Experiment outcome'],
+  ]
+  for (const [source, group] of outcomeSources) {
+    for (const item of normalizeOutcomeList(source, group)) {
+      const key = [item.id, item.title, item.outcome, item.category].join('|').toLowerCase()
+      if (seenOutcomes.has(key)) continue
+      seenOutcomes.add(key)
+      outcomes.push(item)
+    }
+  }
+  const lateCorrections = (Array.isArray(raw.late_corrections) ? raw.late_corrections : [])
+    .map((entry) => normalizeLateCorrection(entry))
+    .filter((item): item is StrategyLateCorrectionView => item !== null)
+  const rawPost = raw.post_synthesis_changes
+  let postSynthesisChanges = rawPost === true || (isRecord(rawPost) && rawPost.post_synthesis_changes === true)
+  if (rawPost === undefined || rawPost === null) postSynthesisChanges = lateCorrections.length > 0
+  const cursorStatus = firstString(raw.cursor_status).toLowerCase()
+  const cursorLabel = forumCursorLabel(raw.cursor)
+  const stateHash = firstString(raw.state_hash, raw.state_fingerprint)
+  const hasChangesSinceCheckpoint =
+    revisionsSinceCheckpoint.length > 0 ||
+    capturesSinceCheckpoint.length > 0 ||
+    synthesesSinceCheckpoint.length > 0 ||
+    postSynthesisChanges ||
+    lateCorrections.length > 0
+  return {
+    available: true,
+    reason: null,
+    observedAt: firstString(raw.observed_at) || null,
+    schema: firstString(raw.schema) || 'strategy-forum-projection-v1',
+    checkpoint,
+    explicitCheckpoint,
+    originalQuestion: strategyTextItem(raw.original_question),
+    currentSynthesis,
+    throughRevision,
+    revisionsSinceCheckpoint,
+    capturesSinceCheckpoint,
+    synthesesSinceCheckpoint,
+    dissent,
+    callsForEvidence,
+    unansweredObligations,
+    missingRoles,
+    missingSlots,
+    roleStates,
+    authorityRefs,
+    outcomes,
+    postSynthesisChanges,
+    lateCorrections,
+    cursorStatus,
+    cursorLabel,
+    stateHash,
+    readOnly: true,
+    nonDispatching: true,
+    zeroInference: raw.zero_inference !== false,
+    hasChangesSinceCheckpoint,
+  }
+}
+
+const COLLABORATOR_STATE_LABELS: Record<string, string> = {
+  bound: 'Bound',
+  ambiguous: 'Ambiguous',
+  unbound: 'Unbound',
+  unavailable: 'Unavailable',
+  unknown: 'Unknown',
+}
+
+function normalizeCollaborator(raw: StrategyCollaborator | null | undefined): StrategyCollaboratorView | null {
+  if (!raw || !isRecord(raw)) return null
+  const role = firstString(raw.role, raw.slot)
+  const rawDisplay = firstString(raw.display)
+  const available = raw.available === true
+  const capability: StrategyCapability = available ? normalizeStrategyCapability(raw.capability) : 'unavailable'
+  const reason = firstString(raw.reason, raw.capability_reason) || null
+  const currentConversation = normalizeConversation(raw.current_conversation)
+  const conversationHistory = (Array.isArray(raw.conversation_history) ? raw.conversation_history : [])
+    .map((entry) => normalizeConversation(entry))
+    .filter((item): item is StrategyConversationView => item !== null)
+  const replacedConversations = (Array.isArray(raw.replaced_conversations) ? raw.replaced_conversations : [])
+    .map((entry) => normalizeConversation(entry))
+    .filter((item): item is StrategyConversationView => item !== null)
+  const positions = (Array.isArray(raw.positions) ? raw.positions : [])
+    .map((entry) => normalizeCollaboratorPosition(entry))
+    .filter((item): item is StrategyPositionView => item !== null)
+  const evidence = textItems(raw.evidence)
+  const openObligations = normalizeObligationList(raw.open_obligations)
+  const openQuestions = buildTextDedup([raw.open_questions])
+  if (
+    !role &&
+    !rawDisplay &&
+    !firstString(raw.agent) &&
+    !currentConversation &&
+    !conversationHistory.length &&
+    !positions.length &&
+    !openObligations.length &&
+    !openQuestions.length &&
+    !available
+  )
+    return null
+  const state = firstString(raw.state) || (capability === 'unavailable' ? 'unavailable' : 'unknown')
+  const stateKey = state.toLowerCase()
+  const historyCount = intOrNull(raw.history_count) ?? conversationHistory.length
+  const replacedCount = intOrNull(raw.replaced_count) ?? replacedConversations.length
+  return {
+    role,
+    display: rawDisplay || role || 'Unknown collaborator',
+    slot: firstString(raw.slot),
+    agent: firstString(raw.agent),
+    harness: firstString(raw.harness),
+    available,
+    reason,
+    bound: typeof raw.bound === 'boolean' ? raw.bound : null,
+    ambiguous: typeof raw.ambiguous === 'boolean' ? raw.ambiguous : null,
+    state,
+    stateLabel: COLLABORATOR_STATE_LABELS[stateKey] || firstString(raw.state) || 'Unknown',
+    capability,
+    capabilityLabel: strategyCapabilityLabel(capability),
+    capabilityReason: firstString(raw.capability_reason, raw.reason) || null,
+    liveChatEnabled: false,
+    handoff: buildStrategyHandoff(raw.handoff, capability),
+    currentConversation,
+    conversationHistory,
+    replacedConversations,
+    positions,
+    evidence,
+    openObligations,
+    openQuestions,
+    historyCount,
+    replacedCount,
+  }
 }
 
 function normalizeSynthesis(raw: unknown): StrategySynthesisView | null {
@@ -1496,6 +2527,7 @@ export function buildStrategyTopic(
       ambiguous: false,
       checkpointChanges: null,
       rawDecisions: [],
+      forum: emptyStrategyForum(checkpoint),
     }
   }
   const raw = data as Record<string, unknown>
@@ -1830,6 +2862,7 @@ export function buildStrategyTopic(
     ambiguous,
     checkpointChanges,
     rawDecisions,
+    forum: buildStrategyForum(data.forum, checkpoint),
   }
 }
 

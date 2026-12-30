@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -821,6 +822,472 @@ if cmd == "participants" and len(args) >= 2 and args[1] == "fx-topic-sanitize":
         "root_ref": ROOT_REF,
     })
 
+OBLIGATION_ALPHA = {
+    "source": "round",
+    "kind": "round_first_take",
+    "role": "role-alpha",
+    "participant": "role-alpha",
+    "slot": "alpha-slot",
+    "agent": "agent-alpha",
+    "topic": "fx-topic-alpha",
+    "topic_alias": "fx-topic-alias-alpha",
+    "round": "round-2",
+    "round_key": "round-2",
+    "revision": 5,
+    "state": "partial",
+    "status": "partial",
+    "outstanding": True,
+    "missing": True,
+    "summary": "Alpha still owes a follow-up on the rollback test",
+    "question": "Should the rollback path be tested?",
+    "evidence": ["evidence one"],
+    "root_ref": ROOT_REF,
+}
+OBLIGATION_BETA = {
+    "source": "invitation",
+    "kind": "invitation_reply",
+    "role": "role-beta",
+    "participant": "role-beta",
+    "slot": "beta-slot",
+    "agent": "agent-beta",
+    "topic": "fx-topic-alpha",
+    "topic_alias": "fx-topic-alias-alpha",
+    "round": "round-1",
+    "round_key": "round-1",
+    "revision": 4,
+    "state": "absent",
+    "status": "absent",
+    "outstanding": True,
+    "missing": True,
+    "summary": "Beta still owes a first take",
+    "question": "Should alpha roll out first?",
+    "evidence": [],
+    "root_ref": ROOT_REF,
+}
+FORUM_CURRENT_SYNTHESIS = {
+    "synthesis_key": "syn-2",
+    "summary": "Forum latest synthesis",
+    "through": 4,
+    "actor": "role-alpha",
+    "model": "model-alpha",
+    "created_at": "2026-01-03T00:00:00Z",
+    "evidence": ["Synthesis evidence"],
+    "open_question": "Still open?",
+    "provenance": "direct",
+    "root_ref": ROOT_REF,
+}
+ALPHA_CURRENT_CONVERSATION = {
+    "role": "role-alpha",
+    "slot": "alpha-slot",
+    "home": "fx-home-alpha",
+    "conversation_key": "alpha-slot:app-alpha:profile-alpha:4",
+    "app": "app-alpha",
+    "profile": "profile-alpha",
+    "alias": "alpha-alias",
+    "ref": ROOT_REF,
+    "root_ref": ROOT_REF,
+    "scope": "ws1_private_scope_must_not_forward",
+    "is_fork": False,
+    "binding_revision": 4,
+    "comment_revision": 5,
+    "created_at": "2026-01-02T03:04:05Z",
+    "at": "2026-01-02T03:04:05Z",
+    "actor": "actor-alpha",
+    "state": "bound",
+    "is_current": True,
+    "status": "current",
+    "successor": None,
+    "replaced_by": None,
+    "closed_by_left": None,
+    "session_id": SESSION,
+    "transcript": "raw transcript must not forward",
+}
+ALPHA_REPLACED_CONVERSATION = {
+    "role": "role-alpha",
+    "slot": "alpha-slot",
+    "home": "fx-home-alpha",
+    "conversation_key": "alpha-slot:app-alpha:profile-alpha:3",
+    "app": "app-alpha",
+    "profile": "profile-alpha",
+    "alias": "alpha-old-alias",
+    "ref": ROOT_REF,
+    "root_ref": ROOT_REF,
+    "is_fork": True,
+    "binding_revision": 3,
+    "comment_revision": 3,
+    "created_at": "2026-01-01T00:00:00Z",
+    "at": "2026-01-01T00:00:00Z",
+    "actor": "actor-alpha",
+    "state": "left",
+    "is_current": False,
+    "status": "replaced",
+    "successor": {
+        "conversation_key": "alpha-slot:app-alpha:profile-alpha:4",
+        "app": "app-alpha",
+        "profile": "profile-alpha",
+        "binding_revision": 4,
+        "comment_revision": 5,
+        "is_current": True,
+    },
+    "replaced_by": {
+        "conversation_key": "alpha-slot:app-alpha:profile-alpha:4",
+        "app": "app-alpha",
+        "profile": "profile-alpha",
+        "binding_revision": 4,
+        "comment_revision": 5,
+        "is_current": True,
+    },
+    "closed_by_left": {
+        "binding_revision": 3,
+        "comment_revision": 4,
+        "actor": "actor-alpha",
+        "at": "2026-01-02T00:00:00Z",
+    },
+    "session_id": SESSION,
+}
+
+if cmd == "catchup" and len(args) >= 2:
+    if args[1] == "fx-topic-closed":
+        sys.exit(2)
+    checkpoint = None
+    if "--checkpoint" in args:
+        checkpoint = int(args[args.index("--checkpoint") + 1])
+    if args[1] == "fx-topic-alpha":
+        stale = checkpoint is not None and checkpoint > 7
+        out({
+            "projection": "catchup",
+            "projection_schema": "strategy-forum-projection-v1",
+            "schema_version": 1,
+            "read_only": True,
+            "non_dispatching": True,
+            "zero_inference": True,
+            "source": {"owner": "beads", "record": "fx-topic-alpha", "revision": 7},
+            "target": {"kind": "topic", "id": "fx-topic-alpha", "title": "Alpha topic title", "status": "open"},
+            "revision": 7,
+            "checkpoint": min(checkpoint, 7) if checkpoint is not None else 4,
+            "explicit_checkpoint": checkpoint,
+            "review_checkpoint": min(checkpoint, 7) if checkpoint is not None else 4,
+            "personal_unread": {"role": "role-alpha", "checkpoint": 3, "unread": True, "count": 2},
+            "wake_delivery": {"default": "not_requested", "delivered": False, "requested": False},
+            "cursor": {
+                "status": "stale" if stale else "current",
+                "action": "clamp-to-current-revision" if stale else "none",
+                "requested_checkpoint": checkpoint,
+                "effective_checkpoint": min(checkpoint, 7) if checkpoint is not None else 4,
+                "stale": stale,
+                "recovered": True,
+                "revision": 7,
+                "duplicate_events": [],
+                "revision_gaps": [],
+            },
+            "cursor_status": "stale" if stale else "current",
+            "original_question": "Should alpha roll out first?",
+            "current_synthesis": dict(FORUM_CURRENT_SYNTHESIS),
+            "synthesis": dict(FORUM_CURRENT_SYNTHESIS),
+            "through_revision": 4,
+            "synthesis_through_revision": 4,
+            "revisions_since_checkpoint": [
+                {"revision": 6, "kind": "capture", "role": "role-beta", "summary": "Revision after checkpoint"}
+            ],
+            "captures_since_checkpoint": [
+                {
+                    "capture_key": "cap-new",
+                    "role": "role-beta",
+                    "actor": "actor-beta",
+                    "model": "model-beta",
+                    "round_key": "round-1",
+                    "take": "follow_up",
+                    "provenance": "relayed",
+                    "relayed_from": "role-alpha",
+                    "position": "amend",
+                    "summary": "New capture after checkpoint " + SESSION,
+                    "comment_revision": 6,
+                    "evidence": ["evidence new"],
+                    "root_ref": ROOT_REF,
+                }
+            ],
+            "syntheses_since_checkpoint": [
+                {"synthesis_key": "syn-3", "summary": "New synthesis after checkpoint", "through": 5, "actor": "role-alpha", "model": "model-alpha"}
+            ],
+            "dissent": [
+                {"capture_key": "cap-3", "position": "object", "actor": "actor-gamma", "model": "model-gamma", "take": "first", "provenance": "direct", "summary": "Forum dissent summary"}
+            ],
+            "disagreements": [
+                {"capture_key": "cap-3", "position": "object", "actor": "actor-gamma", "model": "model-gamma", "take": "first", "provenance": "direct", "summary": "Forum dissent summary"}
+            ],
+            "calls_for_evidence": [
+                {"source": "capture", "kind": "call_for_evidence", "revision": 5, "role": "role-alpha", "text": "Provide rollback test evidence", "evidence": ["evidence one"]}
+            ],
+            "obligations": [dict(OBLIGATION_ALPHA), dict(OBLIGATION_BETA)],
+            "unanswered_obligations": [dict(OBLIGATION_ALPHA), dict(OBLIGATION_BETA)],
+            "outstanding_obligations": [dict(OBLIGATION_ALPHA), dict(OBLIGATION_BETA)],
+            "role_obligations": [],
+            "unanswered_role_obligations": [],
+            "missing_roles": ["role-beta"],
+            "missing_slots": ["beta"],
+            "role_states": [
+                {
+                    "role": "role-beta",
+                    "display": "Beta Lead",
+                    "slot": "beta",
+                    "state": "none",
+                    "missing": True,
+                    "owed_reply": True,
+                    "obligations": [dict(OBLIGATION_BETA)],
+                    "outstanding_obligations": [dict(OBLIGATION_BETA)],
+                }
+            ],
+            "authoritative_decisions": [{"id": "XD-001", "title": "Alpha rollout decision", "status": "accepted", "label": "XD-001"}],
+            "decision_references": [{"id": "XD-001", "title": "Alpha rollout decision", "status": "accepted"}],
+            "linked_outcomes": [
+                {"id": "fx-impl-1", "title": "Rollout implementation", "status": "in_progress", "outcome": "in_progress", "category": "implementation", "labels": ["implementation"]}
+            ],
+            "implementation_outcomes": [
+                {"id": "fx-impl-1", "title": "Rollout implementation", "status": "in_progress", "outcome": "in_progress", "category": "implementation", "labels": ["implementation"]}
+            ],
+            "experiment_outcomes": [
+                {"id": "fx-exp-1", "title": "Rollback experiment", "status": "open", "outcome": "open", "category": "experiment"}
+            ],
+            "post_synthesis_changes": True,
+            "post_synthesis": {"post_synthesis_changes": True, "late_corrections": []},
+            "late_corrections": [
+                {"source": "capture", "revision": 6, "role": "role-beta", "position": "amend", "summary": "Late correction after synthesis"}
+            ],
+            "flags": {
+                "post_synthesis_changes": True,
+                "missing_obligations": True,
+                "missing_roles": ["role-beta"],
+                "missing_slots": ["beta"],
+                "duplicate_events": False,
+                "stale_cursor": stale,
+                "read_only": True,
+                "non_dispatching": True,
+            },
+            "state": {
+                "personal_unread": {"role": "role-alpha", "checkpoint": 3, "unread": True, "count": 2},
+                "review_checkpoint": min(checkpoint, 7) if checkpoint is not None else 4,
+                "outstanding_role_obligations": [],
+                "outstanding_obligations": [dict(OBLIGATION_ALPHA), dict(OBLIGATION_BETA)],
+                "missing_roles": ["role-beta"],
+                "missing_slots": ["beta"],
+            },
+            "state_hash": "abc123def456abc123def456abc123de",
+            "state_fingerprint": "abc123def456abc123def456abc123de",
+            "root_ref": ROOT_REF,
+            "session_id": SESSION,
+            "transcript": "raw transcript must not forward",
+        })
+    out({
+        "projection": "catchup",
+        "projection_schema": "strategy-forum-projection-v1",
+        "read_only": True,
+        "non_dispatching": True,
+        "zero_inference": True,
+        "original_question": "",
+        "current_synthesis": None,
+        "through_revision": None,
+        "revisions_since_checkpoint": [],
+        "captures_since_checkpoint": [],
+        "syntheses_since_checkpoint": [],
+        "dissent": [],
+        "calls_for_evidence": [],
+        "obligations": [],
+        "unanswered_obligations": [],
+        "missing_roles": [],
+        "missing_slots": [],
+        "role_states": [],
+        "authoritative_decisions": [],
+        "linked_outcomes": [],
+        "post_synthesis_changes": False,
+        "late_corrections": [],
+        "cursor_status": "current",
+        "state_hash": "",
+        "flags": {"read_only": True, "non_dispatching": True},
+        "state": {},
+    })
+
+if cmd == "obligations":
+    if len(args) >= 2 and args[1] == "fx-topic-legacy":
+        sys.exit(2)
+    if len(args) >= 2 and args[1] == "fx-topic-alpha":
+        out({
+            "projection": "obligations",
+            "read_only": True,
+            "non_dispatching": True,
+            "zero_inference": True,
+            "source": {"owner": "beads", "records": ["fx-topic-alpha"]},
+            "reader_role": None,
+            "topics": [
+                {
+                    "topic": "fx-topic-alpha",
+                    "id": "fx-topic-alpha",
+                    "alias": "fx-topic-alias-alpha",
+                    "title": "Alpha topic title",
+                    "status": "open",
+                    "revision": 7,
+                    "obligations": [dict(OBLIGATION_ALPHA), dict(OBLIGATION_BETA)],
+                    "unanswered_obligations": [dict(OBLIGATION_ALPHA), dict(OBLIGATION_BETA)],
+                    "missing_roles": ["role-beta"],
+                    "missing_slots": ["beta"],
+                    "role_states": [],
+                }
+            ],
+            "obligations": [dict(OBLIGATION_ALPHA), dict(OBLIGATION_BETA)],
+            "unanswered_obligations": [dict(OBLIGATION_ALPHA), dict(OBLIGATION_BETA)],
+            "outstanding_obligations": [dict(OBLIGATION_ALPHA), dict(OBLIGATION_BETA)],
+            "missing_roles": ["role-beta"],
+            "missing_slots": ["beta"],
+            "role_obligations": [],
+            "unanswered_role_obligations": [],
+            "who_owes_reply": ["role-alpha", "role-beta"],
+            "role_states": [],
+            "state": {"outstanding_obligations": [dict(OBLIGATION_ALPHA), dict(OBLIGATION_BETA)]},
+            "flags": {"missing_obligations": True, "missing_roles": ["role-beta"], "missing_slots": ["beta"], "read_only": True, "non_dispatching": True},
+            "root_ref": ROOT_REF,
+        })
+    out({
+        "projection": "obligations",
+        "read_only": True,
+        "non_dispatching": True,
+        "zero_inference": True,
+        "topics": [],
+        "obligations": [],
+        "unanswered_obligations": [],
+        "outstanding_obligations": [],
+        "missing_roles": [],
+        "missing_slots": [],
+        "role_obligations": [],
+        "unanswered_role_obligations": [],
+        "role_states": [],
+        "state": {},
+        "flags": {"read_only": True, "non_dispatching": True},
+    })
+
+if cmd == "collaborator":
+    role = args[1] if len(args) >= 2 and args[1] != "--json" else ""
+    if role == "role-zeta":
+        sys.exit(2)
+    if role == "role-alpha":
+        out({
+            "projection": "collaborator",
+            "role": "role-alpha",
+            "display": "Alpha Lead",
+            "slot": "alpha-slot",
+            "agent": "agent-alpha",
+            "harness": "harness-alpha",
+            "bound": True,
+            "ambiguous": False,
+            "current_conversation": dict(ALPHA_CURRENT_CONVERSATION),
+            "conversation_history": [dict(ALPHA_CURRENT_CONVERSATION), dict(ALPHA_REPLACED_CONVERSATION)],
+            "replaced_conversations": [dict(ALPHA_REPLACED_CONVERSATION)],
+            "positions": [
+                {
+                    "target": "fx-topic-alpha",
+                    "target_kind": "topic",
+                    "target_alias": "fx-topic-alias-alpha",
+                    "target_title": "Alpha topic title",
+                    "revision": 1,
+                    "key": "cap-1",
+                    "role": "role-alpha",
+                    "position": "agree",
+                    "summary": "Alpha position on the forum",
+                    "evidence": ["evidence one"],
+                    "open_question": "Still open?",
+                    "round_key": "round-1",
+                    "take": "first",
+                    "provenance": "direct",
+                    "created_at": "2026-01-03T00:00:00Z",
+                    "ref": ROOT_REF,
+                }
+            ],
+            "evidence": ["Alpha evidence one", {"summary": "Alpha evidence two", "ref": ROOT_REF}],
+            "obligations": [dict(OBLIGATION_ALPHA)],
+            "open_obligations": [dict(OBLIGATION_ALPHA)],
+            "outstanding_obligations": [dict(OBLIGATION_ALPHA)],
+            "unanswered_obligations": [dict(OBLIGATION_ALPHA)],
+            "open_questions": ["Which alpha constraint matters most?"],
+            "history_count": 2,
+            "replaced_count": 1,
+            "transcript_required": False,
+            "history_preserved": True,
+            "root_ref": ROOT_REF,
+            "session_id": SESSION,
+            "transcript": "raw transcript must not forward",
+        })
+    if role == "role-beta":
+        out({
+            "projection": "collaborator",
+            "role": "role-beta",
+            "display": "Beta Lead",
+            "slot": "beta-slot",
+            "agent": "agent-beta",
+            "harness": "opencode",
+            "bound": True,
+            "ambiguous": False,
+            "current_conversation": {
+                "role": "role-beta",
+                "conversation_key": "beta-slot:opencode-desktop:profile-beta:2",
+                "app": "opencode-desktop",
+                "profile": "profile-beta",
+                "alias": "opencode-live",
+                "is_fork": False,
+                "binding_revision": 2,
+                "comment_revision": 2,
+                "created_at": "2026-01-02T03:04:05Z",
+                "is_current": True,
+                "status": "current",
+                "ref": ROOT_REF,
+                "root_ref": ROOT_REF,
+            },
+            "conversation_history": [
+                {
+                    "role": "role-beta",
+                    "conversation_key": "beta-slot:opencode-desktop:profile-beta:2",
+                    "app": "opencode-desktop",
+                    "profile": "profile-beta",
+                    "alias": "opencode-live",
+                    "is_fork": False,
+                    "binding_revision": 2,
+                    "comment_revision": 2,
+                    "created_at": "2026-01-02T03:04:05Z",
+                    "is_current": True,
+                    "status": "current",
+                    "ref": ROOT_REF,
+                    "root_ref": ROOT_REF,
+                }
+            ],
+            "replaced_conversations": [],
+            "positions": [],
+            "evidence": [],
+            "obligations": [dict(OBLIGATION_BETA)],
+            "open_obligations": [dict(OBLIGATION_BETA)],
+            "open_questions": [],
+            "history_count": 1,
+            "replaced_count": 0,
+            "root_ref": ROOT_REF,
+        })
+    out({
+        "projection": "collaborator",
+        "role": role,
+        "display": role.replace("role-", "").capitalize() + " Lead" if role else "",
+        "slot": role.replace("role-", "") + "-slot" if role else "",
+        "agent": "agent-" + role.replace("role-", "") if role else "",
+        "harness": "harness-" + role.replace("role-", "") if role else "",
+        "bound": False,
+        "ambiguous": False,
+        "current_conversation": None,
+        "conversation_history": [],
+        "replaced_conversations": [],
+        "positions": [],
+        "evidence": [],
+        "obligations": [],
+        "open_obligations": [],
+        "open_questions": [],
+        "history_count": 0,
+        "replaced_count": 0,
+        "root_ref": ROOT_REF,
+    })
+
 out({"unexpected": True})
 '''
 
@@ -855,7 +1322,8 @@ def _client(
 
 
 def _assert_clean(text: str) -> None:
-    assert "ses_" not in text
+    # Match standalone session-like tokens, not mandated keys such as syntheses_since_checkpoint.
+    assert re.search(r"(?<![A-Za-z0-9_])ses_[A-Za-z0-9_-]+", text) is None
     assert "root_ref" not in text
     assert "session_id" not in text
     assert "arbitrary_private" not in text
@@ -884,7 +1352,51 @@ def test_helper_argv_allowlist_and_validation() -> None:
         "fx-topic-alpha",
         "--json",
     ]
-    for bad in ("write", "capture", "send", "invite", "bind", "approve", "delete", ""):
+    assert build_helper_argv(cfg, "catchup", "fx-topic-alpha") == [
+        "fx-helper",
+        "catchup",
+        "fx-topic-alpha",
+        "--json",
+    ]
+    assert build_helper_argv(cfg, "catchup", "fx-topic-alpha", since_revision=0) == [
+        "fx-helper",
+        "catchup",
+        "fx-topic-alpha",
+        "--checkpoint",
+        "0",
+        "--json",
+    ]
+    assert build_helper_argv(cfg, "obligations") == ["fx-helper", "obligations", "--json"]
+    assert build_helper_argv(cfg, "obligations", "fx-topic-alpha") == [
+        "fx-helper",
+        "obligations",
+        "fx-topic-alpha",
+        "--json",
+    ]
+    assert build_helper_argv(cfg, "collaborator") == ["fx-helper", "collaborator", "--json"]
+    assert build_helper_argv(cfg, "collaborator", "role-alpha") == [
+        "fx-helper",
+        "collaborator",
+        "role-alpha",
+        "--json",
+    ]
+    for bad in (
+        "write",
+        "capture",
+        "send",
+        "invite",
+        "respond",
+        "cancel",
+        "bind",
+        "replace",
+        "leave",
+        "synthesize",
+        "provision",
+        "promote",
+        "approve",
+        "delete",
+        "",
+    ):
         with pytest.raises(ValueError):
             build_helper_argv(cfg, bad)
     with pytest.raises(ValueError):
@@ -895,6 +1407,38 @@ def test_helper_argv_allowlist_and_validation() -> None:
         build_helper_argv(cfg, "resume", "fx-topic-alpha", since_revision=True)
     with pytest.raises(ValueError):
         build_helper_argv(cfg, "resume", "fx-topic-alpha", since_revision="2")
+    with pytest.raises(ValueError):
+        build_helper_argv(cfg, "catchup")
+    with pytest.raises(ValueError):
+        build_helper_argv(cfg, "catchup", "fx-topic-alpha", "extra")
+    with pytest.raises(ValueError):
+        build_helper_argv(cfg, "catchup", "fx-topic-alpha", since_revision=-1)
+    with pytest.raises(ValueError):
+        build_helper_argv(cfg, "catchup", "fx-topic-alpha", since_revision=True)
+    with pytest.raises(ValueError):
+        build_helper_argv(cfg, "catchup", "fx-topic-alpha", since_revision="2")
+    with pytest.raises(ValueError):
+        build_helper_argv(cfg, "obligations", "fx-topic-alpha", "extra")
+    with pytest.raises(ValueError):
+        build_helper_argv(cfg, "obligations", "fx-topic-alpha", since_revision=1)
+    with pytest.raises(ValueError):
+        build_helper_argv(cfg, "collaborator", "role-alpha", "extra")
+    with pytest.raises(ValueError):
+        build_helper_argv(cfg, "collaborator", "role-alpha", since_revision=1)
+    for bad_role in ("--flag", "Role_Alpha", "role alpha", "", "../escape", "role/alpha"):
+        with pytest.raises(ValueError):
+            build_helper_argv(cfg, "collaborator", bad_role)
+    for bad_topic in ("--flag", "bad..id", "../escape"):
+        with pytest.raises(ValueError):
+            build_helper_argv(cfg, "catchup", bad_topic)
+        with pytest.raises(ValueError):
+            build_helper_argv(cfg, "obligations", bad_topic)
+    with pytest.raises(ValueError):
+        build_helper_argv(cfg, "voices", since_revision=1)
+    with pytest.raises(ValueError):
+        build_helper_argv(cfg, "list", since_revision=1)
+    with pytest.raises(ValueError):
+        build_helper_argv(cfg, "participants", "fx-topic-alpha", since_revision=1)
     with pytest.raises(ValueError):
         build_helper_argv(BoardConfig(), "voices")
 
@@ -1878,3 +2422,216 @@ def test_index_superseded_unknowns_and_reference_bead(tmp_path: Path, fake_helpe
 )
 def test_safe_bead_reference_strips_sentence_punctuation_and_rejects_dots(raw: str, expected: str | None) -> None:
     assert _safe_bead_reference(raw) == expected
+
+
+def test_forum_projection_and_collaborators_payload(tmp_path: Path, fake_helper: Path) -> None:
+    client = _client(tmp_path, helper_cmd=[str(fake_helper)])
+
+    overview = client.get("/api/strategy/overview")
+    assert overview.status_code == 200
+    body = overview.json()
+    assert body["available"] is True
+    collaborators = {entry["role"]: entry for entry in body["collaborators"]}
+    assert set(collaborators) == {
+        "role-alpha",
+        "role-beta",
+        "role-gamma",
+        "role-delta",
+        "role-epsilon",
+        "role-zeta",
+    }
+    assert len(body["participants"]) == 6
+
+    alpha = collaborators["role-alpha"]
+    assert alpha["display"] == "Alpha Lead"
+    assert alpha["available"] is True
+    assert alpha["capability"] == "board-only"
+    assert alpha["capability_label"] == "Board-only"
+    assert alpha["live_chat_enabled"] is False
+    assert "native Desktop" in alpha["handoff"]["instructions"]
+    assert "Beads strategy forum" in alpha["handoff"]["instructions"]
+    assert alpha["current_conversation"]["app"] == "app-alpha"
+    assert alpha["current_conversation"]["binding_revision"] == 4
+    assert alpha["current_conversation"]["status"] == "current"
+    assert len(alpha["conversation_history"]) == 2
+    assert len(alpha["replaced_conversations"]) == 1
+    replaced = alpha["replaced_conversations"][0]
+    assert replaced["status"] == "replaced"
+    assert replaced["successor"]["binding_revision"] == 4
+    assert replaced["replaced_by"]["app"] == "app-alpha"
+    assert replaced["closed_by_left"]["actor"] == "actor-alpha"
+    assert alpha["positions"][0]["target"] == "fx-topic-alpha"
+    assert alpha["positions"][0]["position"] == "agree"
+    assert alpha["positions"][0]["summary"] == "Alpha position on the forum"
+    assert len(alpha["evidence"]) == 2
+    assert alpha["open_obligations"][0]["role"] == "role-alpha"
+    assert alpha["open_obligations"][0]["outstanding"] is True
+    assert "Which alpha constraint matters most?" in alpha["open_questions"]
+
+    # Capability is never inferred from app/alias/harness: OpenCode Desktop remains board-only.
+    beta = collaborators["role-beta"]
+    assert beta["current_conversation"]["app"] == "opencode-desktop"
+    assert beta["current_conversation"]["alias"] == "opencode-live"
+    assert beta["harness"] == "opencode"
+    assert beta["capability"] == "board-only"
+    assert beta["live_chat_enabled"] is False
+    assert beta["open_obligations"][0]["role"] == "role-beta"
+
+    zeta = collaborators["role-zeta"]
+    assert zeta["available"] is False
+    assert zeta["reason"] == "helper_failed"
+    assert zeta["capability"] == "unavailable"
+    assert zeta["capability_label"] == "Unavailable"
+    assert zeta["live_chat_enabled"] is False
+    assert zeta["current_conversation"] is None
+    assert zeta["conversation_history"] == []
+    assert zeta["open_obligations"] == []
+    assert "unavailable" in zeta["handoff"]["instructions"].lower()
+
+    raw_overview = json.dumps(body)
+    _assert_clean(raw_overview)
+    assert "ws1_private_scope_must_not_forward" not in raw_overview
+    assert "raw transcript" not in raw_overview
+    assert "transcript" not in raw_overview
+    assert "session_id" not in raw_overview
+    assert "root_ref" not in raw_overview
+    for entry in collaborators.values():
+        for conversation in [
+            entry.get("current_conversation"),
+            *entry.get("conversation_history", []),
+            *entry.get("replaced_conversations", []),
+        ]:
+            if not conversation:
+                continue
+            assert "ref" not in conversation
+            assert "root_ref" not in conversation
+            assert "scope" not in conversation
+            assert "session_id" not in conversation
+
+    topic = client.get("/api/strategy/topics/fx-topic-alpha", params={"since_revision": 6})
+    assert topic.status_code == 200
+    topic_body = topic.json()
+    assert topic_body["available"] is True
+    forum = topic_body["forum"]
+    assert forum["available"] is True
+    assert forum["schema"] == "strategy-forum-projection-v1"
+    assert forum["original_question"] == "Should alpha roll out first?"
+    assert forum["current_synthesis"]["summary"] == "Forum latest synthesis"
+    assert forum["synthesis"]["summary"] == "Forum latest synthesis"
+    assert forum["through_revision"] == 4
+    assert forum["explicit_checkpoint"] == 6
+    assert forum["revisions_since_checkpoint"][0]["summary"] == "Revision after checkpoint"
+    assert forum["captures_since_checkpoint"][0]["capture_key"] == "cap-new"
+    assert forum["captures_since_checkpoint"][0]["summary"] == "New capture after checkpoint [redacted-session]"
+    assert forum["syntheses_since_checkpoint"][0]["synthesis_key"] == "syn-3"
+    assert forum["dissent"][0]["position"] == "object"
+    assert forum["disagreements"][0]["summary"] == "Forum dissent summary"
+    assert forum["calls_for_evidence"][0]["text"] == "Provide rollback test evidence"
+    assert {row["role"] for row in forum["obligations"]} == {"role-alpha", "role-beta"}
+    assert {row["role"] for row in forum["unanswered_obligations"]} == {"role-alpha", "role-beta"}
+    assert forum["outstanding_obligations"] == forum["unanswered_obligations"]
+    assert forum["missing_roles"] == ["role-beta"]
+    assert forum["missing_slots"] == ["beta"]
+    assert forum["role_states"][0]["role"] == "role-beta"
+    assert forum["role_states"][0]["missing"] is True
+    assert forum["authoritative_decisions"][0]["id"] == "XD-001"
+    assert forum["decision_references"][0]["id"] == "XD-001"
+    assert forum["linked_outcomes"][0]["category"] == "implementation"
+    assert forum["implementation_outcomes"][0]["id"] == "fx-impl-1"
+    assert forum["experiment_outcomes"][0]["id"] == "fx-exp-1"
+    assert forum["post_synthesis_changes"] is True
+    assert forum["late_corrections"][0]["summary"] == "Late correction after synthesis"
+    assert forum["cursor_status"] == "current"
+    assert forum["state_hash"] == "abc123def456abc123def456abc123de"
+    assert forum["flags"]["post_synthesis_changes"] is True
+    assert forum["flags"]["read_only"] is True
+    assert forum["flags"]["non_dispatching"] is True
+    assert len(forum["state"]["outstanding_obligations"]) == 2
+    assert forum["read_only"] is True
+    assert forum["non_dispatching"] is True
+    assert forum["zero_inference"] is True
+    raw_topic = json.dumps(topic_body)
+    _assert_clean(raw_topic)
+    assert "raw transcript" not in raw_topic
+    assert "[redacted-session]" in raw_topic
+
+    stale = client.get("/api/strategy/topics/fx-topic-alpha", params={"since_revision": 99})
+    assert stale.status_code == 200
+    stale_forum = stale.json()["forum"]
+    assert stale_forum["available"] is True
+    assert stale_forum["cursor_status"] == "stale"
+    assert stale_forum["cursor"]["stale"] is True
+    assert stale_forum["flags"]["stale_cursor"] is True
+    assert stale_forum["state_hash"] == forum["state_hash"]
+
+
+def test_forum_unavailable_fallback_keeps_topic(tmp_path: Path, fake_helper: Path) -> None:
+    client = _client(tmp_path, helper_cmd=[str(fake_helper)])
+
+    closed = client.get("/api/strategy/topics/fx-topic-closed")
+    assert closed.status_code == 200
+    body = closed.json()
+    assert body["available"] is True
+    assert body["title"] == "Closed alpha topic"
+    assert body["captures"][0]["capture_key"] == "cap-closed"
+    assert body["forum"]["available"] is False
+    assert body["forum"]["reason"] == "helper_failed"
+    assert body["forum"]["original_question"] == ""
+    assert body["forum"]["obligations"] == []
+    _assert_clean(json.dumps(body))
+
+    legacy = client.get("/api/strategy/topics/fx-topic-legacy")
+    assert legacy.status_code == 200
+    legacy_body = legacy.json()
+    assert legacy_body["available"] is True
+    assert legacy_body["captures"][0]["capture_key"] == "cap-legacy"
+    assert legacy_body["forum"]["available"] is False
+    assert legacy_body["forum"]["reason"] == "helper_failed"
+    _assert_clean(json.dumps(legacy_body))
+
+
+def test_strategy_helpers_are_read_only_get_only(tmp_path: Path, fake_helper: Path) -> None:
+    log_path = tmp_path / "helper-calls.jsonl"
+    wrapper = tmp_path / "fx-logging-helper"
+    wrapper.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, os, subprocess, sys\n"
+        f"LOG = {str(log_path)!r}\n"
+        "with open(LOG, 'a', encoding='utf-8') as fh:\n"
+        "    fh.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+        f"raise SystemExit(subprocess.call([{str(fake_helper)!r}, *sys.argv[1:]]))\n",
+        encoding="utf-8",
+    )
+    wrapper.chmod(0o755)
+    client = _client(tmp_path, helper_cmd=[str(wrapper)])
+    assert client.get("/api/strategy/overview").status_code == 200
+    assert client.get("/api/strategy/topics/fx-topic-alpha", params={"since_revision": 2}).status_code == 200
+
+    calls = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    commands = {call[0] for call in calls}
+    assert commands <= {
+        "list",
+        "voices",
+        "resume",
+        "participants",
+        "catchup",
+        "obligations",
+        "collaborator",
+    }
+    assert {"list", "voices", "resume", "catchup", "obligations", "collaborator"} <= commands
+    for call in calls:
+        assert "--json" in call
+        assert not any(
+            token in call
+            for token in ("--write", "--dispatch", "--send", "--bind", "--enroll", "--approve")
+        )
+    catchup_calls = [call for call in calls if call[0] == "catchup"]
+    assert catchup_calls and all("--checkpoint" in call and "2" in call for call in catchup_calls)
+    collaborator_calls = [call for call in calls if call[0] == "collaborator"]
+    assert collaborator_calls and all(len(call) == 3 for call in collaborator_calls)
+
+    for method in ("post", "put", "patch", "delete"):
+        assert getattr(client, method)("/api/strategy/overview").status_code == 405
+        assert getattr(client, method)("/api/strategy/topics/fx-topic-alpha").status_code == 405
+        assert getattr(client, method)("/api/strategy/index").status_code == 405
+

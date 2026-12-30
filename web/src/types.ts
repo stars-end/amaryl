@@ -2676,12 +2676,213 @@ export interface StrategyHome {
   [key: string]: unknown
 }
 
+export type StrategyCapability = 'board-only' | 'open original' | 'attach existing' | 'continue in Amaryl' | 'unavailable'
+
+export interface StrategyHandoff {
+  label?: string
+  instructions?: string
+  [key: string]: unknown
+}
+
+export interface StrategyConversationSummary {
+  conversation_key?: string
+  app?: string
+  profile?: string
+  alias?: string
+  status?: string
+  state?: string
+  binding_revision?: number | null
+  comment_revision?: number | null
+  revision?: number | null
+  is_current?: boolean
+  [key: string]: unknown
+}
+
+export interface StrategyConversation {
+  conversation_key?: string
+  role?: string
+  home?: string
+  app?: string
+  profile?: string
+  alias?: string
+  state?: string
+  status?: string
+  actor?: string
+  created_at?: string
+  at?: string
+  binding_revision?: number | null
+  comment_revision?: number | null
+  revision?: number | null
+  is_current?: boolean
+  is_fork?: boolean
+  successor?: StrategyConversationSummary | null
+  replaced_by?: StrategyConversationSummary | null
+  closed_by_left?: StrategyConversationSummary | null
+  [key: string]: unknown
+}
+
+export interface StrategyObligation {
+  role?: string
+  participant?: string
+  slot?: string
+  agent?: string
+  topic?: string
+  topic_alias?: string
+  source?: string
+  kind?: string
+  state?: string
+  status?: string
+  summary?: string
+  question?: string
+  mode?: string
+  exposure?: string
+  from?: string
+  deadline?: string
+  round_key?: string
+  round?: string
+  response_status?: string
+  revision?: number | null
+  binding_revision?: number | null
+  comment_revision?: number | null
+  outstanding?: boolean
+  missing?: boolean
+  satisfied?: boolean
+  relayed?: boolean
+  absent?: boolean
+  declined?: boolean
+  partial?: boolean
+  answered?: boolean
+  cancelled?: boolean
+  expired?: boolean
+  late?: boolean
+  guest?: boolean
+  evidence?: StrategyTextItem[]
+  late_response?: Record<string, unknown> | null
+  [key: string]: unknown
+}
+
+export interface StrategyCollaboratorPosition {
+  target?: string
+  target_kind?: string
+  target_alias?: string
+  target_title?: string
+  role?: string
+  summary?: string
+  open_question?: string
+  call_for_evidence?: string
+  uncertainty?: string
+  founder_direction?: string
+  round_key?: string
+  created_at?: string
+  position?: string
+  take?: string
+  provenance?: string
+  relayed_from?: string | null
+  revision?: number | null
+  comment_revision?: number | null
+  evidence?: StrategyTextItem[]
+  authority_references?: StrategyTextItem[]
+  [key: string]: unknown
+}
+
+export interface StrategyCollaborator {
+  role?: string
+  display?: string
+  slot?: string
+  agent?: string
+  harness?: string
+  available?: boolean
+  reason?: string | null
+  bound?: boolean | null
+  ambiguous?: boolean | null
+  state?: string
+  capability?: string
+  capability_label?: string
+  capability_reason?: string | null
+  live_chat_enabled?: boolean
+  handoff?: StrategyHandoff | null
+  current_conversation?: StrategyConversation | null
+  conversation_history?: StrategyConversation[]
+  replaced_conversations?: StrategyConversation[]
+  positions?: StrategyCollaboratorPosition[]
+  evidence?: StrategyTextItem[]
+  open_obligations?: StrategyObligation[]
+  open_questions?: StrategyTextItem[]
+  history_count?: number | null
+  replaced_count?: number | null
+  [key: string]: unknown
+}
+
+export interface StrategyForumOutcome {
+  id?: string
+  title?: string
+  status?: string
+  outcome?: string
+  category?: string
+  issue_type?: string
+  updated_at?: string
+  state?: string
+  labels?: string[]
+  relation_types?: string[]
+  missing?: boolean
+  href?: string
+  reference?: string
+  [key: string]: unknown
+}
+
+export interface StrategyForum {
+  available: boolean
+  reason?: string | null
+  observed_at?: string | null
+  schema?: string
+  checkpoint?: number | null
+  explicit_checkpoint?: number | null
+  original_question?: string
+  current_synthesis?: Record<string, unknown> | string | null
+  synthesis?: Record<string, unknown> | string | null
+  through_revision?: number | null
+  revisions_since_checkpoint?: Array<Record<string, unknown> | string>
+  captures_since_checkpoint?: StrategyCapture[]
+  syntheses_since_checkpoint?: Array<Record<string, unknown> | string>
+  dissent?: Array<Record<string, unknown> | string>
+  disagreements?: Array<Record<string, unknown> | string>
+  calls_for_evidence?: StrategyTextItem[]
+  obligations?: StrategyObligation[]
+  unanswered_obligations?: StrategyObligation[]
+  outstanding_obligations?: StrategyObligation[]
+  role_obligations?: StrategyObligation[]
+  unanswered_role_obligations?: StrategyObligation[]
+  missing_roles?: string[]
+  missing_slots?: string[]
+  role_states?: Array<Record<string, unknown>>
+  authoritative_decisions?: Array<Record<string, unknown> | string>
+  decision_references?: Array<Record<string, unknown> | string>
+  linked_outcomes?: Array<StrategyForumOutcome | string>
+  implementation_outcomes?: Array<StrategyForumOutcome | string>
+  experiment_outcomes?: Array<StrategyForumOutcome | string>
+  post_synthesis_changes?: boolean | Record<string, unknown>
+  late_corrections?: Array<Record<string, unknown> | string>
+  cursor_status?: string
+  cursor?: Record<string, unknown> | string | null
+  state_hash?: string
+  flags?: Record<string, unknown> | null
+  state?: Record<string, unknown> | null
+  source?: Record<string, unknown> | null
+  personal_unread?: number | Record<string, unknown> | null
+  wake_delivery?: Record<string, unknown> | null
+  read_only?: boolean
+  non_dispatching?: boolean
+  zero_inference?: boolean
+  [key: string]: unknown
+}
+
 export interface StrategyOverviewResponse {
   available: boolean
   reason?: string | null
   observed_at?: string | null
   homes?: StrategyHome[]
   participants?: StrategyParticipant[]
+  collaborators?: StrategyCollaborator[]
   [key: string]: unknown
 }
 
@@ -2697,6 +2898,7 @@ export interface StrategyTopicResponse {
   dispatch?: boolean | null
   revision?: number | null
   since_revision?: number | null
+  forum?: StrategyForum
   [key: string]: unknown
 }
 
