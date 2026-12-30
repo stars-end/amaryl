@@ -1552,6 +1552,9 @@ try {
             text: clean(el.textContent),
             href: el.querySelector('a')?.getAttribute('href') || '',
           })),
+          roles: [...document.querySelectorAll('[data-testid="strategy-topic-forum-role"]')].map(
+            (el) => el.getAttribute('data-role') || '',
+          ),
           outcomes: [...document.querySelectorAll('[data-testid="strategy-topic-forum-outcome"]')].map((el) => clean(el.textContent)),
           cursor: clean(document.querySelector('[data-testid="strategy-topic-forum-cursor"]')?.textContent),
           readonly: clean(document.querySelector('[data-testid="strategy-topic-forum-readonly"]')?.textContent),
@@ -1570,6 +1573,13 @@ try {
         !forum.authority.some(
           (item) => item.text.includes('Alpha rollout authority record') && item.href === 'https://example.com/decisions/XD-101',
         ) ||
+        !forum.authority.some(
+          (item) => item.text.includes('Alpha follow-up authority reference') && item.href === 'https://example.com/decisions/XD-102',
+        ) ||
+        forum.roles.length !== 2 ||
+        new Set(forum.roles).size !== 2 ||
+        !forum.roles.includes('role-alpha') ||
+        !forum.roles.includes('role-beta') ||
         !forum.outcomes.some((item) => item.includes('Alpha rollout outcome')) ||
         !forum.cursor.includes('State hash: hash-fx-dest-topic-alpha') ||
         !/Read-only projection/.test(forum.readonly) ||

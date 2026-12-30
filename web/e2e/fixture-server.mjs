@@ -3944,6 +3944,16 @@ const strategyDestForumFor = (payload, since) => {
         reference: 'fixture-ref-101',
       },
     ],
+    decision_references: [],
+    authority_references: [
+      {
+        id: 'XD-102',
+        title: 'Alpha follow-up authority reference',
+        status: 'accepted',
+        href: 'https://example.com/decisions/XD-102',
+        reference: 'fixture-ref-102',
+      },
+    ],
     linked_outcomes: [
       {
         id: 'OUT-101',
