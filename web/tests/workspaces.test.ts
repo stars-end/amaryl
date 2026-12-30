@@ -16,6 +16,7 @@ import {
   workspaceConfigNeedsAttention,
   workspaceKindForRoute,
   workspaceShortcutTarget,
+  workspaceSnapshotEqual,
 } from '../src/workspaces/workspaceConfig.ts'
 import {
   DEFAULT_WORKSPACE_ID,
@@ -334,6 +335,89 @@ describe('workspace config normalization, ordering and banner state', () => {
     assert.equal(workspaceKindForRoute(snapshot, { name: 'workspace', workspace: 'execution' }), 'execution')
     assert.equal(workspaceKindForRoute(snapshot, { name: 'workspace', workspace: 'review-desk' }), 'execution')
     assert.equal(workspaceKindForRoute(snapshot, { name: 'home' }), 'execution')
+  })
+})
+
+describe('workspace snapshot equality', () => {
+  const baseRaw = {
+    ok: true,
+    revision: 'rev-1',
+    source: 'config',
+    workspace_order: ['strategy', 'review-desk'],
+    workspaces: {
+      'review-desk': {
+        id: 'review-desk',
+        title: 'Review Desk',
+        kind: 'execution',
+        panels: [{ id: 'p1', kind: 'Sessions', title: 'Sessions', target: 'lead', group: 'g2', order: 2 }],
+      },
+      strategy: { id: 'strategy', title: 'Strategy', kind: 'strategy', panels: [] },
+    },
+    groups: { g1: { id: 'g1', title: 'Alpha', order: 2, panels: ['p1'] } },
+    participants: {
+      lead: {
+        id: 'lead',
+        kind: 'execution',
+        display: 'Lead',
+        role: 'lead',
+        lead: '',
+        target: '',
+        workspace: 'execution',
+        aliases: [],
+      },
+    },
+    targets: { lead: { kind: 'execution' } },
+    history_depth: 1,
+  }
+
+  it('ignores observed_at so unchanged polls keep the same snapshot reference', () => {
+    const a = normalizeWorkspaceSnapshot({ ...baseRaw, observed_at: '2026-01-01T00:00:00Z' })
+    const b = normalizeWorkspaceSnapshot({ ...baseRaw, observed_at: '2026-01-01T00:00:02Z' })
+    assert.ok(a)
+    assert.ok(b)
+    assert.notEqual(a.observed_at, b.observed_at)
+    assert.equal(workspaceSnapshotEqual(a, b), true)
+    assert.equal(workspaceSnapshotEqual(a, a), true)
+    assert.equal(workspaceSnapshotEqual(null, null), true)
+    assert.equal(workspaceSnapshotEqual(undefined, null), true)
+    assert.equal(workspaceSnapshotEqual(a, null), false)
+    assert.equal(workspaceSnapshotEqual(null, a), false)
+  })
+
+  it('detects changes to every non-volatile field', () => {
+    const snapshot = normalizeWorkspaceSnapshot(baseRaw)
+    assert.ok(snapshot)
+    const variants = [
+      { ...snapshot, revision: 'rev-2' },
+      { ...snapshot, ok: false },
+      { ...snapshot, stale: true },
+      { ...snapshot, source: 'last-good' },
+      { ...snapshot, config_path: '/other/config.toml' },
+      { ...snapshot, workspace_order: ['review-desk', 'strategy'] },
+      {
+        ...snapshot,
+        workspaces: {
+          ...snapshot.workspaces,
+          strategy: { ...snapshot.workspaces.strategy, title: 'Renamed' },
+        },
+      },
+      { ...snapshot, groups: { ...snapshot.groups, g1: { ...snapshot.groups.g1, title: 'Renamed' } } },
+      {
+        ...snapshot,
+        participants: {
+          lead: { ...snapshot.participants!.lead, kind: 'strategy' },
+        },
+      },
+      { ...snapshot, targets: { lead: { kind: 'strategy' } } },
+      { ...snapshot, errors: [{ code: 'invalid', message: 'bad', path: 'config.toml' }] },
+      { ...snapshot, placeholders: [{ title: 'Fix', message: 'Save', path: 'config.toml' }] },
+      { ...snapshot, history_depth: 9 },
+      { ...snapshot, last_reload_ms: 12 },
+      { ...snapshot, warning: 'changed' },
+    ]
+    for (const variant of variants) {
+      assert.equal(workspaceSnapshotEqual(snapshot, variant), false)
+    }
   })
 })
 

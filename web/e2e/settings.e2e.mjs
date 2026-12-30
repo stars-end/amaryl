@@ -1129,6 +1129,9 @@ for (const vp of VIEWPORTS) {
     await page.evaluate(() => {
       const s = (targetName, url, kind = 'opencode') => ({ kind, targetName, url })
       const e = { kind: 'opencode', targetName: '', url: null }
+      // The app has already booted in this context and written the workspace-scoped key;
+      // clear it so the next boot migrates the seeded legacy profiles into execution.
+      localStorage.removeItem('amaryl.cockpit.workspaces.v1')
       localStorage.setItem(
         'amaryl.cockpit.profiles.v1',
         JSON.stringify({

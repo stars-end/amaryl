@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { getWorkspaces, reloadWorkspaces, undoWorkspaces } from '../api'
 import type { WorkspaceSnapshotResponse } from '../types'
-import { normalizeWorkspaceSnapshot } from '../workspaces/workspaceConfig'
+import { normalizeWorkspaceSnapshot, workspaceSnapshotEqual } from '../workspaces/workspaceConfig'
 
 /** Poll cadence for live workspace config (the target is a valid save reflected <=5s). */
 export const WORKSPACE_POLL_MS = 2000
@@ -72,7 +72,13 @@ export function useWorkspaceConfig(): WorkspaceConfigHandle {
       if (!aliveRef.current || seq !== seqRef.current) return
       const next = normalizeWorkspaceSnapshot(raw)
       if (next) {
-        setSnapshot(next)
+        // The 2s poll returns the same config with a fresh observed_at. Keep the previous
+        // snapshot reference unless a non-volatile field actually changed, so consumers
+        // (palette items, workspace lists) do not churn and reset their UI state.
+        if (!workspaceSnapshotEqual(snapshotRef.current, next)) {
+          snapshotRef.current = next
+          setSnapshot(next)
+        }
         setError(null)
       }
     } catch (err) {

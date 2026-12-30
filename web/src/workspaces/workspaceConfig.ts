@@ -144,6 +144,30 @@ export function normalizeWorkspaceSnapshot(raw: unknown): WorkspaceSnapshotRespo
   }
 }
 
+function canonicalSnapshotValue(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalSnapshotValue)
+  if (isObject(value)) {
+    const out: Record<string, unknown> = {}
+    for (const key of Object.keys(value).sort()) {
+      if (key === 'observed_at') continue
+      out[key] = canonicalSnapshotValue(value[key])
+    }
+    return out
+  }
+  return value
+}
+
+/** Deep equality for normalized snapshots, ignoring the volatile observed_at timestamp. */
+export function workspaceSnapshotEqual(
+  a: WorkspaceSnapshotResponse | null | undefined,
+  b: WorkspaceSnapshotResponse | null | undefined,
+): boolean {
+  if (a === b) return true
+  if (a == null && b == null) return true
+  if (!a || !b) return false
+  return JSON.stringify(canonicalSnapshotValue(a)) === JSON.stringify(canonicalSnapshotValue(b))
+}
+
 /** Workspaces in configured order (order then id), falling back to the server order. */
 export function orderedWorkspaces(snapshot: WorkspaceSnapshotResponse | null | undefined): WorkspaceConfigDto[] {
   if (!snapshot) return []

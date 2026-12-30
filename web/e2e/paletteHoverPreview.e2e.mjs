@@ -620,7 +620,8 @@ for (const [width, height, tier] of [[3440, 1440, '4x1'], [1440, 900, '2x1']]) {
     // step is excluded: its session read is the pane loading, not the card.
     const marks = apiCalls.filter((c) => c.mark)
     const entries = marks.slice(0, 3).map((m) => m.at) // the three hovers before the click
-    const hoverCalls = apiCalls.filter((c) => c.phase === 'hover' && !c.mark)
+    // /api/workspaces is the periodic live workspace-config poll, not hover-triggered.
+    const hoverCalls = apiCalls.filter((c) => c.phase === 'hover' && !c.mark && c.pathname !== '/api/workspaces')
     const afterEnter = hoverCalls.filter((c) => entries.some((t) => c.at >= t && c.at - t < 400))
     const idlePaths = new Set(apiCalls.filter((c) => c.phase === 'idle').map((c) => c.pathname))
     const novel = [...new Set(hoverCalls.map((c) => c.pathname))].filter((p) => !idlePaths.has(p) && !/session|transcript|message|snapshot|agy|opencode|events/.test(p))
