@@ -42,7 +42,7 @@ function stripTags(text: string): string {
     }
     if (!inTag) out += char
   }
-  return out.replace(/&amp;/g, '&').replace(/&quot;/g, '"').trim()
+  return out.trim()
 }
 
 function sampleResponse(): StrategyIndexResponse {
