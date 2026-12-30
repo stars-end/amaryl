@@ -303,7 +303,7 @@ describe('App Stage wiring', () => {
   const rail = readFileSync(new URL('../src/shell/InboxRail.tsx', import.meta.url), 'utf8')
 
   it('follows the focused pane, held while a pointer press is in progress', () => {
-    assert.match(app, /const focusedTarget = route\.name === 'session' \? panes\.slots\[panes\.activeSlot\]\?\.targetName \?\? null : null/)
+    assert.match(app, /const focusedTarget = onSessionRoute \? panes\.slots\[panes\.activeSlot\]\?\.targetName \?\? null : null/)
     assert.match(app, /const followedTarget = useHeldWhilePointer\(focusedTarget\)/)
     assert.match(app, /const followedWidgetTurns = useSessionWidgetTurns\(followedTarget\)/)
     assert.match(app, /resolveStageModel\(\{[\s\S]*?target: followedTarget/)

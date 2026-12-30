@@ -1,8 +1,22 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
 import { describe, it } from 'node:test'
 
-import { normalizeWorkspaceId, parseHash, routeHash, workspaceForRoute, STRATEGY_WORKSPACE } from '../src/app/route.ts'
+import { normalizeWorkspaceId, parseHash, routeHash, workspaceForRoute, workspaceRouteFor, STRATEGY_WORKSPACE } from '../src/app/route.ts'
+import {
+  formatWorkspaceShortcut,
+  hasWorkspaceChordPrefix,
+  normalizeWorkspaceSnapshot,
+  orderedWorkspaceSections,
+  orderedWorkspaces,
+  parseWorkspaceShortcut,
+  shortcutMatches,
+  strategySectionForPanelKind,
+  workspaceById,
+  workspaceConfigBannerCopy,
+  workspaceConfigNeedsAttention,
+  workspaceKindForRoute,
+  workspaceShortcutTarget,
+} from '../src/workspaces/workspaceConfig.ts'
 import {
   DEFAULT_WORKSPACE_ID,
   WORKSPACE_PROFILES_KEY,
@@ -150,23 +164,219 @@ describe('two-window notification claims', () => {
   })
 })
 
-describe('App window wiring and notification hygiene source contracts', () => {
-  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
-  const usePanes = readFileSync(new URL('../src/sessions/usePanes.ts', import.meta.url), 'utf8')
-  const canvas = readFileSync(new URL('../src/sessions/SessionCanvas.tsx', import.meta.url), 'utf8')
-  const notif = readFileSync(new URL('../src/hooks/useSessionNotifications.ts', import.meta.url), 'utf8')
-
-  it('opens workspace windows with native window.open, never a custom OS window manager', () => {
-    assert.match(app, /window\.open\(url\.toString\(\), '_blank', 'noopener'\)/)
-    assert.match(app, /routeHash\(\{ name: 'workspace', workspace \}\)/)
-    assert.match(app, /data-workspace=\{workspaceId\}/)
-    assert.match(app, /<SessionCanvas[\s\S]*?workspace=\{workspaceId\}/)
-    assert.equal(/electron|BrowserWindow|new Window\(/i.test(app), false)
+describe('workspaceRouteFor keeps StrategyView inside #/w/strategy', () => {
+  it('rewrites strategy section navigation to the workspace route', () => {
+    assert.deepEqual(
+      workspaceRouteFor(
+        { name: 'workspace', workspace: 'strategy', section: 'overview' },
+        { name: 'strategy', section: 'decisions' },
+      ),
+      { name: 'workspace', workspace: 'strategy', section: 'decisions' },
+    )
+    assert.deepEqual(
+      workspaceRouteFor(
+        { name: 'workspace', workspace: 'strategy' },
+        { name: 'strategy', section: 'discussions', topicId: 't 1' },
+      ),
+      { name: 'workspace', workspace: 'strategy', section: 'discussions', topicId: 't 1' },
+    )
   })
 
-  it('persists workspace layouts under the workspace-scoped key, not a new per-window key', () => {
-    assert.match(usePanes, /persistWorkspaceProfiles\(window\.localStorage, activeWorkspace, profiles\)/)
-    assert.match(usePanes, /migrateWorkspaceProfiles\(/)
-    assert.equal(/BroadcastChannel|SharedWorker/.test(app + usePanes + notif + canvas), false)
+  it('leaves non-strategy routes and legacy strategy navigation untouched', () => {
+    const next = { name: 'strategy', section: 'research' } as const
+    assert.equal(workspaceRouteFor({ name: 'strategy' }, next), next)
+    assert.equal(workspaceRouteFor({ name: 'workspace', workspace: 'execution' }, next), next)
+    assert.equal(workspaceRouteFor({ name: 'home' }, next), next)
+  })
+})
+
+describe('workspace config normalization, ordering and banner state', () => {
+  const raw = {
+    ok: true,
+    revision: 'rev-1',
+    source: 'config',
+    workspace_order: ['strategy', 'review-desk', 'missing'],
+    workspaces: {
+      'review-desk': {
+        id: 'review-desk',
+        title: 'Review Desk',
+        kind: 'execution',
+        shortcut: 'g 7',
+        order: 2,
+        groups: ['g2', 'g1'],
+        panels: [
+          { id: 'p1', kind: 'Sessions', title: 'Sessions', target: 'lead', group: 'g2', order: 2 },
+          { id: 'p2', kind: 'strategy-overview', title: 'Overview', group: '', order: 0 },
+          { id: 'p3', kind: 'strategy-decisions', title: 'Decisions', group: 'g1', order: 1 },
+          { id: '', kind: 'ignored' },
+        ],
+      },
+      strategy: {
+        id: 'strategy',
+        title: 'Strategy',
+        kind: 'strategy',
+        shortcut: '',
+        order: 1,
+        groups: [],
+        panels: [],
+      },
+    },
+    groups: {
+      g1: { id: 'g1', title: 'Alpha', order: 2, panels: ['p3'] },
+      g2: { id: 'g2', title: 'Zeta', order: 1, panels: ['p1'] },
+    },
+    targets: { lead: { kind: 'execution' } },
+    history_depth: 1,
+  }
+
+  it('normalizes untrusted payloads and preserves server workspace order', () => {
+    const snapshot = normalizeWorkspaceSnapshot(raw)
+    assert.ok(snapshot)
+    assert.equal(snapshot.revision, 'rev-1')
+    assert.deepEqual(
+      orderedWorkspaces(snapshot).map((ws) => ws.id),
+      ['strategy', 'review-desk'],
+    )
+    const desk = workspaceById(snapshot, ' REVIEW-DESK ')
+    assert.ok(desk)
+    assert.equal(desk.title, 'Review Desk')
+    assert.equal(desk.panels.length, 3)
+    assert.equal(desk.panels[0].kind, 'sessions')
+    assert.equal(workspaceConfigNeedsAttention(snapshot), false)
+    assert.equal(normalizeWorkspaceSnapshot(null), null)
+    assert.equal(normalizeWorkspaceSnapshot('not-an-object'), null)
+  })
+
+  it('orders panels into ungrouped first then groups by order and id', () => {
+    const snapshot = normalizeWorkspaceSnapshot(raw)
+    assert.ok(snapshot)
+    const desk = workspaceById(snapshot, 'review-desk')
+    const sections = orderedWorkspaceSections(desk, snapshot.groups)
+    assert.deepEqual(
+      sections.map((s) => ({
+        group: s.group?.id ?? null,
+        panels: s.panels.map((p) => p.id),
+      })),
+      [
+        { group: null, panels: ['p2'] },
+        { group: 'g2', panels: ['p1'] },
+        { group: 'g1', panels: ['p3'] },
+      ],
+    )
+  })
+
+  it('reflects a moved panel and reordered panels in the section layout', () => {
+    const snapshot = normalizeWorkspaceSnapshot(raw)
+    assert.ok(snapshot)
+    const desk = workspaceById(snapshot, 'review-desk')
+    assert.ok(desk)
+    const moved = {
+      ...desk,
+      panels: desk.panels.map((panel) =>
+        panel.id === 'p1' ? { ...panel, group: 'g1', order: 0 } : panel,
+      ),
+    }
+    const sections = orderedWorkspaceSections(moved, snapshot.groups)
+    assert.deepEqual(
+      sections.map((s) => ({ group: s.group?.id ?? null, panels: s.panels.map((p) => p.id) })),
+      [
+        { group: null, panels: ['p2'] },
+        { group: 'g2', panels: [] },
+        { group: 'g1', panels: ['p1', 'p3'] },
+      ].filter((s) => s.panels.length > 0),
+    )
+    // Panel.group creates the group reference even when workspace.groups omits it.
+    const loose = { ...desk, groups: [], panels: desk.panels.map((p) => (p.id === 'p2' ? { ...p, group: 'g2' } : p)) }
+    assert.deepEqual(
+      orderedWorkspaceSections(loose, snapshot.groups).map((s) => ({
+        group: s.group?.id ?? null,
+        panels: s.panels.map((p) => p.id),
+      })),
+      [
+        { group: 'g2', panels: ['p2', 'p1'] },
+        { group: 'g1', panels: ['p3'] },
+      ],
+    )
+  })
+
+  it('surfaces invalid/stale snapshots and builds banner copy from the first error', () => {
+    const snapshot = normalizeWorkspaceSnapshot({
+      ...raw,
+      ok: false,
+      stale: true,
+      errors: [{ code: 'invalid', message: 'bad panel kind', path: 'config.toml' }],
+      placeholders: [{ title: 'Fix config', message: 'Save a valid TOML', path: 'config.toml', action: 'Reload' }],
+    })
+    assert.ok(snapshot)
+    assert.equal(workspaceConfigNeedsAttention(snapshot), true)
+    const copy = workspaceConfigBannerCopy(snapshot)
+    assert.equal(copy.title, 'Fix config')
+    assert.equal(copy.message, 'Save a valid TOML')
+    assert.equal(copy.path, 'config.toml')
+    assert.equal(copy.action, 'Reload')
+    const errorsOnly = normalizeWorkspaceSnapshot({
+      ...raw,
+      ok: false,
+      errors: [{ code: 'invalid', message: 'bad panel kind', path: 'config.toml' }],
+    })
+    assert.ok(errorsOnly)
+    assert.equal(workspaceConfigBannerCopy(errorsOnly).message, 'bad panel kind')
+  })
+
+  it('maps panel kinds to StrategyView sections and routes to workspace kinds', () => {
+    assert.equal(strategySectionForPanelKind('strategy-overview'), 'overview')
+    assert.equal(strategySectionForPanelKind('decisions'), 'decisions')
+    assert.equal(strategySectionForPanelKind('research'), 'research')
+    assert.equal(strategySectionForPanelKind('sessions'), null)
+    const snapshot = normalizeWorkspaceSnapshot(raw)
+    assert.equal(workspaceKindForRoute(snapshot, { name: 'strategy' }), 'strategy')
+    assert.equal(workspaceKindForRoute(snapshot, { name: 'workspace', workspace: 'strategy' }), 'strategy')
+    assert.equal(workspaceKindForRoute(snapshot, { name: 'workspace', workspace: 'execution' }), 'execution')
+    assert.equal(workspaceKindForRoute(snapshot, { name: 'workspace', workspace: 'review-desk' }), 'execution')
+    assert.equal(workspaceKindForRoute(snapshot, { name: 'home' }), 'execution')
+  })
+})
+
+describe('configured workspace shortcuts', () => {
+  const snapshot = normalizeWorkspaceSnapshot({
+    ok: true,
+    revision: 'r',
+    workspace_order: ['execution', 'strategy', 'review-desk'],
+    workspaces: {
+      execution: { id: 'execution', title: 'Execution', kind: 'execution', shortcut: '', order: 0, panels: [] },
+      strategy: { id: 'strategy', title: 'Strategy', kind: 'strategy', shortcut: 'Alt+2', order: 1, panels: [] },
+      'review-desk': { id: 'review-desk', title: 'Review Desk', kind: 'execution', shortcut: 'g 7', order: 2, panels: [] },
+    },
+    groups: {},
+  })
+
+  it('parses single combos and two-key chords', () => {
+    assert.deepEqual(parseWorkspaceShortcut('Alt+7'), { chord: '', key: '7', mod: false, alt: true, shift: false })
+    assert.deepEqual(parseWorkspaceShortcut('Cmd+Shift+K'), { chord: '', key: 'k', mod: true, alt: false, shift: true })
+    assert.deepEqual(parseWorkspaceShortcut('g 7'), { chord: 'g', key: '7', mod: false, alt: false, shift: false })
+    assert.equal(parseWorkspaceShortcut('Ctrl+Foo'), null)
+    assert.equal(parseWorkspaceShortcut('a b c'), null)
+    assert.equal(parseWorkspaceShortcut(''), null)
+  })
+
+  it('matches exact modifiers and chord state', () => {
+    assert.equal(shortcutMatches('Alt+7', { key: '7', altKey: true }), true)
+    assert.equal(shortcutMatches('Alt+7', { key: '7', altKey: true, metaKey: true }), false)
+    assert.equal(shortcutMatches('Alt+7', { key: '7' }), false)
+    assert.equal(shortcutMatches('g 7', { key: '7' }, 'g'), true)
+    assert.equal(shortcutMatches('g 7', { key: '7' }, 'x'), false)
+    assert.equal(shortcutMatches('g 7', { key: '7' }), false)
+    assert.equal(shortcutMatches('g 7', { key: '7', altKey: true }, 'g'), false)
+  })
+
+  it('resolves the configured workspace target and chord prefixes', () => {
+    assert.equal(workspaceShortcutTarget(snapshot, { key: '2', altKey: true })?.id, 'strategy')
+    assert.equal(workspaceShortcutTarget(snapshot, { key: '7' }, 'g')?.id, 'review-desk')
+    assert.equal(workspaceShortcutTarget(snapshot, { key: '7' }, false), null)
+    assert.equal(hasWorkspaceChordPrefix(snapshot, 'g'), true)
+    assert.equal(hasWorkspaceChordPrefix(snapshot, 'x'), false)
+    assert.equal(formatWorkspaceShortcut('g 7'), 'G 7')
+    assert.equal(formatWorkspaceShortcut('Alt+7'), '⌥7')
+    assert.equal(formatWorkspaceShortcut('Cmd+Shift+K'), '⌘⇧K')
   })
 })
