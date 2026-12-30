@@ -4,7 +4,7 @@ import type { WorkspaceSnapshotResponse } from '../types'
 import { normalizeWorkspaceSnapshot } from '../workspaces/workspaceConfig'
 
 /** Poll cadence for live workspace config (the target is a valid save reflected <=5s). */
-export const WORKSPACE_POLL_MS = 4000
+export const WORKSPACE_POLL_MS = 2000
 
 export interface WorkspaceActionResult {
   ok: boolean

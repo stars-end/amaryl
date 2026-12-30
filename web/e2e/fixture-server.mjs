@@ -49,6 +49,9 @@
  *   POST /__fixture/session-media[&mode=<paged|404|503>&kinds=<all|image>|off=1]  switch the Session Media fixtures on (off through `/__fixture/reset`; `kinds=image` is an images-only index): the `sable-ridge` OpenCode lead's reply then carries a Mermaid diagram and an inline image, and its asset index serves two pages (24 + 9 rows) whose bytes the content route answers; `404` / `503` make the index an `available: false` page with that status, as Amaryl's proxy answers an OpenCode server with no media index. GET /__fixture/session-media-hits lists the asset bytes served since the switch.
  *   POST /__fixture/strategy-destination[&mode=<populated|unknown|mismatch|stale|unbound|unavailable|empty>][&off=1]  switch the read-only Strategy destination fixture on (off through `/__fixture/reset`): `/api/strategy/overview` then serves three synthetic homes (domain-alpha/beta/gamma) and six permanent participants with pairing states, historical authorship and preference caveats; the modes cover unknown, mismatch, stale, unbound, unavailable and empty overviews
  *   POST /__fixture/strategy[&mode=<default|empty|ambiguous|unavailable>][&new=1|&later=1|&mismatch=1|&live=1][&bump=1][&slow=<id>&delay=<ms>][&fail=<id>][&off=1]  switch the synthetic strategy fixture on (off through `/__fixture/reset`): /api/board carries three synthetic strategy homes, retained topics (including closed and deferred records), a shared discussion linked to all three homes, and related decision links are served from /api/detail; `new=1` adds a new deferred contribution for the refresh gate, `later=1` adds a later discussion comment for the in-topic refresh gate, `mismatch=1` adds a synthesis whose THROUGH exceeds the prior comments, `live=1` puts the shared topic in all_issues with a stable revision timestamp and `bump=1` advances it and broadcasts `board_changed`, `slow=<id>&delay=<ms>` delays one detail read, `fail=<id>` makes one detail read answer 500, and the other modes cover empty, duplicate/ambiguous and unavailable states
+ *   GET /api/workspaces + POST /api/workspaces/reload|undo  declarative workspace config fixture: two built-ins (execution, strategy); POST /__fixture/workspaces?action=<reset|configure|reorder|move|invalid|fix> adds five synthetic custom workspaces (seven total, with shortcuts and groups), reorders groups/panels, moves a panel between groups, simulates an invalid save with a placeholder banner, or fixes it; undo/reload honour expected_revision and answer 409 when stale
+ *   POST /__fixture/kind-guard[&off=1]  make /api/deliver and /api/focus-session answer 403 with a strategy-target refusal message, so the execution kind-guard UX can be gated (off through /__fixture/reset or ?off=1)
+ *   POST /__fixture/session-event  broadcast one `session_event` SSE (source, target_name, label, session_id, kind, summary, at, turn_id) to every /api/events subscriber, for the two-window notification dedupe gate
  */
 import { createHash } from 'node:crypto'
 import { deflateSync } from 'node:zlib'
@@ -537,6 +540,12 @@ const liveQueue = () => ({
 
 function broadcastQueue() {
   const payload = `event: queue_changed\ndata: ${JSON.stringify(liveQueue())}\n\n`
+  for (const res of sseClients) res.write(payload)
+}
+
+/** Push one `session_event` to every open /api/events stream (two-window notification gate). */
+function broadcastSessionEvent(event) {
+  const payload = `event: session_event\ndata: ${JSON.stringify(event)}\n\n`
   for (const res of sseClients) res.write(payload)
 }
 
@@ -4248,8 +4257,47 @@ function configureWorkspaceFixture() {
       groups: [],
       panels: [{ id: 'ops-overview', kind: 'strategy-overview', title: 'Ops Overview', target: '', group: '', order: 0 }],
     },
+    'research-lab': {
+      id: 'research-lab',
+      title: 'Research Lab',
+      kind: 'strategy',
+      shortcut: 'g 9',
+      order: 4,
+      groups: [],
+      panels: [
+        { id: 'lab-overview', kind: 'strategy-overview', title: 'Overview', target: '', group: '', order: 0 },
+        { id: 'lab-research', kind: 'strategy-research', title: 'Research', target: '', group: '', order: 1 },
+      ],
+    },
+    'review-queue': {
+      id: 'review-queue',
+      title: 'Review Queue',
+      kind: 'execution',
+      shortcut: 'Alt+9',
+      order: 5,
+      groups: [],
+      panels: [{ id: 'queue-sessions', kind: 'sessions', title: 'Sessions', target: '', group: '', order: 0 }],
+    },
+    'ops-notes': {
+      id: 'ops-notes',
+      title: 'Ops Notes',
+      kind: 'strategy',
+      shortcut: 'Alt+8',
+      order: 6,
+      groups: [],
+      panels: [{ id: 'notes-overview', kind: 'strategy-overview', title: 'Ops Notes', target: '', group: '', order: 0 }],
+    },
   }
-  workspaceFixture.workspaceOrder = ['execution', 'strategy', 'review-desk', 'ops-desk']
+  // Seven workspaces in total: the two built-ins plus five config-driven ones.
+  workspaceFixture.workspaceOrder = [
+    'execution',
+    'strategy',
+    'review-desk',
+    'ops-desk',
+    'research-lab',
+    'review-queue',
+    'ops-notes',
+  ]
   workspaceFixture.groups = {
     alpha: { id: 'alpha', title: 'Alpha', order: 1, panels: ['overview', 'decisions'] },
     beta: { id: 'beta', title: 'Beta', order: 2, panels: ['research'] },
@@ -4781,7 +4829,10 @@ const server = createServer(async (req, res) => {
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache': 'no-cache', connection: 'keep-alive' })
       res.write(`event: snapshot\ndata: ${JSON.stringify(snapshot(target))}\n\n`)
       s.clients.add(res)
-      req.on('close', () => s.clients.delete(res))
+      req.on('close', () => {
+        s.clients.delete(res)
+        res.end()
+      })
       return undefined
     }
     const g = /^\/api\/agy\/sessions\/([^/]+)$/.exec(p)
@@ -5250,6 +5301,22 @@ const server = createServer(async (req, res) => {
         return json(res, { ok: false, detail: 'unknown workspace fixture action' }, 400)
       }
       return json(res, { ok: true, action, snapshot: workspaceSnapshotNow() })
+    }
+    if (p === '/__fixture/session-event') {
+      if (req.method !== 'POST') return json(res, { detail: 'Method Not Allowed' }, 405)
+      const body = await readJson(req)
+      const event = {
+        source: typeof body?.source === 'string' ? body.source : 'agy',
+        target_name: typeof body?.target_name === 'string' ? body.target_name : 'quill-ferry:agy',
+        label: typeof body?.label === 'string' ? body.label : 'Quill Ferry',
+        session_id: typeof body?.session_id === 'string' ? body.session_id : 'ses_quill_ferry_agy',
+        kind: typeof body?.kind === 'string' ? body.kind : 'turn_complete',
+        summary: typeof body?.summary === 'string' ? body.summary : 'Fixture turn finished.',
+        at: typeof body?.at === 'string' ? body.at : new Date().toISOString(),
+        turn_id: typeof body?.turn_id === 'string' ? body.turn_id : `fx-turn-${Date.now()}`,
+      }
+      broadcastSessionEvent(event)
+      return json(res, { ok: true, event })
     }
     if (p === '/__fixture/kind-guard') {
       if (url.searchParams.get('off') === '1') kindGuardFixture.on = false

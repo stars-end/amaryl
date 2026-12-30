@@ -97,7 +97,57 @@ interface NotificationClaim {
  * and chime. Uses a plain localStorage map rather than a BroadcastChannel: no
  * live channel is needed for a one-shot claim, and the TTL keeps it self-healing
  * if a window closes before acknowledging.
+ *
+ * localStorage is cached per renderer process, so two tabs receiving the same
+ * SSE frame in the same tick can both read the old map and both deliver. The
+ * async claim below serializes across windows with a Web Lock named after the
+ * tag and holds it for the claim TTL (released automatically if the window
+ * closes); the synchronous storage claim remains the fallback for origins
+ * without Web Locks.
  */
+export async function claimNotificationDeliveryAsync(
+  tag: string,
+  nowMs: number,
+  storage: StorageLike | null,
+  ownerId: string,
+  ttlMs: number = NOTIFY_CLAIM_TTL_MS,
+): Promise<boolean> {
+  if (!tag || !ownerId) return true
+  const locks =
+    typeof navigator !== 'undefined'
+      ? (navigator as Navigator & { locks?: LockManager }).locks
+      : undefined
+  if (locks && typeof locks.request === 'function') {
+    try {
+      return await new Promise<boolean>((resolve) => {
+        let settled = false
+        const finish = (value: boolean) => {
+          if (settled) return
+          settled = true
+          resolve(value)
+        }
+        void locks
+          .request(`amaryl-notify:${tag}`, { ifAvailable: true }, (lock) => {
+            if (!lock) {
+              finish(false)
+              return
+            }
+            finish(true)
+            return new Promise<void>((release) => {
+              setTimeout(release, Math.max(0, ttlMs))
+            })
+          })
+          .catch(() => {
+            finish(claimNotificationDelivery(tag, nowMs, storage, ownerId, ttlMs))
+          })
+      })
+    } catch {
+      /* fall through to the storage claim */
+    }
+  }
+  return claimNotificationDelivery(tag, nowMs, storage, ownerId, ttlMs)
+}
+
 export function claimNotificationDelivery(
   tag: string,
   nowMs: number,

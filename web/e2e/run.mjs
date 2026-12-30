@@ -35,8 +35,11 @@
  * closed/deferred topics, linked decisions via the existing detail, the Strategy only filter,
  * refresh discovery, and empty/duplicate/ambiguous/unavailable states), then the read-only
  * Strategy destination (#/strategy routes, sidebar/tab-bar/palette/chord navigation, overview
- * pairing states, read-only checks and screenshots), against the built
- * `amaryl/web_dist`, stop the backend.
+ * pairing states, read-only checks and screenshots), then multi-window workspaces
+ * (two windows sharing storage and one SSE stream with deduped notifications and no
+ * focus theft, palette window actions, live config save/reorder/move/placeholder
+ * banner with measured timings, kind-guard 403 refusal UX, and screenshots), against
+ * the built `amaryl/web_dist`, stop the backend.
  *
  *   env: SHOTS_DIR   write the review PNGs here (CI artifact), default: none
  *        EVALS_SHOTS_DIR   write Model Evals review PNGs here (CI artifact), default: none
@@ -142,6 +145,8 @@ const SPECS = [
   // Appended last so every earlier spec keeps its CI shard.
   'workObligations.e2e.mjs',
   'strategyDestination.e2e.mjs',
+  // Appended last so every earlier spec keeps its CI shard.
+  'workspaces.e2e.mjs',
 ]
 for (const spec of shard(SPECS)) {
   console.log(`\n== ${spec} ==`)
