@@ -432,7 +432,7 @@ follow-up) owns the registry and resolution:
 | `review-ping` (AGY targets) | Short-circuits directly to `amaryl-acp.sock` `POST /sessions/{target}/prompt` with `steer=false` by default, idempotency key, `source_target`, cooldown, and `source=review-ping`; bypasses Amaryl web UI. | A strategy target on the shared ACP daemon/socket is addressable by review-ping. Strategy targets must not be registered on the execution daemon or socket. |
 | `worker-stall` | Operates on OpenCode worker sessions via Beads metadata/`worker_session`, interrupts/archives sessions, and wakes leads through answer-deliver. | Attaching strategy to a worker session exposes it to interrupt/archive and worker metadata. Strategy sessions must never carry worker metadata or attach to worker sessions. |
 | `acp_daemon` schedules | Durable schedules in `acp-queue.sqlite`; firing delivers through `mgr.send_prompt` or `OpenCodeLeadDeliverer`, bypassing Amaryl web UI; target must be registered. | Registering a strategy target on the execution daemon makes it schedule-addressable. Strategy sessions must not be registered targets and must not use the execution schedule DB. |
-| `gh` merge guard / chair map | ACP launch env sets `AMARYL_AGY_ACP=1` and `AMARYL_AGY_CHAIR_MAP`; the `gh` shim refuses `gh pr merge`/`ready`/merge-queue mutations when the canonical cwd maps to a product `*:agy` chair (`cos:agy` excluded; `AMARYL_AGY_MERGE_OWNERSHIP_OVERRIDE=1` lifts). | A strategy session launched with this env/cwd could gain or be misclassified by merge-ownership authority. Strategy launch env must omit `AMARYL_AGY_ACP`/chair map/`gh` shim, and its workspace must not resolve to a product chair cwd. |
+| `gh` merge guard / chair map | ACP launch env sets `AMARYL_AGY_ACP=1` and `AMARYL_AGY_CHAIR_MAP`; the `gh` shim refuses `gh pr merge`/`ready`/merge-queue mutations when the canonical cwd maps to a product `*:agy` chair (a configured exempt non-product chair is excluded; `AMARYL_AGY_MERGE_OWNERSHIP_OVERRIDE=1` lifts). | A strategy session launched with this env/cwd could gain or be misclassified by merge-ownership authority. Strategy launch env must omit `AMARYL_AGY_ACP`/chair map/`gh` shim, and its workspace must not resolve to a product chair cwd. |
 | Execution pins / lead metadata | Web session pins (`<name>=ses_...`), lead configs, target registries, and worker metadata drive delivery and UI discovery. | Strategy handles/sessions must never be written into pins, leads, `agy_targets`, worker metadata, or schedule targets. |
 
 **The four isolation guarantees required for managed strategy sessions.**
@@ -456,8 +456,8 @@ follow-up) owns the registry and resolution:
    workspace paths, account labels, host names, and filesystem paths never cross the
    boundary.
 
-**Boundary readback note.** The lead-side boundary readback was not retrievable from this
-environment, so the routing audit above was reconstructed from the checked-in code
+**Boundary readback note.** The boundary readback from the lead skill plane was not
+retrievable from this environment, so the routing audit above was reconstructed from the checked-in code
 (`review-ping`, `worker-stall`, `amaryl/acp_daemon.py`, `amaryl/acp_client.py`,
 `amaryl/agy_acp.py`, `amaryl/opencode_native.py`, `amaryl/web/server.py`). The four
 guarantees must be reconciled with that readback before implementation.
@@ -585,7 +585,7 @@ with no execution authority and no shared runtime state with execution/leads/wor
    owns the transcript until teardown. If participants need a durable record, it must use
    the existing strategy marker/opaque-ref contract, not a new memory tier.
 4. **Boundary readback reconciliation.** Reconcile the four isolation guarantees with the
-   lead-side boundary readback before coding.
+   boundary readback from the lead skill plane before coding.
 
 ## 10. Verification, limitations, and evidence index
 
