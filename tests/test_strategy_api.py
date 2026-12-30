@@ -822,6 +822,32 @@ if cmd == "participants" and len(args) >= 2 and args[1] == "fx-topic-sanitize":
         "root_ref": ROOT_REF,
     })
 
+if cmd == "resume" and len(args) >= 2 and args[1] == "fx-topic-shapes":
+    out({
+        "target": {
+            "id": "fx-topic-shapes",
+            "kind": "topic",
+            "title": "Shapes topic title",
+            "status": "open",
+            "labels": ["strategy-topic"],
+        },
+        "alias": "fx-topic-shapes-alias",
+        "domain": "domain-alpha",
+        "revision": 12,
+        "captures": [],
+        "syntheses": [],
+    })
+
+if cmd == "participants" and len(args) >= 2 and args[1] == "fx-topic-shapes":
+    out({
+        "participants": [],
+        "rounds": [],
+        "memberships": [],
+        "invitations": [],
+        "invitation_state": None,
+        "root_ref": ROOT_REF,
+    })
+
 OBLIGATION_ALPHA = {
     "source": "round",
     "kind": "round_first_take",
@@ -952,6 +978,149 @@ if cmd == "catchup" and len(args) >= 2:
     checkpoint = None
     if "--checkpoint" in args:
         checkpoint = int(args[args.index("--checkpoint") + 1])
+    if args[1] == "fx-topic-shapes":
+        out({
+            "projection": "catchup",
+            "projection_schema": "strategy-forum-projection-v1",
+            "read_only": True,
+            "non_dispatching": True,
+            "zero_inference": True,
+            "source": {"owner": "beads", "record": "fx-topic-shapes", "revision": 12},
+            "revision": 12,
+            "checkpoint": checkpoint if checkpoint is not None else 10,
+            "explicit_checkpoint": checkpoint,
+            "review_checkpoint": {
+                "acknowledged": False,
+                "effective": 9 if checkpoint is not None else None,
+                "explicit": checkpoint is not None,
+                "read_only": True,
+                "requested": checkpoint,
+                "revision": 8 if checkpoint is not None else None,
+                "source": "argument" if checkpoint is not None else "none",
+            },
+            "original_question": "Should helper aliases merge?",
+            "current_synthesis": {
+                "synthesis_key": "syn-shapes",
+                "summary": "Shape synthesis",
+                "through": 11,
+                "actor": "role-alpha",
+                "model": "model-alpha",
+            },
+            "through_revision": 11,
+            "revisions_since_checkpoint": [],
+            "new_history": [
+                {"revision": 12, "kind": "capture", "role": "role-alpha", "summary": "New history row"}
+            ],
+            "captures_since_checkpoint": [],
+            "new_captures": [
+                {
+                    "capture_key": "cap-shapes-new",
+                    "role": "role-alpha",
+                    "actor": "actor-alpha",
+                    "model": "model-alpha",
+                    "take": "follow_up",
+                    "provenance": "direct",
+                    "position": "amend",
+                    "summary": "New capture row",
+                }
+            ],
+            "syntheses_since_checkpoint": [],
+            "new_syntheses": [
+                {
+                    "synthesis_key": "syn-shapes-new",
+                    "summary": "New synthesis row",
+                    "through": 12,
+                    "actor": "role-alpha",
+                    "model": "model-alpha",
+                }
+            ],
+            "dissent": [],
+            "disagreements": [],
+            "calls_for_evidence": [],
+            "evidence_calls": [
+                {
+                    "text": "Provide shape evidence",
+                    "evidence": ["shape evidence one"],
+                    "kind": "call_for_evidence",
+                    "role": "role-alpha",
+                    "round_key": "round-shapes",
+                    "key": "call-shapes-1",
+                    "revision": 11,
+                    "source": "capture",
+                    "actor": "actor-alpha",
+                    "model": "model-alpha",
+                }
+            ],
+            "obligations": [],
+            "unanswered_obligations": [],
+            "outstanding_obligations": [dict(OBLIGATION_ALPHA)],
+            "role_obligations": [],
+            "unanswered_role_obligations": [],
+            "missing_roles": [],
+            "missing_slots": [],
+            "role_states": [
+                {
+                    "role": "role-" + name,
+                    "display": name.capitalize() + " Lead",
+                    "slot": name + "-slot",
+                    "agent": "agent-" + name,
+                    "harness": "harness-" + name,
+                    "state": "none",
+                    "eligible": True,
+                    "joined": True,
+                    "has_reply": name != "beta",
+                    "joined_no_answer": name == "beta",
+                    "bound": True,
+                    "ambiguous": False,
+                    "missing": False,
+                    "owed_reply": False,
+                    "outstanding": False,
+                    "checkpoint": 7,
+                    "topic": None,
+                    "topic_alias": None,
+                    "membership": {
+                        "state": "joined",
+                        "role": "role-" + name,
+                        "topic": None,
+                        "checkpoint": 7,
+                        "revision": 9,
+                    },
+                }
+                for name in ("alpha", "beta", "gamma", "delta", "epsilon", "zeta")
+            ],
+            "authoritative_decisions": [],
+            "decision_references": [
+                {
+                    "id": "XD-SHAPES-1",
+                    "title": "Decision reference one",
+                    "status": "accepted",
+                    "label": "XD-SHAPES-1",
+                }
+            ],
+            "authority_references": [
+                {
+                    "id": "XD-SHAPES-2",
+                    "title": "Authority reference two",
+                    "status": "accepted",
+                    "label": "XD-SHAPES-2",
+                }
+            ],
+            "linked_outcomes": [],
+            "implementation_outcomes": [],
+            "experiment_outcomes": [],
+            "post_synthesis_changes": False,
+            "late_corrections": [],
+            "flags": {"read_only": True, "non_dispatching": True},
+            "state": {
+                "review_checkpoint": {
+                    "acknowledged": False,
+                    "effective": None,
+                    "revision": None,
+                    "requested": None,
+                },
+                "outstanding_obligations": [],
+            },
+        })
     if args[1] == "fx-topic-alpha":
         stale = checkpoint is not None and checkpoint > 7
         out({
@@ -1145,6 +1314,38 @@ if cmd == "obligations":
             "flags": {"missing_obligations": True, "missing_roles": ["role-beta"], "missing_slots": ["beta"], "read_only": True, "non_dispatching": True},
             "root_ref": ROOT_REF,
         })
+    if len(args) >= 2 and args[1] == "fx-topic-shapes":
+        out({
+            "projection": "obligations",
+            "read_only": True,
+            "non_dispatching": True,
+            "zero_inference": True,
+            "topics": [],
+            "obligations": [dict(OBLIGATION_ALPHA)],
+            "unanswered_obligations": [],
+            "outstanding_obligations": [dict(OBLIGATION_ALPHA)],
+            "missing_roles": [],
+            "missing_slots": [],
+            "role_obligations": [],
+            "unanswered_role_obligations": [],
+            "role_states": [
+                {
+                    "role": "role-" + name,
+                    "slot": name + "-slot",
+                    "topic": "fx-topic-shapes",
+                    "topic_alias": "fx-topic-shapes-alias",
+                    "state": "owed_reply" if name == "beta" else "complete",
+                    "owed_reply": name == "beta",
+                    "outstanding": name == "beta",
+                    "obligations": [dict(OBLIGATION_ALPHA)] if name == "alpha" else [],
+                    "unanswered_obligations": [],
+                    "outstanding_obligations": [dict(OBLIGATION_BETA)] if name == "beta" else [],
+                }
+                for name in ("alpha", "beta", "gamma", "delta", "epsilon", "zeta")
+            ],
+            "state": {},
+            "flags": {"read_only": True, "non_dispatching": True},
+        })
     out({
         "projection": "obligations",
         "read_only": True,
@@ -1202,9 +1403,9 @@ if cmd == "collaborator":
             ],
             "evidence": ["Alpha evidence one", {"summary": "Alpha evidence two", "ref": ROOT_REF}],
             "obligations": [dict(OBLIGATION_ALPHA)],
-            "open_obligations": [dict(OBLIGATION_ALPHA)],
+            "open_obligations": [],
             "outstanding_obligations": [dict(OBLIGATION_ALPHA)],
-            "unanswered_obligations": [dict(OBLIGATION_ALPHA)],
+            "unanswered_obligations": [dict(OBLIGATION_BETA)],
             "open_questions": ["Which alpha constraint matters most?"],
             "history_count": 2,
             "replaced_count": 1,
@@ -2466,6 +2667,7 @@ def test_forum_projection_and_collaborators_payload(tmp_path: Path, fake_helper:
     assert len(alpha["evidence"]) == 2
     assert alpha["open_obligations"][0]["role"] == "role-alpha"
     assert alpha["open_obligations"][0]["outstanding"] is True
+    assert {row["role"] for row in alpha["open_obligations"]} == {"role-alpha", "role-beta"}
     assert "Which alpha constraint matters most?" in alpha["open_questions"]
 
     # Capability is never inferred from app/alias/harness: OpenCode Desktop remains board-only.
@@ -2563,6 +2765,77 @@ def test_forum_projection_and_collaborators_payload(tmp_path: Path, fake_helper:
     assert stale_forum["cursor"]["stale"] is True
     assert stale_forum["flags"]["stale_cursor"] is True
     assert stale_forum["state_hash"] == forum["state_hash"]
+
+
+def test_forum_projection_merges_helper_alias_lists_and_role_states(
+    tmp_path: Path, fake_helper: Path
+) -> None:
+    client = _client(tmp_path, helper_cmd=[str(fake_helper)])
+
+    overview = client.get("/api/strategy/overview")
+    assert overview.status_code == 200
+    collaborators = {entry["role"]: entry for entry in overview.json()["collaborators"]}
+    alpha_open = collaborators["role-alpha"]["open_obligations"]
+    assert len(alpha_open) == 2
+    assert {row["role"] for row in alpha_open} == {"role-alpha", "role-beta"}
+
+    response = client.get("/api/strategy/topics/fx-topic-shapes", params={"since_revision": 10})
+    assert response.status_code == 200
+    body = response.json()
+    forum = body["forum"]
+    assert forum["available"] is True
+    assert forum["review_checkpoint"] == 9
+    assert forum["state"]["review_checkpoint"] == 9
+    assert [row["role"] for row in forum["role_states"]] == [
+        "role-alpha",
+        "role-beta",
+        "role-gamma",
+        "role-delta",
+        "role-epsilon",
+        "role-zeta",
+    ]
+    for row in forum["role_states"]:
+        assert row["topic"] == "fx-topic-shapes"
+        assert row["topic_alias"] == "fx-topic-shapes-alias"
+        assert row["display"].endswith(" Lead")
+        assert row["agent"].startswith("agent-")
+        assert row["harness"].startswith("harness-")
+        assert row["checkpoint"] == 7
+        assert row["membership"]["checkpoint"] == 7
+        assert row["joined"] is True
+    beta = next(row for row in forum["role_states"] if row["role"] == "role-beta")
+    assert beta["state"] == "owed_reply"
+    assert beta["owed_reply"] is True
+    assert beta["outstanding"] is True
+    assert beta["joined_no_answer"] is True
+    assert len(beta["unanswered_obligations"]) == 1
+    assert beta["unanswered_obligations"][0]["role"] == "role-beta"
+    alpha = next(row for row in forum["role_states"] if row["role"] == "role-alpha")
+    assert alpha["state"] == "complete"
+    assert alpha["owed_reply"] is False
+    assert len(alpha["obligations"]) == 1
+    assert alpha["obligations"][0]["role"] == "role-alpha"
+
+    assert [item["text"] for item in forum["calls_for_evidence"]] == ["Provide shape evidence"]
+    assert len(forum["unanswered_obligations"]) == 1
+    assert forum["unanswered_obligations"][0]["role"] == "role-alpha"
+    assert forum["outstanding_obligations"] == forum["unanswered_obligations"]
+    assert [item["id"] for item in forum["authoritative_decisions"]] == [
+        "XD-SHAPES-1",
+        "XD-SHAPES-2",
+    ]
+    assert forum["decision_references"] == forum["authoritative_decisions"]
+    assert forum["authority_references"] == forum["authoritative_decisions"]
+    assert forum["revisions_since_checkpoint"][0]["summary"] == "New history row"
+    assert forum["captures_since_checkpoint"][0]["capture_key"] == "cap-shapes-new"
+    assert forum["syntheses_since_checkpoint"][0]["synthesis_key"] == "syn-shapes-new"
+    _assert_clean(json.dumps(body))
+
+    live = client.get("/api/strategy/topics/fx-topic-shapes")
+    assert live.status_code == 200
+    live_forum = live.json()["forum"]
+    assert live_forum["review_checkpoint"] is None
+    assert live_forum["state"]["review_checkpoint"] is None
 
 
 def test_forum_unavailable_fallback_keeps_topic(tmp_path: Path, fake_helper: Path) -> None:

@@ -2031,6 +2031,135 @@ def _merge_items(existing: list[dict[str, Any]], incoming: list[dict[str, Any]],
     return out
 
 
+OBLIGATION_KEY_FIELDS = ("topic", "source", "kind", "round_key", "role", "state")
+
+
+def _unique_items(items: list[Any]) -> list[Any]:
+    out: list[Any] = []
+    for item in items:
+        if item in (None, "", [], {}):
+            continue
+        if item not in out:
+            out.append(item)
+    return out
+
+
+def _collect_values(sections: list[dict[str, Any]], *keys: str) -> list[Any]:
+    values: list[Any] = []
+    for section in sections:
+        for key in keys:
+            value = _ci_get(section, key, default=_MISSING)
+            if value is _MISSING or value is None:
+                continue
+            values.append(value)
+    return values
+
+
+def _list_union(sections: list[dict[str, Any]], *keys: str) -> list[Any]:
+    out: list[Any] = []
+    for value in _collect_values(sections, *keys):
+        out.extend(_as_list(value))
+    return out
+
+
+def _text_union(sections: list[dict[str, Any]], *keys: str) -> list[Any]:
+    out: list[Any] = []
+    for value in _collect_values(sections, *keys):
+        for item in _normalize_text_items(value):
+            if item not in out:
+                out.append(item)
+    return out
+
+
+def _ref_union(sections: list[dict[str, Any]], *keys: str) -> list[Any]:
+    out: list[Any] = []
+    for value in _collect_values(sections, *keys):
+        out = _merge_ref_items(out, _normalize_ref_items(value))
+    return out
+
+
+def _obligation_union(sections: list[dict[str, Any]], *keys: str) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for value in _collect_values(sections, *keys):
+        for entry in _as_list(value):
+            item = _normalize_obligation(entry)
+            if item:
+                items.append(item)
+    return _merge_items([], items, OBLIGATION_KEY_FIELDS)
+
+
+def _review_checkpoint_value(value: Any) -> int | None:
+    if isinstance(value, dict):
+        for key in ("effective", "revision", "requested"):
+            parsed = _int_or_none(_ci_get(value, key))
+            if parsed is not None:
+                return parsed
+        return None
+    return _int_or_none(value)
+
+
+def _role_state_key(item: dict[str, Any]) -> tuple[str, str]:
+    role = str(item.get("role") or "").strip().lower()
+    if role:
+        return ("role", role)
+    slot = str(item.get("slot") or "").strip().lower()
+    if slot:
+        return ("slot", slot)
+    return ("display", str(item.get("display") or "").strip().lower())
+
+
+def _merge_role_states(
+    catchup_states: list[dict[str, Any]],
+    obligation_states: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    index: dict[tuple[str, str], int] = {}
+
+    def merge_into(base: dict[str, Any], incoming: dict[str, Any], *, obligations_side: bool) -> None:
+        for field, value in incoming.items():
+            if field in ("obligations", "unanswered_obligations"):
+                continue
+            if value is None or value == "" or value == []:
+                continue
+            existing = base.get(field)
+            if field in ("topic", "topic_alias"):
+                if existing in (None, ""):
+                    base[field] = value
+                continue
+            if field == "state":
+                if obligations_side or existing in (None, ""):
+                    base[field] = value
+                continue
+            if isinstance(value, bool) and isinstance(existing, bool):
+                base[field] = existing or value
+                continue
+            if existing in (None, "", [], {}):
+                base[field] = value
+        for field in ("obligations", "unanswered_obligations"):
+            combined = _merge_items(
+                list(base.get(field) or []),
+                list(incoming.get(field) or []),
+                OBLIGATION_KEY_FIELDS,
+            )
+            if combined:
+                base[field] = combined
+            else:
+                base.pop(field, None)
+
+    for item, obligations_side in [(entry, False) for entry in catchup_states] + [
+        (entry, True) for entry in obligation_states
+    ]:
+        if not isinstance(item, dict) or not item:
+            continue
+        key = _role_state_key(item)
+        if key not in index:
+            index[key] = len(out)
+            out.append(dict(item))
+            continue
+        merge_into(out[index[key]], item, obligations_side=obligations_side)
+    return out
+
+
 def _normalize_conversation_summary(raw: Any) -> dict[str, Any] | None:
     return _normalize_plain_dict(
         raw,
@@ -2200,23 +2329,32 @@ def _normalize_role_state(raw: Any) -> dict[str, Any] | None:
         )
         if summary:
             out["membership"] = summary
-    obligations = [
-        item
-        for item in (_normalize_obligation(entry) for entry in _as_list(_ci_get(raw, "obligations")))
-        if item
-    ]
+    obligations = _merge_items(
+        [],
+        [
+            item
+            for item in (_normalize_obligation(entry) for entry in _as_list(_ci_get(raw, "obligations")))
+            if item
+        ],
+        OBLIGATION_KEY_FIELDS,
+    )
     if obligations:
         out["obligations"] = obligations
-    unanswered = [
-        item
-        for item in (
-            _normalize_obligation(entry)
-            for entry in _as_list(
-                _ci_get(raw, "outstanding_obligations") or _ci_get(raw, "unanswered_obligations")
+    unanswered = _merge_items(
+        [],
+        [
+            item
+            for item in (
+                _normalize_obligation(entry)
+                for entry in (
+                    _as_list(_ci_get(raw, "outstanding_obligations"))
+                    + _as_list(_ci_get(raw, "unanswered_obligations"))
+                )
             )
-        )
-        if item
-    ]
+            if item
+        ],
+        OBLIGATION_KEY_FIELDS,
+    )
     if not unanswered:
         unanswered = [row for row in obligations if row.get("outstanding") or row.get("missing")]
     if unanswered:
@@ -2310,7 +2448,8 @@ def _normalize_collaborator_position(raw: Any) -> dict[str, Any] | None:
     if evidence:
         out["evidence"] = evidence
     authority = _normalize_text_items(
-        _ci_get(raw, "authority_references") or _ci_get(raw, "authority_ref")
+        _as_list(_ci_get(raw, "authority_references"))
+        + _as_list(_ci_get(raw, "authority_ref"))
     )
     if authority:
         out["authority_references"] = authority
@@ -2451,18 +2590,14 @@ def _normalize_collaborator(
         ("topic", "source", "kind", "round_key", "role", "state"),
     )
     open_obligations = _merge_items(
-        [
-            item
-            for item in (
-                _normalize_obligation(entry)
-                for entry in _as_list(
-                    pick("open_obligations", "outstanding_obligations", "unanswered_obligations")
-                )
-            )
-            if item
-        ],
+        _obligation_union(
+            sections,
+            "open_obligations",
+            "outstanding_obligations",
+            "unanswered_obligations",
+        ),
         [row for row in obligations if row.get("outstanding") or row.get("missing")],
-        ("topic", "source", "kind", "round_key", "role", "state"),
+        OBLIGATION_KEY_FIELDS,
     )
     if not open_obligations:
         open_obligations = [row for row in obligations if row.get("outstanding") or row.get("missing")]
@@ -2567,6 +2702,7 @@ def _empty_forum(reason: str, observed: str, since_revision: int | None) -> dict
         "schema": FORUM_SCHEMA,
         "checkpoint": since_revision,
         "explicit_checkpoint": None,
+        "review_checkpoint": None,
         "original_question": "",
         "current_synthesis": None,
         "synthesis": None,
@@ -2587,6 +2723,7 @@ def _empty_forum(reason: str, observed: str, since_revision: int | None) -> dict
         "role_states": [],
         "authoritative_decisions": [],
         "decision_references": [],
+        "authority_references": [],
         "linked_outcomes": [],
         "implementation_outcomes": [],
         "experiment_outcomes": [],
@@ -2640,124 +2777,101 @@ def _normalize_forum(
     through_revision = _int_or_none(cp_pick("through_revision", "synthesis_through_revision"))
     if through_revision is None and current_synthesis:
         through_revision = current_synthesis.get("through")
-    revisions_since = [
-        item
-        for item in (
-            _normalize_item(entry)
-            for entry in _as_list(cp_pick("revisions_since_checkpoint", "new_history"))
-        )
-        if item
-    ]
-    captures_since = [
-        item
-        for item in (
-            _normalize_capture(entry)
-            for entry in _as_list(cp_pick("captures_since_checkpoint", "new_captures"))
-        )
-        if item
-    ]
-    syntheses_since = [
-        item
-        for item in (
-            _normalize_synthesis(entry)
-            for entry in _as_list(cp_pick("syntheses_since_checkpoint", "new_syntheses"))
-        )
-        if item
-    ]
+    revisions_since = _unique_items(
+        [
+            item
+            for item in (
+                _normalize_item(entry)
+                for entry in _list_union(cp_sections, "revisions_since_checkpoint", "new_history")
+            )
+            if item
+        ]
+    )
+    captures_since = _unique_items(
+        [
+            item
+            for item in (
+                _normalize_capture(entry)
+                for entry in _list_union(cp_sections, "captures_since_checkpoint", "new_captures")
+            )
+            if item
+        ]
+    )
+    syntheses_since = _unique_items(
+        [
+            item
+            for item in (
+                _normalize_synthesis(entry)
+                for entry in _list_union(cp_sections, "syntheses_since_checkpoint", "new_syntheses")
+            )
+            if item
+        ]
+    )
     dissent = _normalize_dissent_items(cp_pick("dissent"))
     for item in _normalize_dissent_items(cp_pick("disagreements")):
         if item not in dissent:
             dissent.append(item)
-    calls_raw = cp_pick("calls_for_evidence")
-    if calls_raw is None:
-        calls_raw = cp_pick("evidence_calls")
-    calls_for_evidence = _normalize_text_items(calls_raw)
+    calls_for_evidence = _unique_items(
+        _text_union(cp_sections, "calls_for_evidence", "evidence_calls")
+        + _text_union(ob_sections, "calls_for_evidence", "evidence_calls")
+    )
     obligations = _merge_items(
-        [
-            item
-            for item in (_normalize_obligation(entry) for entry in _as_list(cp_pick("obligations")))
-            if item
-        ],
-        [
-            item
-            for item in (_normalize_obligation(entry) for entry in _as_list(ob_pick("obligations")))
-            if item
-        ],
-        ("topic", "source", "kind", "round_key", "role", "state"),
+        _obligation_union(cp_sections, "obligations"),
+        _obligation_union(ob_sections, "obligations"),
+        OBLIGATION_KEY_FIELDS,
     )
     unanswered = _merge_items(
-        [
-            item
-            for item in (
-                _normalize_obligation(entry)
-                for entry in _as_list(cp_pick("unanswered_obligations", "outstanding_obligations"))
-            )
-            if item
-        ],
-        [
-            item
-            for item in (
-                _normalize_obligation(entry)
-                for entry in _as_list(ob_pick("unanswered_obligations", "outstanding_obligations"))
-            )
-            if item
-        ],
-        ("topic", "source", "kind", "round_key", "role", "state"),
+        _obligation_union(cp_sections, "unanswered_obligations", "outstanding_obligations"),
+        _obligation_union(ob_sections, "unanswered_obligations", "outstanding_obligations"),
+        OBLIGATION_KEY_FIELDS,
     )
     if not unanswered:
         unanswered = [row for row in obligations if row.get("outstanding") or row.get("missing")]
     role_obligations = _merge_items(
-        [
-            item
-            for item in (_normalize_obligation(entry) for entry in _as_list(cp_pick("role_obligations")))
-            if item
-        ],
-        [
-            item
-            for item in (_normalize_obligation(entry) for entry in _as_list(ob_pick("role_obligations")))
-            if item
-        ],
-        ("topic", "source", "kind", "round_key", "role", "state"),
+        _obligation_union(cp_sections, "role_obligations"),
+        _obligation_union(ob_sections, "role_obligations"),
+        OBLIGATION_KEY_FIELDS,
     )
     unanswered_role = _merge_items(
-        [
-            item
-            for item in (
-                _normalize_obligation(entry)
-                for entry in _as_list(cp_pick("unanswered_role_obligations"))
-            )
-            if item
-        ],
-        [
-            item
-            for item in (
-                _normalize_obligation(entry)
-                for entry in _as_list(ob_pick("unanswered_role_obligations"))
-            )
-            if item
-        ],
-        ("topic", "source", "kind", "round_key", "role", "state"),
+        _obligation_union(cp_sections, "unanswered_role_obligations"),
+        _obligation_union(ob_sections, "unanswered_role_obligations"),
+        OBLIGATION_KEY_FIELDS,
     )
     if not unanswered_role:
         unanswered_role = [row for row in role_obligations if row.get("outstanding") or row.get("missing")]
     missing_roles = _dedupe_texts(_string_list(cp_pick("missing_roles")) + _string_list(ob_pick("missing_roles")))
     missing_slots = _dedupe_texts(_string_list(cp_pick("missing_slots")) + _string_list(ob_pick("missing_slots")))
-    role_states = _merge_items(
+    role_states = _merge_role_states(
         [
             item
-            for item in (_normalize_role_state(entry) for entry in _as_list(cp_pick("role_states")))
+            for item in (
+                _normalize_role_state(entry)
+                for entry in _list_union(cp_sections, "role_states")
+            )
             if item
         ],
         [
             item
-            for item in (_normalize_role_state(entry) for entry in _as_list(ob_pick("role_states")))
+            for item in (
+                _normalize_role_state(entry)
+                for entry in _list_union(ob_sections, "role_states")
+            )
             if item
         ],
-        ("role", "slot", "topic"),
     )
     authoritative = _merge_ref_items(
-        _normalize_ref_items(cp_pick("authoritative_decisions", "decision_references")),
-        _normalize_ref_items(ob_pick("authoritative_decisions", "decision_references")),
+        _ref_union(
+            cp_sections,
+            "authoritative_decisions",
+            "decision_references",
+            "authority_references",
+        ),
+        _ref_union(
+            ob_sections,
+            "authoritative_decisions",
+            "decision_references",
+            "authority_references",
+        ),
     )
     linked_outcomes = _normalize_outcome_items(cp_pick("linked_outcomes"))
     if not linked_outcomes:
@@ -2847,9 +2961,15 @@ def _normalize_forum(
         int_keys=("revision",),
     )
     state_hash = _text(cp_pick("state_hash", "state_fingerprint"))
+    review_checkpoint_raw = cp_pick("review_checkpoint")
+    if review_checkpoint_raw is None:
+        state_section = _ci_get(catchup_data, "state")
+        if isinstance(state_section, dict):
+            review_checkpoint_raw = _ci_get(state_section, "review_checkpoint")
+    review_checkpoint = _review_checkpoint_value(review_checkpoint_raw)
     state = {
         "personal_unread": personal_unread,
-        "review_checkpoint": _int_or_none(cp_pick("review_checkpoint")),
+        "review_checkpoint": review_checkpoint,
         "outstanding_role_obligations": unanswered_role,
         "outstanding_obligations": unanswered,
         "wake_delivery": wake_delivery,
@@ -2865,6 +2985,7 @@ def _normalize_forum(
         "schema": schema,
         "checkpoint": checkpoint,
         "explicit_checkpoint": explicit_checkpoint,
+        "review_checkpoint": review_checkpoint,
         "original_question": original_question,
         "current_synthesis": current_synthesis,
         "synthesis": synthesis,
@@ -2885,6 +3006,7 @@ def _normalize_forum(
         "role_states": role_states,
         "authoritative_decisions": authoritative,
         "decision_references": authoritative,
+        "authority_references": authoritative,
         "linked_outcomes": linked_outcomes,
         "implementation_outcomes": implementation_outcomes,
         "experiment_outcomes": experiment_outcomes,
