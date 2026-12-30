@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from amaryl.config import BoardConfig, load_config
 from amaryl.web.server import create_app
-from amaryl.web.strategy import build_helper_argv, sanitize_text
+from amaryl.web.strategy import _safe_bead_reference, build_helper_argv, sanitize_text
 
 FAKE_HELPER_SOURCE = '''#!/usr/bin/env python3
 import json
@@ -1798,7 +1798,7 @@ def test_index_superseded_unknowns_and_reference_bead(tmp_path: Path, fake_helpe
         "- Unknowns:\n"
         "  - Cost range unverified\n"
         "  - Rollout owner unknown\n"
-        "- Reference bead: fx-rec-201\n"
+        "- Reference bead: fx-rec-201.\n"
         "- Status change rule: Superseded by XD-202.\n"
         "- Evidence:\n"
         "  - First synthetic evidence\n"
@@ -1817,7 +1817,19 @@ def test_index_superseded_unknowns_and_reference_bead(tmp_path: Path, fake_helpe
         "\n"
         "| Domain | Disposition | Pinned evidence | Owner reference | Smallest independent test |\n"
         "| --- | --- | --- | --- | --- |\n"
-        "| domain-beta | not applicable | - | - | - |\n",
+        "| domain-beta | not applicable | - | - | - |\n"
+        "\n"
+        "## XD-203: Trailing dot synthetic record\n"
+        "- Status: accepted\n"
+        "- Source: relative/XD-203.md\n"
+        "- Reference bead: fx-rec-203..\n"
+        "- What it decides: Reject trailing dot references.\n"
+        "\n"
+        "## XD-204: Dot-dot synthetic record\n"
+        "- Status: accepted\n"
+        "- Source: relative/XD-204.md\n"
+        "- Reference bead: ..\n"
+        "- What it decides: Reject dot-dot references.\n",
         encoding="utf-8",
     )
     client = _client(tmp_path, helper_cmd=[str(fake_helper)], index=index_path)
@@ -1826,7 +1838,7 @@ def test_index_superseded_unknowns_and_reference_bead(tmp_path: Path, fake_helpe
     body = resp.json()
     assert body["available"] is True
     entries = {entry["id"]: entry for entry in body["entries"]}
-    assert set(entries) == {"XD-201", "XD-202"}
+    assert set(entries) == {"XD-201", "XD-202", "XD-203", "XD-204"}
 
     superseded = entries["XD-201"]
     assert superseded["status"] == "superseded"
@@ -1834,11 +1846,35 @@ def test_index_superseded_unknowns_and_reference_bead(tmp_path: Path, fake_helpe
     assert superseded["unknowns"] == ["Cost range unverified", "Rollout owner unknown"]
     assert superseded["reference_bead"] == "fx-rec-201"
     assert superseded["what_it_decides"] == "Keep the old synthetic convention."
+    assert not any("XD-201: invalid reference bead" in warning for warning in body["warnings"])
 
     proposal = entries["XD-202"]
     assert proposal["status"] == "proposal"
     assert proposal["unknowns"] == ["Owner unconfirmed"]
     assert proposal["reference_bead"] is None
     assert proposal["source"]["href"] is None
-    assert any("invalid reference bead" in warning for warning in body["warnings"])
+    for invalid_id in ("XD-202", "XD-203", "XD-204"):
+        assert entries[invalid_id]["reference_bead"] is None
+        assert any(f"{invalid_id}: invalid reference bead" in warning for warning in body["warnings"])
     _assert_clean(json.dumps(body))
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("fx-rec-201", "fx-rec-201"),
+        ("fx-rec-201.", "fx-rec-201"),
+        ("fx-rec-201,", "fx-rec-201"),
+        ("fx-rec-201;", "fx-rec-201"),
+        ("`fx-rec-201`.", "fx-rec-201"),
+        ("bd-1234.5", "bd-1234.5"),
+        ("bd-1234.5.", "bd-1234.5"),
+        ("..", None),
+        ("fx-rec-201..", None),
+        ("fx..rec-201", None),
+        ("../bad ref", None),
+        ("", None),
+    ],
+)
+def test_safe_bead_reference_strips_sentence_punctuation_and_rejects_dots(raw: str, expected: str | None) -> None:
+    assert _safe_bead_reference(raw) == expected

@@ -1,5 +1,6 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 
@@ -9,6 +10,7 @@ import {
   STRATEGY_RESEARCH_NOT_ADR,
   normalizeStrategyIndex,
   parseStrategyEntryFocus,
+  safeStrategyBeadReference,
   safeStrategyHttpUrl,
   strategyDecisionDestinationHref,
   strategyLinkedBeadState,
@@ -202,6 +204,31 @@ describe('Strategy decisions/research index model', () => {
     assert.equal(strategyLinkedBeadState('../bad ref', { issue: { title: 'x' } }).state, 'unavailable')
   })
 
+  it('strips trailing sentence punctuation and rejects dot-dot or trailing-dot references', () => {
+    assert.equal(safeStrategyBeadReference('fx-rec-101'), 'fx-rec-101')
+    assert.equal(safeStrategyBeadReference('fx-rec-101.'), 'fx-rec-101')
+    assert.equal(safeStrategyBeadReference('fx-rec-101!'), 'fx-rec-101')
+    assert.equal(safeStrategyBeadReference('fx-rec-101,'), 'fx-rec-101')
+    assert.equal(safeStrategyBeadReference('bd-1234.5'), 'bd-1234.5')
+    assert.equal(safeStrategyBeadReference('bd-1234.5.'), 'bd-1234.5')
+    assert.equal(safeStrategyBeadReference('..'), '')
+    assert.equal(safeStrategyBeadReference('fx-rec-101..'), '')
+    assert.equal(safeStrategyBeadReference('fx..rec-101'), '')
+    assert.equal(safeStrategyBeadReference('../bad ref'), '')
+    const view = normalizeStrategyIndex({
+      available: true,
+      observed_at: AT,
+      entries: [
+        { id: 'XD-201', title: 'Trailing punctuation', status: 'accepted', reference_bead: 'fx-rec-201.' },
+        { id: 'XD-202', title: 'Invalid reference', status: 'accepted', reference_bead: 'fx-rec-202..' },
+      ],
+    })
+    assert.equal(view.decisions[0].referenceBead, 'fx-rec-201')
+    assert.equal(view.decisions[0].referenceBeadReference, '')
+    assert.equal(view.decisions[1].referenceBead, '')
+    assert.equal(view.decisions[1].referenceBeadReference, 'fx-rec-202..')
+  })
+
   it('builds direct destination hrefs and parses safe entry focus', () => {
     assert.equal(strategyTopicDestinationHref('fx-dest-topic-alpha'), '#/strategy/discussions/fx-dest-topic-alpha')
     assert.equal(strategyTopicDestinationHref('topic one'), '#/strategy/discussions/topic%20one')
@@ -216,6 +243,13 @@ describe('Strategy decisions/research index model', () => {
 })
 
 describe('Strategy Decisions view', () => {
+  it('listens to popstate alongside hashchange so ?entry= focus tracks history navigation', () => {
+    const src = readFileSync(new URL('../src/components/strategy/StrategyDecisions.tsx', import.meta.url), 'utf8')
+    assert.match(src, /addEventListener\('hashchange', sync\)/)
+    assert.match(src, /addEventListener\('popstate', sync\)/)
+    assert.match(src, /removeEventListener\('hashchange', sync\)/)
+    assert.match(src, /removeEventListener\('popstate', sync\)/)
+  })
   it('renders accepted and superseded decisions with authority, source, evidence, rule and dispositions', () => {
     const view = normalizeStrategyIndex(sampleResponse())
     const html = renderToStaticMarkup(createElement(StrategyDecisionsView, { view, focusEntryId: 'XD-101' }))

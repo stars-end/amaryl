@@ -125,9 +125,10 @@ parses heading entries whose id matches `XD-NNN`:
   `source_label`, `source_href`, `source_version`, `source_reference`.
 - `what_it_decides`, `what_it_proposes`, `evidence`, `unknowns`,
   `status_change_rule`.
-- `reference_bead`: a validated record reference id (safe identifier pattern),
-  or `null` when absent or invalid (invalid references are kept out of links and
-  reported in `warnings`).
+- `reference_bead`: a validated record reference id (safe identifier pattern;
+  one trailing sentence-punctuation mark is stripped, and `..` or a trailing
+  `.` is rejected), or `null` when absent or invalid (invalid references are
+  kept out of links and reported in `warnings`).
 - `domains` rows with `domain`, `disposition`, `pinned_evidence`, `owner`,
   `owner_reference` and `smallest_independent_test`.
 

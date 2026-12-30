@@ -155,8 +155,13 @@ export function safeStrategyHttpUrl(value: unknown): string | null {
 }
 
 export function safeStrategyBeadReference(value: unknown): string {
-  const raw = cleanStrategyIndexText(value)
+  let raw = cleanStrategyIndexText(value)
   if (!raw) return ''
+  // Markdown prose commonly ends a reference with sentence punctuation
+  // ("Reference bead: id."). Drop one trailing sentence mark, then reject
+  // path-like or malformed ids instead of guessing.
+  if (/[.,;:!?]$/.test(raw)) raw = raw.slice(0, -1).trimEnd()
+  if (!raw || raw.includes('..') || raw.endsWith('.')) return ''
   return /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(raw) ? raw : ''
 }
 

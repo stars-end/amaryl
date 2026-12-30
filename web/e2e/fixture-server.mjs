@@ -3427,7 +3427,7 @@ const strategyDestinationIndexEntries = () => [
     evidence: ['Alpha evidence one', 'Alpha evidence two'],
     unknowns: ['Cost range unverified'],
     status_change_rule: 'Revisit when evidence changes.',
-    reference_bead: 'fx-rec-101',
+    reference_bead: 'fx-rec-101.',
     domains: [
       {
         domain: 'domain-alpha',
@@ -3604,7 +3604,7 @@ const strategyDestinationIndex = () => {
           evidence: ['Relative evidence'],
           unknowns: [],
           status_change_rule: 'Revisit after review.',
-          reference_bead: '',
+          reference_bead: '..',
           domains: [
             {
               domain: 'domain-alpha',
@@ -3612,6 +3612,27 @@ const strategyDestinationIndex = () => {
               pinned_evidence: 'Relative evidence',
               owner_reference: 'fixture-ref-relative',
               smallest_independent_test: 'relative test',
+            },
+          ],
+        },
+        {
+          id: 'XD-108',
+          anchor: 'xd-108',
+          title: 'Decision — invalid trailing-dot reference record',
+          status: 'accepted',
+          source: { label: 'Invalid reference record', href: null, version: 'v1', reference: 'notes/XD-108.md' },
+          what_it_decides: 'Reject trailing-dot reference ids.',
+          evidence: [],
+          unknowns: [],
+          status_change_rule: '',
+          reference_bead: 'fx-rec-108..',
+          domains: [
+            {
+              domain: 'domain-alpha',
+              disposition: 'adopted',
+              pinned_evidence: '',
+              owner_reference: '',
+              smallest_independent_test: '',
             },
           ],
         },

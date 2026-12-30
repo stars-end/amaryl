@@ -2096,6 +2096,13 @@ def _safe_bead_reference(value: Any) -> str | None:
     text = _clean_markdown_value(value)
     if not text:
         return None
+    # Markdown prose commonly ends a reference with sentence punctuation
+    # ("Reference bead: id."). Drop one trailing sentence mark, then reject
+    # path-like or malformed ids instead of guessing.
+    if text[-1] in ".,;:!?":
+        text = text[:-1].rstrip()
+    if not text or ".." in text or text.endswith("."):
+        return None
     if BEAD_REFERENCE_RE.fullmatch(text):
         return text
     return None

@@ -226,7 +226,11 @@ export function StrategyDecisions() {
   useEffect(() => {
     const sync = () => setFocusEntryId(parseStrategyEntryFocus(window.location.hash))
     window.addEventListener('hashchange', sync)
-    return () => window.removeEventListener('hashchange', sync)
+    window.addEventListener('popstate', sync)
+    return () => {
+      window.removeEventListener('hashchange', sync)
+      window.removeEventListener('popstate', sync)
+    }
   }, [])
 
   useEffect(() => {

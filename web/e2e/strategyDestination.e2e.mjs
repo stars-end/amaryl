@@ -411,6 +411,7 @@ const indexFacts = (page, kind = 'decision') =>
         linkedReference: q('[data-testid="strategy-linked-bead"]')?.getAttribute('data-reference') || '',
         linkedText: clean(q('[data-testid="strategy-linked-bead"]')?.textContent),
         referenceBead: t('[data-testid="strategy-entry-reference-bead"]'),
+        invalidReference: !!q('[data-testid="strategy-entry-reference-invalid"]'),
       }
     })
     const unavailable = document.querySelector(
@@ -2039,6 +2040,10 @@ try {
         )
       )
         fail('decisions-populated: per-domain adoption row missing pinned evidence, owner reference or test')
+      else if (accepted.referenceBead !== 'fx-rec-101' || accepted.linkedReference !== 'fx-rec-101')
+        fail(
+          `decisions-populated: trailing sentence punctuation in reference_bead was not stripped (${accepted.referenceBead} / ${accepted.linkedReference})`,
+        )
       else if (
         accepted.linkedState !== 'ready' ||
         !/Linked record — domain alpha rollout decision/.test(accepted.linkedText)
@@ -2064,6 +2069,44 @@ try {
       await assertNoSensitiveText(page, 'decisions-populated')
       await assertNoOverflow(page, 'decisions-populated')
 
+      // ?entry= focus follows history.pushState/popstate and back/forward.
+      await page.evaluate(() => {
+        history.pushState(null, '', '#/strategy/decisions?entry=XD-103')
+        window.dispatchEvent(new PopStateEvent('popstate'))
+      })
+      const focusShifted = await page
+        .waitForFunction(
+          () => {
+            const focused = [...document.querySelectorAll('[data-testid="strategy-decision-entry"][data-focused="true"]')].map(
+              (el) => el.getAttribute('data-entry-id'),
+            )
+            return focused.length === 1 && focused[0] === 'XD-103'
+          },
+          null,
+          { timeout: 5000 },
+        )
+        .then(() => true)
+        .catch(() => false)
+      if (!focusShifted) fail('decisions-popstate: ?entry= focus did not follow history.pushState/popstate')
+      else {
+        await page.goBack()
+        const focusRestored = await page
+          .waitForFunction(
+            () => {
+              const focused = [...document.querySelectorAll('[data-testid="strategy-decision-entry"][data-focused="true"]')].map(
+                (el) => el.getAttribute('data-entry-id'),
+              )
+              return focused.length === 1 && focused[0] === 'XD-101'
+            },
+            null,
+            { timeout: 5000 },
+          )
+          .then(() => true)
+          .catch(() => false)
+        if (!focusRestored) fail('decisions-popstate: ?entry= focus did not follow back/forward navigation')
+        else log('decisions-popstate: ?entry= focus follows pushState/popstate and back/forward')
+      }
+
       // Fresh read: switching the fixture and refreshing replaces data with no cached owners/status/gates.
       await setStrategyDest('populated', { indexMode: 'partial' })
       await page.locator('[data-testid="strategy-decisions-refresh"]').click()
@@ -2081,10 +2124,11 @@ try {
         const partial = await indexFacts(page, 'decision')
         const xd105 = partial.entries.find((entry) => entry.id === 'XD-105')
         const xd106 = partial.entries.find((entry) => entry.id === 'XD-106')
+        const xd108 = partial.entries.find((entry) => entry.id === 'XD-108')
         const malformedEntry = partial.entries.find((entry) => !entry.id)
         if (!/Partial index: 2 malformed entries/.test(partial.partial))
           fail(`decisions-refresh: partial warning reads "${partial.partial}"`)
-        else if (!xd105 || !xd106 || !malformedEntry)
+        else if (!xd105 || !xd106 || !xd108 || !malformedEntry)
           fail(`decisions-refresh: partial entries missing (${JSON.stringify(partial.entries.map((e) => e.id))})`)
         else if (xd105.linkedState !== 'unavailable' || !/unavailable/i.test(xd105.linkedText))
           fail(`decisions-refresh: inaccessible linked record not shown unavailable (${xd105.linkedState} / ${xd105.linkedText})`)
@@ -2094,6 +2138,10 @@ try {
           fail(`decisions-refresh: relative source not kept as plain text (${JSON.stringify({ href: xd106.sourceHref, text: xd106.sourceText, ref: xd106.reference })})`)
         else if ((await page.locator('a[href="docs/relative-106.md"]').count()) !== 0)
           fail('decisions-refresh: relative source rendered as a link')
+        else if (xd106.invalidReference !== true || xd108.invalidReference !== true)
+          fail(
+            `decisions-refresh: dot-dot or trailing-dot reference not rejected as invalid (${JSON.stringify({ xd106: xd106.invalidReference, xd108: xd108.invalidReference })})`,
+          )
         else if (!partial.unknownEntries.some((text) => /XD-107/.test(text)) || !/XD-105: missing domains/.test(partial.warnings))
           fail(`decisions-refresh: unknown status or warnings not preserved (${JSON.stringify({ unknown: partial.unknownEntries, warnings: partial.warnings })})`)
         else if (malformedEntry.status !== 'accepted' || !/Partial entry/.test(malformedEntry.text))
