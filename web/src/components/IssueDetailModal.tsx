@@ -60,6 +60,12 @@ import {
 import { formatPT, formatPTTooltip } from '../utils/time'
 import { reviewForPrUrl, type ReviewLinkIndex } from '../lib/reviewLinks'
 import { OpenReviewAction } from './OpenReviewAction'
+import { StrategyDiscussion } from './issues/StrategyDiscussion'
+import {
+  isStrategyDiscussionRecord,
+  isStrategyRecord,
+  sanitizeStrategyCommentText,
+} from './issues/strategyHomesModel'
 
 export interface DraftComposerRequest {
   role: 'agy' | 'lead'
@@ -328,6 +334,18 @@ export function IssueDetailModal({
     })
   }, [activeIssueId, capturedRev, liveRevision])
 
+  async function refreshDiscussionDetail() {
+    if (!activeIssueId) return
+    const next = await getDetail(activeIssueId)
+    setDetail(next)
+    setCapturedRev({
+      issueId: activeIssueId,
+      updatedAt: typeof next.issue?.updated_at === 'string' ? next.issue.updated_at.trim() : '',
+      status: typeof next.issue?.status === 'string' ? next.issue.status.trim().toLowerCase() : '',
+      assignee: typeof next.issue?.assignee === 'string' ? next.issue.assignee.trim() : '',
+    })
+  }
+
   async function reloadLatestDetail() {
     if (!activeIssueId || reloadingLatest) return
     setReloadingLatest(true)
@@ -426,6 +444,8 @@ export function IssueDetailModal({
   const blockedBy = (detail?.blocked_by || []) as DependencyLink[]
   const blocks = (detail?.blocks || []) as DependencyLink[]
   const labels = Array.isArray(issue.labels) ? (issue.labels as string[]) : []
+  const strategyReadOnly = isStrategyRecord(labels, detail?.comments)
+  const strategyDiscussion = isStrategyDiscussionRecord(labels, detail?.comments)
   const metadata =
     issue.metadata && typeof issue.metadata === 'object'
       ? (issue.metadata as Record<string, unknown>)
@@ -909,12 +929,13 @@ export function IssueDetailModal({
                   <div className="space-y-1.5">
                     <div className="text-[11px] font-medium text-muted-foreground">Description</div>
                     <Card className="whitespace-pre-wrap bg-muted/40 p-3 text-[13px] leading-relaxed text-foreground">
-                      {issue.description.trim()}
+                      {strategyReadOnly ? sanitizeStrategyCommentText(issue.description.trim()) : issue.description.trim()}
                     </Card>
                   </div>
                 )}
 
                 {/* Bead controls */}
+                {!strategyReadOnly && (
                 <Card className="space-y-3 bg-muted/40 p-3" aria-label="Bead controls">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-medium text-foreground">Actions</span>
@@ -1093,9 +1114,10 @@ export function IssueDetailModal({
                     </div>
                   )}
                 </Card>
+                )}
 
                 {/* Peer review request */}
-                {reviewTargets.length > 0 && (
+                {!strategyReadOnly && reviewTargets.length > 0 && (
                   <Card className="space-y-2.5 bg-muted/40 p-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-xs font-medium text-foreground">Request a peer review</span>
@@ -1245,6 +1267,16 @@ export function IssueDetailModal({
                   </div>
                 )}
 
+                {strategyDiscussion && activeIssueId && (
+                  <StrategyDiscussion
+                    detail={detail}
+                    topicId={activeIssueId}
+                    labels={labels}
+                    liveRevision={liveRevision}
+                    onRefreshDetail={refreshDiscussionDetail}
+                  />
+                )}
+
                 {/* Metadata */}
                 {metaEntries.length > 0 && (
                   <div className="space-y-1.5">
@@ -1254,7 +1286,11 @@ export function IssueDetailModal({
                         <div key={key} className="grid grid-cols-[140px_1fr] gap-3 px-3 py-1.5 text-xs">
                           <span className="truncate font-mono text-muted-foreground">{key}</span>
                           <span className="break-words text-foreground">
-                            {typeof value === 'string' ? value : JSON.stringify(value)}
+                            {strategyReadOnly
+                              ? sanitizeStrategyCommentText(typeof value === 'string' ? value : JSON.stringify(value))
+                              : typeof value === 'string'
+                                ? value
+                                : JSON.stringify(value)}
                           </span>
                         </div>
                       ))}
@@ -1302,7 +1338,7 @@ export function IssueDetailModal({
                             )}
                           </div>
                           <p className="mt-1.5 whitespace-pre-wrap text-[13px] leading-relaxed text-foreground">
-                            {comment.text || ''}
+                            {strategyReadOnly ? sanitizeStrategyCommentText(comment.text) : comment.text || ''}
                           </p>
                         </Card>
                       ))}

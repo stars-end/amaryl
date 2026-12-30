@@ -4,19 +4,32 @@ import assert from 'node:assert/strict'
 import type { DetailResponse } from '../src/types.ts'
 import {
   STRATEGY_ARCHIVED_LABEL,
+  STRATEGY_BINDING_MARKER,
+  STRATEGY_CAPTURE_MARKER,
   STRATEGY_HOME_LABEL,
   STRATEGY_OPTED_OUT_LABEL,
   STRATEGY_STALE_DAYS,
+  STRATEGY_SYNTHESIS_MARKER,
   STRATEGY_TOPIC_LABEL,
   STRATEGY_UNAVAILABLE_LABEL,
   STRATEGY_UNBOUND_LABEL,
   buildStrategyBoard,
+  buildStrategyDiscussion,
   buildStrategyHomes,
   buildStrategyTopics,
+  capturePositionLabel,
   collectStrategyRecords,
   homeStateLabel,
+  isStrategyDiscussionRecord,
+  isStrategyMarkerComment,
+  isStrategyRecord,
   linkedDecisionsFromDetail,
+  parseStrategyComments,
+  participatingHomesFromDetail,
+  redactSensitiveText,
   resumeGuidance,
+  sanitizeStrategyCommentText,
+  synthesisCoverage,
   topicStateLabel,
 } from '../src/components/issues/strategyHomesModel.ts'
 
@@ -304,5 +317,527 @@ describe('resume guidance is by name only and honest about desktop resume', () =
     assert.match(resumeGuidance('domain-alpha', 'unavailable'), /deferred or marked unavailable/)
     assert.match(resumeGuidance('domain-alpha', 'stale'), /no recent update/)
     assert.match(resumeGuidance('domain-alpha', 'none'), /No strategy home is configured/)
+  })
+})
+
+const comment = (text: string, extra: Record<string, unknown> = {}) => ({
+  id: 'fx-comment',
+  author: 'fixture',
+  author_label: 'Fixture participant',
+  created_at: FRESH,
+  text,
+  ...extra,
+})
+
+const marker = (name: string, fields: Array<[string, string]>) =>
+  [name, ...fields.map(([key, value]) => `${key}: ${value}`)].join('\n')
+
+describe('shared strategy discussion: strict chronological parsing', () => {
+  it('parses only exact capture and synthesis markers with repeated evidence and optional fields', () => {
+    const comments = [
+      comment('Invitation: please join the strategy chat. Not a vote.'),
+      comment(
+        marker(STRATEGY_CAPTURE_MARKER, [
+          ['CAPTURE_KEY', 'cap-alpha'],
+          ['ACTOR', 'fixture-alpha'],
+          ['MODEL', 'model-fixture-a'],
+          ['POSITION', 'agree'],
+          ['SUMMARY', 'Alpha agrees with the baseline.'],
+          ['EVIDENCE', 'Evidence alpha one.'],
+          ['EVIDENCE', 'Evidence alpha two.'],
+          ['OPEN_QUESTION', 'When should the freeze start?'],
+          ['UNCERTAINTY', 'Timing depends on fixture capacity.'],
+          ['FOUNDER_DIRECTION', 'Keep the rollout reversible.'],
+        ]),
+      ),
+      comment(
+        marker(STRATEGY_BINDING_MARKER, [
+          ['SESSION', 'ses_fixture_binding_token'],
+          ['LOCATOR', 'op://fixture/shared/binding'],
+        ]),
+      ),
+      comment(marker('STRATEGY_UNKNOWN_MARKER', [['NOTE', 'unknown marker block']])),
+      comment(
+        marker(STRATEGY_CAPTURE_MARKER, [
+          ['CAPTURE_KEY', 'cap-beta'],
+          ['ACTOR', 'fixture-beta'],
+          ['MODEL', 'model-fixture-b'],
+          ['POSITION', 'amend'],
+          ['SUMMARY', 'Beta amends the rollout to stage it.'],
+          ['EVIDENCE', 'Evidence beta one.'],
+        ]),
+      ),
+      comment(
+        marker(STRATEGY_SYNTHESIS_MARKER, [
+          ['SYNTHESIS_KEY', 'syn-1'],
+          ['ACTOR', 'fixture-synth'],
+          ['MODEL', 'model-fixture-synth'],
+          ['THROUGH', '5'],
+          ['SUMMARY', 'Synthesis adopts a staged rollout.'],
+          ['EVIDENCE', 'Synthesis evidence one.'],
+          ['EVIDENCE', 'Synthesis evidence two.'],
+          ['OPEN_QUESTION', 'Who owns the checkpoint?'],
+        ]),
+      ),
+      comment(
+        marker(STRATEGY_CAPTURE_MARKER, [
+          ['CAPTURE_KEY', 'cap-gamma'],
+          ['ACTOR', 'fixture-gamma'],
+          ['MODEL', 'model-fixture-c'],
+          ['POSITION', 'object'],
+          ['SUMMARY', 'Gamma objects to the freeze window.'],
+        ]),
+      ),
+      comment('Plain discussion after the synthesis is not a capture.'),
+    ]
+
+    const parsed = parseStrategyComments(comments)
+    assert.deepEqual(parsed.entries.map((entry) => [entry.kind, entry.commentIndex]), [
+      ['capture', 1],
+      ['capture', 4],
+      ['synthesis', 5],
+      ['capture', 6],
+    ])
+    assert.equal(parsed.captures.length, 3)
+    assert.equal(parsed.syntheses.length, 1)
+    assert.equal(parsed.ignoredCommentCount, 2)
+    assert.equal(parsed.unknownMarkerCount, 2)
+    assert.equal(parsed.bindingMarkerCount, 1)
+    assert.equal(parsed.malformedCount, 0)
+
+    const alpha = parsed.captures[0]
+    assert.equal(alpha.captureKey, 'cap-alpha')
+    assert.equal(alpha.actor, 'fixture-alpha')
+    assert.equal(alpha.model, 'model-fixture-a')
+    assert.equal(alpha.position, 'agree')
+    assert.equal(alpha.summary, 'Alpha agrees with the baseline.')
+    assert.deepEqual(alpha.evidence, ['Evidence alpha one.', 'Evidence alpha two.'])
+    assert.equal(alpha.openQuestion, 'When should the freeze start?')
+    assert.equal(alpha.uncertainty, 'Timing depends on fixture capacity.')
+    assert.equal(alpha.founderDirection, 'Keep the rollout reversible.')
+    assert.equal(alpha.malformed, false)
+
+    const synthesis = parsed.syntheses[0]
+    assert.equal(synthesis.synthesisKey, 'syn-1')
+    assert.equal(synthesis.through, 5)
+    assert.equal(synthesis.summary, 'Synthesis adopts a staged rollout.')
+    assert.deepEqual(synthesis.evidence, ['Synthesis evidence one.', 'Synthesis evidence two.'])
+    assert.equal(synthesis.openQuestion, 'Who owns the checkpoint?')
+    assert.equal(synthesis.malformed, false)
+    assert.equal(parsed.captures[1].position, 'amend')
+    assert.equal(parsed.captures[2].position, 'object')
+    assert.equal(parsed.bindingMarkerCount, 1)
+  })
+
+  it('treats invitations and marker-like prose as plain comments, never votes', () => {
+    const comments = [
+      comment('STRATEGY_CAPTURE is mentioned here but this is not an exact marker comment.'),
+      comment(`Invitation:\n${STRATEGY_CAPTURE_MARKER}\nPOSITION: agree`),
+      comment('   \n  STRATEGY_SYNTHESIS extra\nTHROUGH: 0'),
+      comment(''),
+    ]
+    const parsed = parseStrategyComments(comments)
+    assert.deepEqual(parsed.entries, [])
+    assert.equal(parsed.captures.length, 0)
+    assert.equal(parsed.syntheses.length, 0)
+    assert.equal(parsed.ignoredCommentCount, 3)
+    assert.equal(parsed.unknownMarkerCount, 0)
+    const discussion = buildStrategyDiscussion({
+      topicId: 'fx-topic',
+      comments,
+      labels: [STRATEGY_TOPIC_LABEL, 'domain-alpha'],
+    })
+    assert.equal(discussion.noSynthesisYet, true)
+    assert.equal(discussion.noCapturesYet, true)
+    assert.equal(discussion.hasData, false)
+    assert.equal(discussion.latestSynthesis, null)
+    assert.equal(discussion.latestCoverage, null)
+    assert.deepEqual(discussion.positionCounts, { agree: 0, amend: 0, object: 0, uncertain: 0, unknown: 0 })
+  })
+
+  it('computes coverage, incremental captures, dissent, and aggregated questions/evidence', () => {
+    const comments = [
+      comment(marker(STRATEGY_CAPTURE_MARKER, [
+        ['CAPTURE_KEY', 'cap-0'],
+        ['ACTOR', 'fixture-alpha'],
+        ['MODEL', 'model-a'],
+        ['POSITION', 'agree'],
+        ['SUMMARY', 'Alpha agrees.'],
+        ['EVIDENCE', 'Shared evidence.'],
+        ['OPEN_QUESTION', 'Shared question?'],
+      ])),
+      comment(marker(STRATEGY_SYNTHESIS_MARKER, [
+        ['SYNTHESIS_KEY', 'syn-1'],
+        ['ACTOR', 'fixture-synth'],
+        ['MODEL', 'model-synth'],
+        ['THROUGH', '1'],
+        ['SUMMARY', 'First synthesis.'],
+        ['EVIDENCE', 'Shared evidence.'],
+      ])),
+      comment(marker(STRATEGY_CAPTURE_MARKER, [
+        ['CAPTURE_KEY', 'cap-2'],
+        ['ACTOR', 'fixture-beta'],
+        ['MODEL', 'model-b'],
+        ['POSITION', 'object'],
+        ['SUMMARY', 'Beta objects.'],
+        ['EVIDENCE', 'Beta evidence.'],
+        ['OPEN_QUESTION', 'Shared question?'],
+      ])),
+      comment(marker(STRATEGY_SYNTHESIS_MARKER, [
+        ['SYNTHESIS_KEY', 'syn-2'],
+        ['ACTOR', 'fixture-synth'],
+        ['MODEL', 'model-synth'],
+        ['THROUGH', '3'],
+        ['SUMMARY', 'Second synthesis.'],
+        ['EVIDENCE', 'Second synthesis evidence.'],
+        ['OPEN_QUESTION', 'Who owns the checkpoint?'],
+      ])),
+      comment(marker(STRATEGY_CAPTURE_MARKER, [
+        ['CAPTURE_KEY', 'cap-4'],
+        ['ACTOR', 'fixture-gamma'],
+        ['MODEL', 'model-c'],
+        ['POSITION', 'amend'],
+        ['SUMMARY', 'Gamma amends.'],
+      ])),
+      comment(marker(STRATEGY_CAPTURE_MARKER, [
+        ['CAPTURE_KEY', 'cap-5'],
+        ['ACTOR', 'fixture-founder'],
+        ['MODEL', 'model-lead'],
+        ['POSITION', 'uncertain'],
+        ['SUMMARY', 'Founder is uncertain.'],
+        ['EVIDENCE', 'Beta evidence.'],
+      ])),
+    ]
+    const parsed = parseStrategyComments(comments)
+    const discussion = buildStrategyDiscussion({
+      topicId: 'fx-topic',
+      comments,
+      labels: [STRATEGY_TOPIC_LABEL, 'domain-alpha'],
+    })
+    assert.equal(discussion.syntheses.length, 2)
+    assert.equal(discussion.latestSynthesis?.synthesisKey, 'syn-2')
+    assert.deepEqual(discussion.earlierSyntheses.map((entry) => entry.synthesisKey), ['syn-1'])
+    assert.equal(discussion.latestCoverage?.status, 'ok')
+    assert.equal(discussion.latestCoverage?.through, 3)
+    assert.equal(discussion.latestCoverage?.note, 'Covers comments through #3')
+    assert.equal(discussion.latestCoverage?.warning, '')
+    assert.deepEqual(discussion.coveredCaptureIndices, [0, 2])
+    assert.deepEqual(discussion.incrementalCaptures.map((capture) => capture.captureKey), ['cap-4', 'cap-5'])
+    assert.deepEqual(discussion.dissentCaptures.map((capture) => capture.captureKey), ['cap-2', 'cap-4', 'cap-5'])
+    assert.deepEqual(discussion.positionCounts, { agree: 1, amend: 1, object: 1, uncertain: 1, unknown: 0 })
+    assert.deepEqual(discussion.openQuestions.map((item) => item.text), ['Shared question?', 'Who owns the checkpoint?'])
+    assert.deepEqual(discussion.openQuestions.map((item) => [item.sourceKind, item.commentIndex, item.actor]), [
+      ['capture', 0, 'fixture-alpha'],
+      ['synthesis', 3, 'fixture-synth'],
+    ])
+    assert.deepEqual(discussion.evidence.map((item) => item.text), [
+      'Shared evidence.',
+      'Beta evidence.',
+      'Second synthesis evidence.',
+    ])
+    assert.equal(discussion.noSynthesisYet, false)
+    assert.equal(discussion.noCapturesYet, false)
+    assert.equal(discussion.hasData, true)
+    assert.equal(capturePositionLabel('agree'), 'Agree')
+    assert.equal(capturePositionLabel('unknown'), 'Unknown')
+    assert.equal(parsed.malformedCount, 0)
+  })
+
+  it('reports missing, malformed, non-positive and out-of-range coverage truthfully', () => {
+    const malformedCapture = parseStrategyComments([
+      comment(marker(STRATEGY_CAPTURE_MARKER, [
+        ['CAPTURE_KEY', 'cap-bad'],
+        ['SUMMARY', 'Missing model, position and actor.'],
+      ])),
+    ]).captures[0]
+    assert.equal(malformedCapture.malformed, true)
+    assert.equal(malformedCapture.position, 'unknown')
+    assert.deepEqual(malformedCapture.missingFields, ['ACTOR', 'MODEL', 'POSITION'])
+    assert.equal(capturePositionLabel(malformedCapture.position), 'Unknown')
+
+    const capture = parseStrategyComments([
+      comment(marker(STRATEGY_CAPTURE_MARKER, [
+        ['CAPTURE_KEY', 'cap-1'],
+        ['ACTOR', 'fixture-alpha'],
+        ['MODEL', 'model-a'],
+        ['POSITION', 'agree'],
+        ['SUMMARY', 'Alpha agrees.'],
+      ])),
+    ]).captures[0]
+
+    const synthesisAt = (index: number, fields: Array<[string, string]>) => {
+      const comments = Array.from({ length: index }, () => comment('plain'))
+      comments.push(comment(marker(STRATEGY_SYNTHESIS_MARKER, fields)))
+      return parseStrategyComments(comments).syntheses[0]
+    }
+
+    const missing = synthesisAt(2, [
+      ['SYNTHESIS_KEY', 'syn-missing'],
+      ['ACTOR', 'fixture-synth'],
+      ['MODEL', 'model-synth'],
+      ['SUMMARY', 'No THROUGH field.'],
+    ])
+    const missingCoverage = synthesisCoverage(missing, [capture])
+    assert.equal(missing.malformed, true)
+    assert.equal(missing.through, null)
+    assert.equal(missingCoverage.status, 'missing')
+    assert.deepEqual(missingCoverage.coveredCaptureIndices, [])
+    assert.deepEqual(missingCoverage.uncoveredCaptureIndices, [0])
+    assert.match(missingCoverage.warning, /THROUGH is missing or malformed/)
+
+    const malformed = synthesisAt(2, [
+      ['SYNTHESIS_KEY', 'syn-bad'],
+      ['ACTOR', 'fixture-synth'],
+      ['MODEL', 'model-synth'],
+      ['THROUGH', 'not-a-number'],
+      ['SUMMARY', 'Bad THROUGH.'],
+    ])
+    assert.equal(malformed.through, null)
+    assert.equal(malformed.malformed, true)
+    assert.equal(synthesisCoverage(malformed, [capture]).status, 'malformed')
+
+    const nonPositive = synthesisAt(2, [
+      ['SYNTHESIS_KEY', 'syn-zero'],
+      ['ACTOR', 'fixture-synth'],
+      ['MODEL', 'model-synth'],
+      ['THROUGH', '0'],
+      ['SUMMARY', 'Zero coverage.'],
+    ])
+    assert.equal(nonPositive.through, 0)
+    const zeroCoverage = synthesisCoverage(nonPositive, [capture])
+    assert.equal(zeroCoverage.status, 'non-positive')
+    assert.deepEqual(zeroCoverage.coveredCaptureIndices, [])
+    assert.match(zeroCoverage.warning, /covers no prior comments/)
+
+    const outOfRange = synthesisAt(1, [
+      ['SYNTHESIS_KEY', 'syn-oob'],
+      ['ACTOR', 'fixture-synth'],
+      ['MODEL', 'model-synth'],
+      ['THROUGH', '99'],
+      ['SUMMARY', 'Too far.'],
+    ])
+    const oobCoverage = synthesisCoverage(outOfRange, [capture])
+    assert.equal(oobCoverage.status, 'out-of-range')
+    assert.deepEqual(oobCoverage.coveredCaptureIndices, [])
+    assert.deepEqual(oobCoverage.uncoveredCaptureIndices, [0])
+    assert.match(oobCoverage.warning, /exceeds the 1 prior comments/)
+
+    const discussion = buildStrategyDiscussion({
+      topicId: 'fx-topic',
+      comments: [
+        comment(marker(STRATEGY_CAPTURE_MARKER, [
+          ['CAPTURE_KEY', 'cap-1'],
+          ['ACTOR', 'fixture-alpha'],
+          ['MODEL', 'model-a'],
+          ['POSITION', 'agree'],
+          ['SUMMARY', 'Alpha agrees.'],
+        ])),
+        comment(marker(STRATEGY_SYNTHESIS_MARKER, [
+          ['SYNTHESIS_KEY', 'syn-oob'],
+          ['ACTOR', 'fixture-synth'],
+          ['MODEL', 'model-synth'],
+          ['THROUGH', '99'],
+          ['SUMMARY', 'Too far.'],
+        ])),
+      ],
+      labels: [STRATEGY_TOPIC_LABEL, 'domain-alpha'],
+    })
+    assert.equal(discussion.latestCoverage?.status, 'out-of-range')
+    assert.equal(discussion.incrementalCaptures.length, 1)
+    assert.equal(discussion.malformedCount, 0)
+  })
+})
+
+describe('shared strategy discussion: redaction and record detection', () => {
+  it('never exposes binding blocks, locators, session ids or credentials in display text', () => {
+    const binding = marker(STRATEGY_BINDING_MARKER, [
+      ['SESSION', 'ses_fixture_binding_token'],
+      ['LOCATOR', 'op://fixture/shared/binding'],
+    ])
+    assert.equal(sanitizeStrategyCommentText(binding), 'Strategy binding details are not displayed.')
+    assert.equal(
+      sanitizeStrategyCommentText(marker(STRATEGY_CAPTURE_MARKER, [['SUMMARY', 'fixture summary']])),
+      'Structured strategy comment — parsed in the shared discussion.',
+    )
+    assert.equal(
+      sanitizeStrategyCommentText(marker(STRATEGY_SYNTHESIS_MARKER, [['SUMMARY', 'fixture summary']])),
+      'Structured strategy comment — parsed in the shared discussion.',
+    )
+    assert.equal(
+      sanitizeStrategyCommentText(marker('STRATEGY_UNKNOWN', [['NOTE', 'fixture']])),
+      'Unrecognized strategy metadata omitted.',
+    )
+    const plain = [
+      'token=fixture-secret-value',
+      'Authorization: Bearer fixture-bearer-value',
+      'locator op://fixture/shared/binding',
+      'path /var/fixture/secret/file',
+      'session ses_fixture_session_token',
+      `inline ${STRATEGY_BINDING_MARKER} mention`,
+    ].join(' ')
+    const sanitized = sanitizeStrategyCommentText(plain)
+    for (const forbidden of [
+      'fixture-secret-value',
+      'fixture-bearer-value',
+      'op://',
+      '/var/fixture',
+      'ses_fixture_session_token',
+      STRATEGY_BINDING_MARKER,
+    ]) {
+      assert.equal(sanitized.includes(forbidden), false, `sanitized text must not include ${forbidden}`)
+    }
+    assert.match(sanitized, /\[redacted\]/)
+    assert.match(sanitized, /\[redacted-session\]/)
+    assert.match(sanitized, /\[redacted-locator\]/)
+
+    const parsed = parseStrategyComments([
+      comment(binding),
+      comment(marker(STRATEGY_CAPTURE_MARKER, [
+        ['CAPTURE_KEY', 'cap-secret'],
+        ['ACTOR', 'fixture-alpha'],
+        ['MODEL', 'model-a'],
+        ['POSITION', 'agree'],
+        ['SUMMARY', 'Uses session ses_fixture_summary_token.'],
+        ['UNCERTAINTY', 'Locator op://fixture/secret/locator and token=fixture-field-secret.'],
+      ])),
+    ])
+    const capture = parsed.captures[0]
+    assert.equal(parsed.bindingMarkerCount, 1)
+    assert.equal(parsed.unknownMarkerCount, 1)
+    assert.equal(parsed.entries.length, 1)
+    assert.equal(capture.summary.includes('ses_fixture_summary_token'), false)
+    assert.equal(capture.uncertainty.includes('op://'), false)
+    assert.equal(capture.uncertainty.includes('fixture-field-secret'), false)
+    assert.match(capture.summary, /\[redacted-session\]/)
+    assert.equal(redactSensitiveText('op://fixture/secret').includes('op://'), false)
+  })
+
+  it('detects strategy records and exact marker comments without treating plain comments as markers', () => {
+    assert.equal(isStrategyMarkerComment(marker(STRATEGY_CAPTURE_MARKER, [])), true)
+    assert.equal(isStrategyMarkerComment(`\n  ${STRATEGY_SYNTHESIS_MARKER}\nTHROUGH: 0`), true)
+    assert.equal(isStrategyMarkerComment(`Invitation:\n${STRATEGY_CAPTURE_MARKER}`), false)
+    assert.equal(isStrategyMarkerComment('Plain comment mentioning STRATEGY_CAPTURE'), false)
+
+    assert.equal(isStrategyRecord([STRATEGY_HOME_LABEL], []), true)
+    assert.equal(isStrategyRecord([STRATEGY_TOPIC_LABEL], []), true)
+    assert.equal(isStrategyRecord([], [comment(marker(STRATEGY_CAPTURE_MARKER, []))]), true)
+    assert.equal(isStrategyRecord(['decision'], [comment('plain comment')]), false)
+
+    assert.equal(isStrategyDiscussionRecord([STRATEGY_TOPIC_LABEL], []), true)
+    assert.equal(isStrategyDiscussionRecord([], [comment(marker(STRATEGY_SYNTHESIS_MARKER, []))]), true)
+    assert.equal(isStrategyDiscussionRecord([STRATEGY_HOME_LABEL], [comment('plain')]), false)
+    assert.equal(isStrategyDiscussionRecord([], [comment(bindingMarker())]), false)
+  })
+})
+
+function bindingMarker() {
+  return marker(STRATEGY_BINDING_MARKER, [['LOCATOR', 'op://fixture/shared/binding']])
+}
+
+describe('shared strategy discussion: participating homes and shared discovery', () => {
+  const board = buildStrategyBoard(
+    {
+      strategy: [
+        issue('fx-home-alpha', 'Strategy home — domain alpha', [STRATEGY_HOME_LABEL, 'domain-alpha'], { status: 'closed' }),
+        issue('fx-home-beta', 'Strategy home — domain beta', [STRATEGY_HOME_LABEL, 'domain-beta'], { status: 'closed' }),
+        issue('fx-home-gamma', 'Strategy home — domain gamma', [STRATEGY_HOME_LABEL, 'domain-gamma'], { status: 'closed' }),
+        issue('fx-topic-shared', 'Shared topic', [STRATEGY_TOPIC_LABEL, 'domain-alpha']),
+      ],
+    },
+    NOW,
+  )
+
+  it('discovers every linked home once and ignores decisions or blocking links', () => {
+    const detail: DetailResponse = {
+      issue: { id: 'fx-topic-shared', labels: [STRATEGY_TOPIC_LABEL, 'domain-alpha'] },
+      comments: [],
+      blocks: [
+        { id: 'fx-home-alpha', title: 'Strategy home — domain alpha', status: 'closed', dependency_type: 'relates-to' },
+        { id: 'fx-home-beta', title: 'Strategy home — domain beta', status: 'closed', dependency_type: 'related' },
+        { id: 'fx-decision-one', title: 'Decision one', status: 'open', dependency_type: 'related' },
+        { id: 'fx-blocker', title: 'Blocker', status: 'open', dependency_type: 'blocks' },
+      ],
+      blocked_by: [
+        { id: 'fx-home-gamma', title: 'Strategy home — domain gamma', status: 'closed', dependency_type: 'relates_to' },
+        { id: 'fx-home-alpha', title: 'Duplicate alpha link', status: 'closed', dependency_type: 'relates-to' },
+      ],
+    }
+    const homes = participatingHomesFromDetail(detail, 'fx-topic-shared', board)
+    assert.deepEqual(homes.map((home) => [home.id, home.name, home.domain, home.status, home.matched]), [
+      ['fx-home-alpha', 'domain-alpha', 'domain-alpha', 'closed', true],
+      ['fx-home-beta', 'domain-beta', 'domain-beta', 'closed', true],
+      ['fx-home-gamma', 'domain-gamma', 'domain-gamma', 'closed', true],
+    ])
+    assert.equal(homes.some((home) => home.id === 'fx-decision-one'), false)
+    assert.equal(homes.some((home) => home.id === 'fx-blocker'), false)
+    assert.deepEqual(participatingHomesFromDetail(detail, 'fx-topic-shared', null), [])
+    assert.deepEqual(participatingHomesFromDetail({ issue: {}, comments: [], blocks: [], blocked_by: [] }, 'fx-topic-shared', board), [])
+  })
+
+  it('builds shared and legacy views truthfully, including unlinked and domain-less topics', () => {
+    const sharedDetail: DetailResponse = {
+      issue: { id: 'fx-topic-shared', labels: [STRATEGY_TOPIC_LABEL, 'domain-alpha'] },
+      comments: [comment(marker(STRATEGY_CAPTURE_MARKER, [
+        ['CAPTURE_KEY', 'cap-1'],
+        ['ACTOR', 'fixture-alpha'],
+        ['MODEL', 'model-a'],
+        ['POSITION', 'agree'],
+        ['SUMMARY', 'Alpha agrees.'],
+      ]))],
+      blocks: [
+        { id: 'fx-home-alpha', title: 'Strategy home — domain alpha', status: 'closed', dependency_type: 'relates-to' },
+        { id: 'fx-home-beta', title: 'Strategy home — domain beta', status: 'closed', dependency_type: 'related' },
+        { id: 'fx-home-gamma', title: 'Strategy home — domain gamma', status: 'closed', dependency_type: 'relates-to' },
+      ],
+      blocked_by: [],
+    }
+    const shared = buildStrategyDiscussion({
+      topicId: 'fx-topic-shared',
+      detail: sharedDetail,
+      labels: [STRATEGY_TOPIC_LABEL, 'domain-alpha'],
+      board,
+    })
+    assert.equal(shared.isShared, true)
+    assert.deepEqual(shared.participatingHomes.map((home) => home.name), ['domain-alpha', 'domain-beta', 'domain-gamma'])
+    assert.deepEqual(shared.resumeDomains, ['domain-alpha', 'domain-beta', 'domain-gamma'])
+    assert.equal(shared.noSynthesisYet, true)
+    assert.equal(shared.noCapturesYet, false)
+
+    const singleDetail: DetailResponse = {
+      issue: { id: 'fx-topic-legacy', labels: [STRATEGY_TOPIC_LABEL, 'domain-beta'] },
+      comments: [],
+      blocks: [{ id: 'fx-home-beta', title: 'Strategy home — domain beta', status: 'closed', dependency_type: 'related' }],
+      blocked_by: [],
+    }
+    const single = buildStrategyDiscussion({
+      topicId: 'fx-topic-legacy',
+      detail: singleDetail,
+      labels: [STRATEGY_TOPIC_LABEL, 'domain-beta'],
+      board,
+    })
+    assert.equal(single.isShared, false)
+    assert.deepEqual(single.participatingHomes.map((home) => home.name), ['domain-beta'])
+    assert.deepEqual(single.resumeDomains, ['domain-beta'])
+    assert.equal(single.noSynthesisYet, true)
+    assert.equal(single.noCapturesYet, true)
+
+    const unlinked = buildStrategyDiscussion({
+      topicId: 'fx-topic-unlinked',
+      detail: { issue: {}, comments: [], blocks: [], blocked_by: [] },
+      labels: [STRATEGY_TOPIC_LABEL, 'domain-gamma'],
+      board,
+    })
+    assert.equal(unlinked.isShared, false)
+    assert.deepEqual(unlinked.participatingHomes, [])
+    assert.deepEqual(unlinked.resumeDomains, ['domain-gamma'])
+
+    const domainless = buildStrategyDiscussion({
+      topicId: 'fx-topic-domainless',
+      detail: { issue: {}, comments: [], blocks: [], blocked_by: [] },
+      labels: [STRATEGY_TOPIC_LABEL],
+      board,
+    })
+    assert.deepEqual(domainless.participatingHomes, [])
+    assert.deepEqual(domainless.resumeDomains, [])
   })
 })

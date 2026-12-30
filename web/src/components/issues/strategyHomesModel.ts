@@ -504,3 +504,598 @@ export function resumeGuidance(domain: string, state: HomeState | 'none' = 'read
   }
   return `${caveat}Resume ${name}: if this chat is the same native chat, continue there. Otherwise open a fresh chat and recover the shared state from the ${home}. This page does not launch a desktop app or prove that a session is active.`
 }
+
+// ---------------------------------------------------------------------------
+// Shared strategy discussion wire format and read-only reader model
+// ---------------------------------------------------------------------------
+
+export const STRATEGY_CAPTURE_MARKER = 'STRATEGY_CAPTURE'
+export const STRATEGY_SYNTHESIS_MARKER = 'STRATEGY_SYNTHESIS'
+export const STRATEGY_BINDING_MARKER = 'STRATEGY_BINDING'
+
+export const CAPTURE_POSITIONS = ['agree', 'amend', 'object', 'uncertain'] as const
+export type CapturePosition = (typeof CAPTURE_POSITIONS)[number] | 'unknown'
+
+export interface StrategyRawComment {
+  id?: string
+  author?: string
+  author_label?: string
+  created_at?: string | null
+  text?: string
+}
+
+export interface StrategyCapture {
+  kind: 'capture'
+  commentIndex: number
+  captureKey: string
+  actor: string
+  model: string
+  position: CapturePosition
+  summary: string
+  evidence: string[]
+  openQuestion: string
+  uncertainty: string
+  founderDirection: string
+  malformed: boolean
+  missingFields: string[]
+  createdAt: string
+}
+
+export interface StrategySynthesis {
+  kind: 'synthesis'
+  commentIndex: number
+  synthesisKey: string
+  actor: string
+  model: string
+  through: number | null
+  throughRaw: string
+  summary: string
+  evidence: string[]
+  openQuestion: string
+  malformed: boolean
+  missingFields: string[]
+  createdAt: string
+}
+
+export type StrategyDiscussionEntry = StrategyCapture | StrategySynthesis
+
+export type SynthesisCoverageStatus = 'ok' | 'missing' | 'malformed' | 'out-of-range' | 'non-positive'
+
+export interface SynthesisCoverage {
+  through: number | null
+  priorCommentCount: number
+  status: SynthesisCoverageStatus
+  coveredCaptureIndices: number[]
+  uncoveredCaptureIndices: number[]
+  note: string
+  warning: string
+}
+
+export interface ParticipatingHome {
+  id: string
+  name: string
+  domain: string
+  title: string
+  status: string
+  relation: string
+  matched: boolean
+  state: HomeState | null
+}
+
+export interface StrategyOpenQuestion {
+  text: string
+  sourceKind: 'capture' | 'synthesis'
+  commentIndex: number
+  actor: string
+}
+
+export interface StrategyEvidenceEntry {
+  text: string
+  sourceKind: 'capture' | 'synthesis'
+  commentIndex: number
+  actor: string
+}
+
+export interface ParsedStrategyComments {
+  entries: StrategyDiscussionEntry[]
+  captures: StrategyCapture[]
+  syntheses: StrategySynthesis[]
+  ignoredCommentCount: number
+  unknownMarkerCount: number
+  bindingMarkerCount: number
+  malformedCount: number
+}
+
+export interface StrategyDiscussionModel {
+  topicId: string
+  entries: StrategyDiscussionEntry[]
+  captures: StrategyCapture[]
+  syntheses: StrategySynthesis[]
+  latestSynthesis: StrategySynthesis | null
+  earlierSyntheses: StrategySynthesis[]
+  latestCoverage: SynthesisCoverage | null
+  coveredCaptureIndices: number[]
+  incrementalCaptures: StrategyCapture[]
+  dissentCaptures: StrategyCapture[]
+  positionCounts: Record<CapturePosition, number>
+  openQuestions: StrategyOpenQuestion[]
+  evidence: StrategyEvidenceEntry[]
+  ignoredCommentCount: number
+  unknownMarkerCount: number
+  bindingMarkerCount: number
+  malformedCount: number
+  hasData: boolean
+  noSynthesisYet: boolean
+  noCapturesYet: boolean
+  participatingHomes: ParticipatingHome[]
+  isShared: boolean
+  topicDomain: string
+  resumeDomains: string[]
+}
+
+export interface StrategyDiscussionInput {
+  topicId: string
+  detail?: DetailResponse | null
+  comments?: readonly StrategyRawComment[] | null
+  labels?: readonly unknown[] | null
+  board?: StrategyBoard | null
+}
+
+function firstNonEmptyLine(text: unknown): string {
+  const lines = String(text ?? '').split(/\r?\n/)
+  for (const line of lines) {
+    const trimmed = line.trim()
+    if (trimmed) return trimmed
+  }
+  return ''
+}
+
+/** True for a comment whose first non-empty line is a STRATEGY_* marker block. */
+export function isStrategyMarkerComment(text: unknown): boolean {
+  const first = firstNonEmptyLine(text)
+  return /^STRATEGY_[A-Z0-9_]+$/.test(first)
+}
+
+function stripBindingBlocks(text: string): string {
+  const lines = text.split(/\r?\n/)
+  const out: string[] = []
+  let skipping = false
+  for (const line of lines) {
+    if (/^\s*STRATEGY_BINDING\b/.test(line)) {
+      skipping = true
+      continue
+    }
+    if (skipping) {
+      if (!line.trim()) skipping = false
+      continue
+    }
+    out.push(line)
+  }
+  return out.join('\n')
+}
+
+/** Redact session-like tokens, binding locators and credential-shaped values from display text. */
+export function redactSensitiveText(value: unknown): string {
+  let text = stripBindingBlocks(String(value ?? ''))
+  text = text.replace(/\b(?:op|vault|secret|keychain):\/\/[^\s,;)]+/gi, '[redacted-locator]')
+  text = text.replace(/\b([a-z][a-z0-9+.-]*:\/\/)([^/\s:@]+):([^/\s@]+)@/gi, '$1[redacted]@')
+  text = text.replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [redacted]')
+  text = text.replace(/\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{8,}\b/gi, '[redacted-token]')
+  text = text.replace(/\bsk-[A-Za-z0-9_-]{8,}\b/gi, '[redacted-token]')
+  text = text.replace(/\bAKIA[0-9A-Z]{12,}\b/g, '[redacted-token]')
+  text = text.replace(/\bxox[baprs]-[A-Za-z0-9-]{8,}\b/gi, '[redacted-token]')
+  text = text.replace(
+    /\b((?:api[_-]?key|token|secret|password|passwd|credential|auth|session|session_id|binding|locator)\s*[:=]\s*)[^\s,;]+/gi,
+    '$1[redacted]',
+  )
+  text = text.replace(/(^|[\s(])(?:\/(?:home|Users|content|private|var|root)\/)[^\s)]+/g, '$1[redacted-path]')
+  text = text.replace(/\b[a-z]:\\users\\[^\s)]+/gi, '[redacted-path]')
+  text = text.replace(/\bses_[A-Za-z0-9_-]+/gi, '[redacted-session]')
+  text = text.replace(/\bSTRATEGY_BINDING\b/gi, '[redacted]')
+  return text.trim()
+}
+
+/** Safe text for the generic comments list on strategy records: never expose binding or raw marker blocks. */
+export function sanitizeStrategyCommentText(text: unknown): string {
+  const raw = String(text ?? '')
+  const first = firstNonEmptyLine(raw)
+  if (first === STRATEGY_BINDING_MARKER) return 'Strategy binding details are not displayed.'
+  if (first === STRATEGY_CAPTURE_MARKER || first === STRATEGY_SYNTHESIS_MARKER) {
+    return 'Structured strategy comment — parsed in the shared discussion.'
+  }
+  if (/^STRATEGY_[A-Z0-9_]+$/.test(first)) return 'Unrecognized strategy metadata omitted.'
+  return redactSensitiveText(raw)
+}
+
+/** True when labels or comments identify a read-only strategy record. */
+export function isStrategyRecord(
+  labels: readonly unknown[] | null | undefined,
+  comments?: readonly StrategyRawComment[] | null,
+): boolean {
+  const normalized = normalizeLabels(labels)
+  if (normalized.includes(STRATEGY_HOME_LABEL) || normalized.includes(STRATEGY_TOPIC_LABEL)) return true
+  return (comments || []).some((comment) => isStrategyMarkerComment(comment?.text))
+}
+
+/** True when the record is a strategy-topic (including legacy topics with only marker comments). */
+export function isStrategyDiscussionRecord(
+  labels: readonly unknown[] | null | undefined,
+  comments?: readonly StrategyRawComment[] | null,
+): boolean {
+  const normalized = normalizeLabels(labels)
+  if (normalized.includes(STRATEGY_TOPIC_LABEL)) return true
+  return (comments || []).some((comment) => {
+    const first = firstNonEmptyLine(comment?.text)
+    return first === STRATEGY_CAPTURE_MARKER || first === STRATEGY_SYNTHESIS_MARKER
+  })
+}
+
+function parseMarkerFields(text: unknown): { marker: string; fields: Map<string, string[]> } {
+  const lines = String(text ?? '').split(/\r?\n/)
+  const firstIndex = lines.findIndex((line) => line.trim().length > 0)
+  if (firstIndex < 0) return { marker: '', fields: new Map() }
+  const marker = lines[firstIndex].trim()
+  const fields = new Map<string, string[]>()
+  for (const line of lines.slice(firstIndex + 1)) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    const match = /^([A-Za-z][A-Za-z0-9_]*)\s*:\s*(.*)$/.exec(trimmed)
+    if (!match) continue
+    const key = match[1].toUpperCase()
+    const value = match[2].trim()
+    const list = fields.get(key) || []
+    list.push(value)
+    fields.set(key, list)
+  }
+  return { marker, fields }
+}
+
+function scalarField(fields: Map<string, string[]>, key: string): string {
+  const values = fields.get(key) || []
+  for (const value of values) {
+    if (String(value || '').trim()) return redactSensitiveText(value)
+  }
+  return ''
+}
+
+function listField(fields: Map<string, string[]>, key: string): string[] {
+  return (fields.get(key) || []).map((value) => redactSensitiveText(value)).filter(Boolean)
+}
+
+function rawScalar(fields: Map<string, string[]>, key: string): string {
+  const values = fields.get(key) || []
+  for (const value of values) {
+    if (String(value || '').trim()) return String(value).trim()
+  }
+  return ''
+}
+
+function parseCaptureComment(
+  commentIndex: number,
+  fields: Map<string, string[]>,
+  createdAt: string,
+): StrategyCapture {
+  const missingFields: string[] = []
+  const captureKey = scalarField(fields, 'CAPTURE_KEY')
+  const actor = scalarField(fields, 'ACTOR')
+  const model = scalarField(fields, 'MODEL')
+  const positionRaw = rawScalar(fields, 'POSITION').toLowerCase()
+  const summary = scalarField(fields, 'SUMMARY')
+  if (!captureKey) missingFields.push('CAPTURE_KEY')
+  if (!actor) missingFields.push('ACTOR')
+  if (!model) missingFields.push('MODEL')
+  if (!positionRaw) missingFields.push('POSITION')
+  else if (!(CAPTURE_POSITIONS as readonly string[]).includes(positionRaw)) missingFields.push('POSITION (invalid)')
+  if (!summary) missingFields.push('SUMMARY')
+  const position: CapturePosition = (CAPTURE_POSITIONS as readonly string[]).includes(positionRaw)
+    ? (positionRaw as CapturePosition)
+    : 'unknown'
+  return {
+    kind: 'capture',
+    commentIndex,
+    captureKey,
+    actor,
+    model,
+    position,
+    summary,
+    evidence: listField(fields, 'EVIDENCE'),
+    openQuestion: scalarField(fields, 'OPEN_QUESTION'),
+    uncertainty: scalarField(fields, 'UNCERTAINTY'),
+    founderDirection: scalarField(fields, 'FOUNDER_DIRECTION'),
+    malformed: missingFields.length > 0,
+    missingFields,
+    createdAt,
+  }
+}
+
+function parseSynthesisComment(
+  commentIndex: number,
+  fields: Map<string, string[]>,
+  createdAt: string,
+): StrategySynthesis {
+  const missingFields: string[] = []
+  const synthesisKey = scalarField(fields, 'SYNTHESIS_KEY')
+  const actor = scalarField(fields, 'ACTOR')
+  const model = scalarField(fields, 'MODEL')
+  const throughRaw = rawScalar(fields, 'THROUGH')
+  const summary = scalarField(fields, 'SUMMARY')
+  let through: number | null = null
+  if (!throughRaw) {
+    missingFields.push('THROUGH')
+  } else if (!/^-?\d+$/.test(throughRaw)) {
+    missingFields.push('THROUGH (invalid)')
+  } else {
+    const parsed = Number(throughRaw)
+    if (!Number.isFinite(parsed) || !Number.isInteger(parsed) || parsed < 0) {
+      missingFields.push('THROUGH (invalid)')
+    } else {
+      through = parsed
+    }
+  }
+  if (!synthesisKey) missingFields.push('SYNTHESIS_KEY')
+  if (!actor) missingFields.push('ACTOR')
+  if (!model) missingFields.push('MODEL')
+  if (!summary) missingFields.push('SUMMARY')
+  return {
+    kind: 'synthesis',
+    commentIndex,
+    synthesisKey,
+    actor,
+    model,
+    through,
+    throughRaw: throughRaw ? redactSensitiveText(throughRaw) : '',
+    summary,
+    evidence: listField(fields, 'EVIDENCE'),
+    openQuestion: scalarField(fields, 'OPEN_QUESTION'),
+    malformed: missingFields.length > 0,
+    missingFields,
+    createdAt,
+  }
+}
+
+/** Parse chronological detail comments. Only exact marker comments become entries. */
+export function parseStrategyComments(comments: readonly StrategyRawComment[] | null | undefined): ParsedStrategyComments {
+  const entries: StrategyDiscussionEntry[] = []
+  const captures: StrategyCapture[] = []
+  const syntheses: StrategySynthesis[] = []
+  let ignoredCommentCount = 0
+  let unknownMarkerCount = 0
+  let bindingMarkerCount = 0
+  const list = Array.isArray(comments) ? comments : []
+  list.forEach((comment, commentIndex) => {
+    const text = String(comment?.text ?? '')
+    const { marker, fields } = parseMarkerFields(text)
+    const createdAt = typeof comment?.created_at === 'string' ? comment.created_at.trim() : ''
+    if (!marker) {
+      if (text.trim()) ignoredCommentCount += 1
+      return
+    }
+    if (marker === STRATEGY_CAPTURE_MARKER) {
+      const capture = parseCaptureComment(commentIndex, fields, createdAt)
+      entries.push(capture)
+      captures.push(capture)
+      return
+    }
+    if (marker === STRATEGY_SYNTHESIS_MARKER) {
+      const synthesis = parseSynthesisComment(commentIndex, fields, createdAt)
+      entries.push(synthesis)
+      syntheses.push(synthesis)
+      return
+    }
+    if (marker === STRATEGY_BINDING_MARKER) {
+      bindingMarkerCount += 1
+      unknownMarkerCount += 1
+      return
+    }
+    if (/^STRATEGY_[A-Z0-9_]+$/.test(marker)) {
+      unknownMarkerCount += 1
+      return
+    }
+    ignoredCommentCount += 1
+  })
+  const malformedCount = entries.filter((entry) => entry.malformed).length
+  return { entries, captures, syntheses, ignoredCommentCount, unknownMarkerCount, bindingMarkerCount, malformedCount }
+}
+
+/** Compute which captures a synthesis covers, and the truthful coverage note/warning. */
+export function synthesisCoverage(
+  synthesis: StrategySynthesis,
+  captures: readonly StrategyCapture[],
+): SynthesisCoverage {
+  const priorCommentCount = synthesis.commentIndex
+  const allIndices = captures.map((capture) => capture.commentIndex)
+  if (synthesis.through === null) {
+    const missing = synthesis.missingFields.some((field) => field === 'THROUGH')
+    return {
+      through: null,
+      priorCommentCount,
+      status: missing ? 'missing' : 'malformed',
+      coveredCaptureIndices: [],
+      uncoveredCaptureIndices: allIndices,
+      note: 'Coverage unavailable — THROUGH is missing or malformed; all captures are shown as contributions.',
+      warning: 'Synthesis THROUGH is missing or malformed; no captures are hidden and all are shown as contributions.',
+    }
+  }
+  const through = synthesis.through
+  if (through > priorCommentCount) {
+    return {
+      through,
+      priorCommentCount,
+      status: 'out-of-range',
+      coveredCaptureIndices: [],
+      uncoveredCaptureIndices: allIndices,
+      note: `Covers comments through #${through} (out of range: only ${priorCommentCount} prior comments)`,
+      warning: `Synthesis THROUGH ${through} exceeds the ${priorCommentCount} prior comments; coverage is unclear, so no captures are hidden and all are shown as contributions.`,
+    }
+  }
+  if (through <= 0) {
+    return {
+      through,
+      priorCommentCount,
+      status: 'non-positive',
+      coveredCaptureIndices: [],
+      uncoveredCaptureIndices: allIndices,
+      note: `Covers comments through #${through}`,
+      warning:
+        priorCommentCount > 0
+          ? 'Synthesis THROUGH 0 or less covers no prior comments; all captures are shown as contributions.'
+          : '',
+    }
+  }
+  const covered = allIndices.filter((index) => index < through)
+  const uncovered = allIndices.filter((index) => index >= through)
+  return {
+    through,
+    priorCommentCount,
+    status: 'ok',
+    coveredCaptureIndices: covered,
+    uncoveredCaptureIndices: uncovered,
+    note: `Covers comments through #${through}`,
+    warning: '',
+  }
+}
+
+/** Non-blocking linked strategy homes for a topic, matching board rows for domain names. */
+export function participatingHomesFromDetail(
+  detail: DetailResponse | null | undefined,
+  sourceTopicId: string,
+  board?: StrategyBoard | null,
+  _topicLabels?: readonly unknown[] | null,
+): ParticipatingHome[] {
+  const links = linkedDecisionsFromDetail(detail, sourceTopicId)
+  if (links.length === 0) return []
+  const homes = board?.homes || []
+  if (homes.length > 0) {
+    const byId = new Map(homes.map((home) => [home.id, home]))
+    const matched: ParticipatingHome[] = []
+    const seen = new Set<string>()
+    for (const link of links) {
+      const home = byId.get(link.id)
+      if (!home || seen.has(home.id)) continue
+      seen.add(home.id)
+      matched.push({
+        id: home.id,
+        name: home.domain || home.title || home.id,
+        domain: home.domain,
+        title: home.title || link.title,
+        status: link.status || home.status,
+        relation: link.relation,
+        matched: true,
+        state: home.state,
+      })
+    }
+    matched.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
+    return matched
+  }
+  // Board unavailable: related links cannot be confirmed as strategy homes, so none are guessed.
+  return []
+}
+
+function pushUnique<T>(out: T[], seen: Set<string>, key: string, value: T): void {
+  if (!key || seen.has(key)) return
+  seen.add(key)
+  out.push(value)
+}
+
+/** Build the read-only discussion model: latest synthesis, incremental captures, dissent, history. */
+export function buildStrategyDiscussion(input: StrategyDiscussionInput): StrategyDiscussionModel {
+  const rawComments = input.comments ?? input.detail?.comments ?? []
+  const parsed = parseStrategyComments(rawComments)
+  const labels = input.labels ?? ((input.detail?.issue?.labels as unknown[] | undefined) ?? [])
+  const participatingHomes = participatingHomesFromDetail(input.detail, input.topicId, input.board, labels)
+  const normalizedLabels = normalizeLabels(labels)
+  const topicCandidates = domainCandidates(normalizedLabels)
+  const topicDomain = topicCandidates.length === 1 ? topicCandidates[0] : ''
+  const resumeDomains: string[] = []
+  const seenDomains = new Set<string>()
+  for (const home of participatingHomes) {
+    if (home.domain) pushUnique(resumeDomains, seenDomains, home.domain, home.domain)
+  }
+  if (resumeDomains.length === 0 && topicDomain) resumeDomains.push(topicDomain)
+
+  const syntheses = [...parsed.syntheses].sort((a, b) => a.commentIndex - b.commentIndex)
+  const latestSynthesis = syntheses.length > 0 ? syntheses[syntheses.length - 1] : null
+  const earlierSyntheses = syntheses.slice(0, -1)
+  const latestCoverage = latestSynthesis ? synthesisCoverage(latestSynthesis, parsed.captures) : null
+  const coveredSet = new Set(latestCoverage?.coveredCaptureIndices || [])
+  const incrementalCaptures = latestSynthesis
+    ? parsed.captures.filter((capture) => !coveredSet.has(capture.commentIndex))
+    : [...parsed.captures]
+  const dissentCaptures = parsed.captures.filter(
+    (capture) => capture.position === 'object' || capture.position === 'amend' || capture.position === 'uncertain',
+  )
+  const positionCounts: Record<CapturePosition, number> = {
+    agree: 0,
+    amend: 0,
+    object: 0,
+    uncertain: 0,
+    unknown: 0,
+  }
+  for (const capture of parsed.captures) positionCounts[capture.position] += 1
+
+  const openQuestions: StrategyOpenQuestion[] = []
+  const evidence: StrategyEvidenceEntry[] = []
+  const seenQuestions = new Set<string>()
+  const seenEvidence = new Set<string>()
+  for (const entry of parsed.entries) {
+    if (entry.openQuestion) {
+      pushUnique(openQuestions, seenQuestions, entry.openQuestion.toLowerCase(), {
+        text: entry.openQuestion,
+        sourceKind: entry.kind,
+        commentIndex: entry.commentIndex,
+        actor: entry.actor,
+      })
+    }
+    for (const item of entry.evidence) {
+      pushUnique(evidence, seenEvidence, item.toLowerCase(), {
+        text: item,
+        sourceKind: entry.kind,
+        commentIndex: entry.commentIndex,
+        actor: entry.actor,
+      })
+    }
+  }
+
+  return {
+    topicId: input.topicId,
+    entries: parsed.entries,
+    captures: parsed.captures,
+    syntheses,
+    latestSynthesis,
+    earlierSyntheses,
+    latestCoverage,
+    coveredCaptureIndices: latestCoverage?.coveredCaptureIndices || [],
+    incrementalCaptures,
+    dissentCaptures,
+    positionCounts,
+    openQuestions,
+    evidence,
+    ignoredCommentCount: parsed.ignoredCommentCount,
+    unknownMarkerCount: parsed.unknownMarkerCount,
+    bindingMarkerCount: parsed.bindingMarkerCount,
+    malformedCount: parsed.malformedCount,
+    hasData: parsed.entries.length > 0,
+    noSynthesisYet: syntheses.length === 0,
+    noCapturesYet: parsed.captures.length === 0,
+    participatingHomes,
+    isShared: participatingHomes.length > 1,
+    topicDomain,
+    resumeDomains,
+  }
+}
+
+/** Human label for a capture position. Unknown is never treated as agreement. */
+export function capturePositionLabel(position: CapturePosition): string {
+  switch (position) {
+    case 'agree':
+      return 'Agree'
+    case 'amend':
+      return 'Amend'
+    case 'object':
+      return 'Object'
+    case 'uncertain':
+      return 'Uncertain'
+    default:
+      return 'Unknown'
+  }
+}

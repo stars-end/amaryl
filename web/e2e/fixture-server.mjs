@@ -47,7 +47,7 @@
  *   POST /__fixture/lead-display[&off=1]        give two board leads a `display_name` (the `[web.leads.<slug>] display_name` fixtures; off through `/__fixture/reset`): the UI then labels them with it while every route, filter and target keeps the canonical slug
  *   POST /__fixture/session-insights[&xray=1&thinking=1&quota=1&widgets=1 | &off=1]  decorate the synthetic lumen-park sessions with upstream OpenCode context stats (plus an agy usage fallback), thinking display titles/updates, an ACP -32003 quota error, and a raw-fence widget turn (off through `/__fixture/reset`)
  *   POST /__fixture/session-media[&mode=<paged|404|503>&kinds=<all|image>|off=1]  switch the Session Media fixtures on (off through `/__fixture/reset`; `kinds=image` is an images-only index): the `sable-ridge` OpenCode lead's reply then carries a Mermaid diagram and an inline image, and its asset index serves two pages (24 + 9 rows) whose bytes the content route answers; `404` / `503` make the index an `available: false` page with that status, as Amaryl's proxy answers an OpenCode server with no media index. GET /__fixture/session-media-hits lists the asset bytes served since the switch.
- *   POST /__fixture/strategy[&mode=<default|empty|ambiguous|unavailable>][&new=1|&off=1]  switch the synthetic strategy fixture on (off through `/__fixture/reset`): /api/board carries three synthetic strategy homes, retained topics (including closed and deferred records), and related decision links are served from /api/detail; `new=1` adds a new deferred contribution for the refresh gate, and the other modes cover empty, duplicate/ambiguous and unavailable states
+ *   POST /__fixture/strategy[&mode=<default|empty|ambiguous|unavailable>][&new=1|&later=1|&mismatch=1|&off=1]  switch the synthetic strategy fixture on (off through `/__fixture/reset`): /api/board carries three synthetic strategy homes, retained topics (including closed and deferred records), a shared discussion linked to all three homes, and related decision links are served from /api/detail; `new=1` adds a new deferred contribution for the refresh gate, `later=1` adds a later discussion comment for the in-topic refresh gate, `mismatch=1` adds a synthesis whose THROUGH exceeds the prior comments, and the other modes cover empty, duplicate/ambiguous and unavailable states
  */
 import { createHash } from 'node:crypto'
 import { deflateSync } from 'node:zlib'
@@ -2142,7 +2142,7 @@ const capacityFixture = { on: false }
  * Synthetic strategy discovery fixture, off until `/__fixture/strategy` switches it on and
  * cleared by `/__fixture/reset`. All ids, titles and domains are made up.
  */
-const strategyFixture = { on: false, mode: 'default', newContribution: false }
+const strategyFixture = { on: false, mode: 'default', newContribution: false, laterContribution: false, mismatchSynthesis: false }
 const STRATEGY_DECISION_CLOSED = { id: 'fx-strategy-decision-closed', title: 'Decision — domain alpha rollout', status: 'closed' }
 const STRATEGY_DECISION_OPEN = { id: 'fx-strategy-decision-open', title: 'Decision — domain alpha budget', status: 'open' }
 /**
@@ -2246,6 +2246,7 @@ const strategyBoardExtra = () => {
     strategyClosedRow('fx-strategy-topic-alpha-closed', 'Closed retained topic — domain alpha', ['strategy-topic', 'domain-alpha']),
     strategyClosedRow('fx-strategy-topic-gamma-archived', 'Archived retained topic — domain gamma', ['strategy-topic', 'strategy-archived', 'domain-gamma']),
     strategyIssueRow('fx-strategy-topic-beta-deferred', 'Deferred retained topic — domain beta', 'deferred', ['strategy-topic', 'domain-beta']),
+    strategyIssueRow('fx-strategy-topic-shared', 'Shared strategy discussion — alpha beta gamma', 'open', ['strategy-topic', 'domain-alpha']),
   ]
   if (strategyFixture.newContribution) {
     strategy.push(
@@ -2269,6 +2270,176 @@ const withStrategyFixture = (board) => {
     deferred: [...(board.deferred || []), ...extra.deferred],
     strategy: [...(board.strategy || []), ...extra.strategy],
   }
+}
+
+/** Chronological shared-discussion comments: captures, binding block, synthesis, post-synthesis and malformed entries. */
+const strategySharedComments = () => {
+  const comments = [
+    {
+      id: 'fx-shared-comment-0',
+      author: 'fixture',
+      author_label: 'Fixture participant',
+      created_at: agoMin(90),
+      text: 'Invitation: please join the shared strategy chat when convenient.',
+    },
+    {
+      id: 'fx-shared-comment-1',
+      author: 'fixture',
+      author_label: 'Fixture alpha contributor',
+      created_at: agoMin(85),
+      text: [
+        'STRATEGY_CAPTURE',
+        'CAPTURE_KEY: cap-alpha-agree',
+        'ACTOR: fixture-alpha',
+        'MODEL: model-fixture-a',
+        'POSITION: agree',
+        'SUMMARY: Domain alpha agrees with the shared rollout baseline.',
+        'EVIDENCE: Evidence note alpha: baseline latency within target.',
+        'OPEN_QUESTION: Should the rollout pause during the fixture freeze?',
+      ].join('\n'),
+    },
+    {
+      id: 'fx-shared-comment-2',
+      author: 'fixture',
+      author_label: 'Fixture beta contributor',
+      created_at: agoMin(80),
+      text: [
+        'STRATEGY_CAPTURE',
+        'CAPTURE_KEY: cap-beta-amend',
+        'ACTOR: fixture-beta',
+        'MODEL: model-fixture-b',
+        'POSITION: amend',
+        'SUMMARY: Domain beta amends the rollout to stage the fixture migration.',
+        'EVIDENCE: Evidence note beta: staged migration reduces risk.',
+        'EVIDENCE: Evidence note beta: rollback drill passed.',
+        'UNCERTAINTY: Staging window depends on fixture capacity (session ses_fixture_capture_session).',
+      ].join('\n'),
+    },
+    {
+      id: 'fx-shared-comment-3',
+      author: 'fixture',
+      author_label: 'Fixture gamma contributor',
+      created_at: agoMin(75),
+      text: [
+        'STRATEGY_CAPTURE',
+        'CAPTURE_KEY: cap-gamma-object',
+        'ACTOR: fixture-gamma',
+        'MODEL: model-fixture-c',
+        'POSITION: object',
+        'SUMMARY: Domain gamma objects to the shared freeze window.',
+        'EVIDENCE: Evidence note gamma: freeze conflicts with scheduled maintenance.',
+        'OPEN_QUESTION: Can the freeze move one week later?',
+      ].join('\n'),
+    },
+    {
+      id: 'fx-shared-comment-4',
+      author: 'fixture',
+      author_label: 'Fixture founder',
+      created_at: agoMin(70),
+      text: [
+        'STRATEGY_CAPTURE',
+        'CAPTURE_KEY: cap-founder-uncertain',
+        'ACTOR: fixture-founder',
+        'MODEL: model-fixture-lead',
+        'POSITION: uncertain',
+        'SUMMARY: Founder wants a reversible rollout with an explicit checkpoint.',
+        'FOUNDER_DIRECTION: Prefer a reversible rollout with a checkpoint before the freeze.',
+        'OPEN_QUESTION: Which checkpoint proves the rollout is safe?',
+      ].join('\n'),
+    },
+    {
+      id: 'fx-shared-comment-5',
+      author: 'fixture',
+      author_label: 'Fixture binding',
+      created_at: agoMin(65),
+      text: [
+        'STRATEGY_BINDING',
+        'SESSION: ses_fixture_shared_binding',
+        'LOCATOR: op://fixture/shared/binding',
+      ].join('\n'),
+    },
+    {
+      id: 'fx-shared-comment-6',
+      author: 'fixture',
+      author_label: 'Fixture synthesizer',
+      created_at: agoMin(60),
+      text: [
+        'STRATEGY_SYNTHESIS',
+        'SYNTHESIS_KEY: syn-shared-1',
+        'ACTOR: fixture-synthesizer',
+        'MODEL: model-fixture-synth',
+        'THROUGH: 6',
+        'SUMMARY: Shared synthesis: adopt a reversible staged rollout with a checkpoint.',
+        'EVIDENCE: Synthesis evidence: staged rollout keeps rollback available.',
+        'EVIDENCE: Synthesis evidence: checkpoint metrics agreed across domains.',
+        'OPEN_QUESTION: Confirm the checkpoint owner?',
+      ].join('\n'),
+    },
+    {
+      id: 'fx-shared-comment-7',
+      author: 'fixture',
+      author_label: 'Fixture alpha contributor',
+      created_at: agoMin(50),
+      text: [
+        'STRATEGY_CAPTURE',
+        'CAPTURE_KEY: cap-alpha-post',
+        'ACTOR: fixture-alpha',
+        'MODEL: model-fixture-a',
+        'POSITION: agree',
+        'SUMMARY: Domain alpha confirms the checkpoint proposal.',
+        'EVIDENCE: Evidence note alpha: checkpoint metrics agreed.',
+      ].join('\n'),
+    },
+    {
+      id: 'fx-shared-comment-8',
+      author: 'fixture',
+      author_label: 'Fixture incomplete contributor',
+      created_at: agoMin(40),
+      text: [
+        'STRATEGY_CAPTURE',
+        'CAPTURE_KEY: cap-malformed',
+        'ACTOR: fixture-incomplete',
+        'SUMMARY: Incomplete contribution missing model and position.',
+        'EVIDENCE: Evidence note incomplete: fields are missing.',
+      ].join('\n'),
+    },
+  ]
+  if (strategyFixture.laterContribution) {
+    comments.push({
+      id: 'fx-shared-comment-9',
+      author: 'fixture',
+      author_label: 'Fixture beta contributor',
+      created_at: agoMin(1),
+      text: [
+        'STRATEGY_CAPTURE',
+        'CAPTURE_KEY: cap-refresh-later',
+        'ACTOR: fixture-beta',
+        'MODEL: model-fixture-b',
+        'POSITION: object',
+        'SUMMARY: Later contribution surfaced after refresh: domain beta objects to the checkpoint date.',
+        'EVIDENCE: Evidence note beta: checkpoint date conflicts with fixture rehearsal.',
+        'OPEN_QUESTION: Should the checkpoint move one day earlier?',
+      ].join('\n'),
+    })
+  }
+  if (strategyFixture.mismatchSynthesis) {
+    comments.push({
+      id: 'fx-shared-comment-mismatch',
+      author: 'fixture',
+      author_label: 'Fixture synthesizer',
+      created_at: agoMin(35),
+      text: [
+        'STRATEGY_SYNTHESIS',
+        'SYNTHESIS_KEY: syn-shared-mismatch',
+        'ACTOR: fixture-synthesizer',
+        'MODEL: model-fixture-synth',
+        'THROUGH: 99',
+        'SUMMARY: Mismatched synthesis claims coverage beyond the available comments.',
+        'EVIDENCE: Synthesis evidence: mismatch must be surfaced, never hidden.',
+      ].join('\n'),
+    })
+  }
+  return comments
 }
 
 /** Detail payloads for synthetic strategy records: related decisions come from blocks/blocked_by. */
@@ -2298,10 +2469,24 @@ const strategyDetailFor = (id) => {
       blocks: [],
       blocked_by: [{ ...STRATEGY_DECISION_OPEN, dependency_type: 'related' }],
     },
+    'fx-strategy-topic-shared': {
+      blocks: [
+        { id: 'fx-strategy-home-alpha', title: 'Strategy home — domain alpha', status: 'closed', dependency_type: 'relates-to' },
+        { id: 'fx-strategy-home-beta', title: 'Strategy home — domain beta', status: 'closed', dependency_type: 'related' },
+        { id: 'fx-strategy-home-gamma', title: 'Strategy home — domain gamma', status: 'closed', dependency_type: 'relates-to' },
+      ],
+      blocked_by: [],
+    },
   }[id] || { blocks: [], blocked_by: [] }
   return {
-    issue: { id: row.id, title: row.title, status: row.status, updated_at: row.updated_at || now() },
-    comments: [],
+    issue: {
+      id: row.id,
+      title: row.title,
+      status: row.status,
+      updated_at: row.updated_at || now(),
+      labels: row.labels || [],
+    },
+    comments: id === 'fx-strategy-topic-shared' ? strategySharedComments() : [],
     peer_reviews: [],
     blocked_by: related.blocked_by,
     blocks: related.blocks,
@@ -3245,12 +3430,20 @@ const server = createServer(async (req, res) => {
     }
     if (p === '/__fixture/strategy') {
       if (url.searchParams.get('off') === '1') {
-        Object.assign(strategyFixture, { on: false, mode: 'default', newContribution: false })
+        Object.assign(strategyFixture, {
+          on: false,
+          mode: 'default',
+          newContribution: false,
+          laterContribution: false,
+          mismatchSynthesis: false,
+        })
       } else {
         strategyFixture.on = true
         const requested = url.searchParams.get('mode') || 'default'
         strategyFixture.mode = ['default', 'empty', 'ambiguous', 'unavailable'].includes(requested) ? requested : 'default'
         strategyFixture.newContribution = url.searchParams.get('new') === '1'
+        strategyFixture.laterContribution = url.searchParams.get('later') === '1'
+        strategyFixture.mismatchSynthesis = url.searchParams.get('mismatch') === '1'
       }
       return json(res, { ok: true, ...strategyFixture })
     }
@@ -3360,7 +3553,13 @@ const server = createServer(async (req, res) => {
       Object.assign(sessionInsights, { xray: false, thinking: false, quota: false, widgets: false })
       leadDisplayNames.on = false
       capacityFixture.on = false
-      Object.assign(strategyFixture, { on: false, mode: 'default', newContribution: false })
+      Object.assign(strategyFixture, {
+        on: false,
+        mode: 'default',
+        newContribution: false,
+        laterContribution: false,
+        mismatchSynthesis: false,
+      })
       Object.assign(uxFixture, { degradedAlert: false, awayGate: false })
       Object.assign(rexTerminal, { on: false, method: 'submit', fail: false, conflict: false, target: '', state: 'idle', pid: 4242, sends: [] })
       for (const s of streams.values()) for (const c of s.clients) c.end()

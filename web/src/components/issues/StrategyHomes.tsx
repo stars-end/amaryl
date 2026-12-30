@@ -1,18 +1,22 @@
 import { useEffect, useMemo, useState } from 'react'
 import { Badge, type BadgeProps } from '@/components/ui/badge'
 import { cn } from '@/lib/utils'
-import type { ClosedItem, CompactIssue } from '../../types'
+import type { ClosedItem, CompactIssue, DetailResponse } from '../../types'
 import { getDetail } from '../../api'
 import { ageLabel, statusLabel } from './labels'
 import {
   MAX_DETAIL_FETCHES,
   buildStrategyBoard,
+  buildStrategyDiscussion,
   homeStateLabel,
   linkedDecisionsFromDetail,
+  participatingHomesFromDetail,
   resumeGuidance,
   topicStateLabel,
   type HomeState,
   type LinkedDecision,
+  type ParticipatingHome,
+  type StrategyDiscussionModel,
   type StrategyTopic,
   type TopicState,
 } from './strategyHomesModel'
@@ -21,6 +25,7 @@ interface DetailLinksState {
   loading: boolean
   unavailable: boolean
   links: LinkedDecision[]
+  detail: DetailResponse | null
 }
 
 interface StrategyHomesProps {
@@ -56,7 +61,9 @@ function updatedText(value?: string | null): string {
 function detailStateFor(states: Record<string, DetailLinksState>, topicId: string, capped: boolean): DetailLinksState {
   const existing = states[topicId]
   if (existing) return existing
-  return capped ? { loading: false, unavailable: true, links: [] } : { loading: true, unavailable: false, links: [] }
+  return capped
+    ? { loading: false, unavailable: true, links: [], detail: null }
+    : { loading: true, unavailable: false, links: [], detail: null }
 }
 
 /**
@@ -90,7 +97,7 @@ export function StrategyHomes({
     let cancelled = false
     const ids = topicIdsKey ? topicIdsKey.split('|') : []
     const initial: Record<string, DetailLinksState> = {}
-    for (const id of ids) initial[id] = { loading: true, unavailable: false, links: [] }
+    for (const id of ids) initial[id] = { loading: true, unavailable: false, links: [], detail: null }
     setDetailStates(initial)
     for (const id of ids) {
       getDetail(id)
@@ -98,14 +105,19 @@ export function StrategyHomes({
           if (cancelled) return
           setDetailStates((prev) => ({
             ...prev,
-            [id]: { loading: false, unavailable: false, links: linkedDecisionsFromDetail(detail, id) },
+            [id]: {
+              loading: false,
+              unavailable: false,
+              links: linkedDecisionsFromDetail(detail, id),
+              detail,
+            },
           }))
         })
         .catch(() => {
           if (cancelled) return
           setDetailStates((prev) => ({
             ...prev,
-            [id]: { loading: false, unavailable: true, links: [] },
+            [id]: { loading: false, unavailable: true, links: [], detail: null },
           }))
         })
     }
@@ -115,6 +127,36 @@ export function StrategyHomes({
     // topicIdsKey is the stable list of topic ids to read details for.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [topicIdsKey])
+
+  const sharedDiscussions = useMemo(() => {
+    const out: Array<{
+      topic: StrategyTopic
+      homes: ParticipatingHome[]
+      discussion: StrategyDiscussionModel
+    }> = []
+    for (const topic of board.topics) {
+      const state = detailStates[topic.id]
+      if (!state?.detail) continue
+      const homes = participatingHomesFromDetail(state.detail, topic.id, board, topic.labels)
+      if (homes.length > 1) {
+        out.push({
+          topic,
+          homes,
+          discussion: buildStrategyDiscussion({
+            topicId: topic.id,
+            detail: state.detail,
+            labels: topic.labels,
+            board,
+          }),
+        })
+      }
+    }
+    return out
+  }, [board, detailStates])
+  const sharedTopicIds = useMemo(
+    () => new Set(sharedDiscussions.map((item) => item.topic.id)),
+    [sharedDiscussions],
+  )
 
   if (!board.hasAny && !filterActive) return null
 
@@ -195,6 +237,77 @@ export function StrategyHomes({
     )
   }
 
+  const renderSharedTopic = (
+    topic: StrategyTopic,
+    homes: ParticipatingHome[],
+    discussion: StrategyDiscussionModel,
+  ) => {
+    const latest = discussion.latestSynthesis
+    const summaryLine = latest
+      ? `Latest synthesis: ${latest.summary || 'summary missing'}`
+      : 'No synthesis yet'
+    const contributionLine = latest
+      ? `${discussion.incrementalCaptures.length} contribution${discussion.incrementalCaptures.length === 1 ? '' : 's'} since synthesis`
+      : `${discussion.captures.length} contribution${discussion.captures.length === 1 ? '' : 's'}`
+    return (
+      <li
+        key={topic.id}
+        data-testid="strategy-shared-topic-row"
+        data-topic-id={topic.id}
+        data-participating-homes={homes.map((home) => home.id).join(' ')}
+        className="min-w-0 rounded-md border border-border bg-card px-2.5 py-2"
+      >
+        <button
+          type="button"
+          data-testid="strategy-topic"
+          data-topic-id={topic.id}
+          data-topic-state={topic.state}
+          data-shared="true"
+          onClick={() => onOpenDetail(topic.id, allTopicIds)}
+          className="flex w-full min-w-0 cursor-pointer flex-wrap items-center gap-2 text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+        >
+          <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground" title={topic.title}>
+            {topic.title || 'Untitled shared topic'}
+          </span>
+          <Badge variant={topicBadgeVariant(topic.state)} data-testid="strategy-topic-state">
+            {topicStateLabel(topic.state)}
+          </Badge>
+          <span className="font-mono text-[10.5px] text-muted-foreground">
+            {statusLabel(topic.status) || 'open'}
+          </span>
+          <span className="font-mono text-[10.5px] text-muted-foreground">
+            {ageLabel(topic.updated_at || topic.closed_at) || '—'}
+          </span>
+        </button>
+        <div data-testid="strategy-shared-homes" className="mt-1.5 flex min-w-0 flex-wrap items-center gap-1.5">
+          <span className="text-[11px] text-muted-foreground">Participating homes:</span>
+          {homes.map((home) => (
+            <span
+              key={home.id}
+              data-testid="strategy-shared-home"
+              data-home-id={home.id}
+              data-home-domain={home.domain}
+              className="inline-flex max-w-full min-w-0 items-center rounded-sm border border-border bg-secondary px-2 py-0.5 text-[11px] text-foreground"
+            >
+              <span className="min-w-0 break-words">{home.name}</span>
+            </span>
+          ))}
+        </div>
+        <p data-testid="strategy-shared-summary" className="mt-1 break-words text-[11px] leading-4 text-muted-foreground">
+          {summaryLine} · {contributionLine}
+          {discussion.dissentCaptures.length > 0
+            ? ` · Dissent: ${discussion.dissentCaptures.length}`
+            : ''}
+          {discussion.malformedCount > 0 ? ` · Malformed: ${discussion.malformedCount}` : ''}
+          {discussion.latestCoverage?.warning ? ' · Coverage mismatch' : ''}
+        </p>
+        <p className="mt-0.5 text-[11px] leading-4 text-muted-foreground">
+          Shown once for every linked home; open to read the full shared discussion.
+        </p>
+      </li>
+    )
+  }
+
   return (
     <section
       data-testid="strategy-homes"
@@ -233,8 +346,27 @@ export function StrategyHomes({
           No strategy records yet. Records labeled as a strategy home or retained topic appear here after a refresh.
         </p>
       ) : (
-        <div className="mt-2.5 grid gap-2.5 lg:grid-cols-2 2xl:grid-cols-3">
+        <>
+          {sharedDiscussions.length > 0 && (
+            <article
+              data-testid="strategy-shared-topics"
+              className="mt-2.5 min-w-0 rounded-lg border border-border bg-card px-3 py-2.5"
+            >
+              <header>
+                <h3 className="text-[13px] font-semibold text-foreground">Shared strategy discussions</h3>
+                <p className="text-[11px] leading-4 text-muted-foreground">
+                  Linked to more than one strategy home; each shared topic is shown once with every participating home.
+                </p>
+              </header>
+              <ul className="mt-1.5 flex flex-col gap-1.5">
+                {sharedDiscussions.map(({ topic, homes, discussion }) => renderSharedTopic(topic, homes, discussion))}
+              </ul>
+            </article>
+          )}
+          <div className="mt-2.5 grid gap-2.5 lg:grid-cols-2 2xl:grid-cols-3">
           {board.domains.map((group) => {
+            const visibleTopics = group.topics.filter((topic) => !sharedTopicIds.has(topic.id))
+            const visibleOpenCount = visibleTopics.filter((topic) => topic.state === 'open').length
             return (
               <article
                 key={group.domain}
@@ -253,7 +385,7 @@ export function StrategyHomes({
                     </Badge>
                   </div>
                   <span className="font-mono text-[10.5px] text-muted-foreground" data-testid="strategy-open-count">
-                    {group.openTopicCount} open retained {group.openTopicCount === 1 ? 'topic' : 'topics'}
+                    {visibleOpenCount} open retained {visibleOpenCount === 1 ? 'topic' : 'topics'}
                   </span>
                 </header>
 
@@ -297,12 +429,12 @@ export function StrategyHomes({
                   {resumeGuidance(group.domain, group.state)}
                 </div>
 
-                {group.topics.length > 0 && (
+                {visibleTopics.length > 0 && (
                   <div>
                     <h3 className="mb-1 text-[11px] font-medium text-muted-foreground">
                       Retained topics (unresolved work and closed/deferred records)
                     </h3>
-                    <ul className="flex flex-col gap-1.5">{group.topics.map(renderTopic)}</ul>
+                    <ul className="flex flex-col gap-1.5">{visibleTopics.map(renderTopic)}</ul>
                   </div>
                 )}
               </article>
@@ -350,7 +482,7 @@ export function StrategyHomes({
             </article>
           )}
 
-          {board.unboundTopics.length > 0 && (
+          {board.unboundTopics.some((topic) => !sharedTopicIds.has(topic.id)) && (
             <article
               data-testid="strategy-unbound-topics"
               className="flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-card px-3 py-2.5"
@@ -361,10 +493,13 @@ export function StrategyHomes({
                   Topics with no single domain label stay separate; no home is guessed for them.
                 </p>
               </header>
-              <ul className="flex flex-col gap-1.5">{board.unboundTopics.map(renderTopic)}</ul>
+              <ul className="flex flex-col gap-1.5">
+                {board.unboundTopics.filter((topic) => !sharedTopicIds.has(topic.id)).map(renderTopic)}
+              </ul>
             </article>
           )}
-        </div>
+          </div>
+        </>
       )}
     </section>
   )

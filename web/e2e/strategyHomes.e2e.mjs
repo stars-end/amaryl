@@ -20,10 +20,17 @@
  *   5. empty, duplicate/ambiguous and unavailable states stay honest: duplicate
  *      homes are never picked, ambiguous/unknown homes stay unclassified, and
  *      failed detail reads read as unavailable;
- *   6. the strategy section exposes no bind, send, answer, worker, gate or write
+ *   6. a shared strategy-topic linked to multiple strategy homes is shown once
+ *      with every participating home, its reader renders the latest synthesis,
+ *      coverage, incremental contributions, distinct dissent, aggregated
+ *      questions/evidence, full history and explicit missing-data states,
+ *      redacts bindings/sessions/credentials, refreshes detail in place, and
+ *      keeps strategy modals read-only (no Bead controls or review request);
+ *   7. the strategy section exposes no bind, send, answer, worker, gate or write
  *      control, and the whole run issues no non-refresh write request;
- *   7. no horizontal overflow and review PNGs at 3440x1440, 1440x900 and
- *      390x844 in SHOTS_DIR (strategy-homes-<WxH>.png, plus one detail shot).
+ *   8. no horizontal overflow and review PNGs at 3440x1440, 1440x900 and
+ *      390x844 in SHOTS_DIR (strategy-homes-<WxH>.png and
+ *      strategy-homes-discussion-<WxH>.png, plus one detail shot).
  */
 import { chromium } from 'playwright'
 import { mkdirSync } from 'node:fs'
@@ -180,6 +187,87 @@ async function closeDetail(page, tag) {
   await settle(page)
 }
 
+
+const discussionFacts = (page) =>
+  page.evaluate(() => {
+    const root = document.querySelector('[data-testid="strategy-discussion"]')
+    const dialog = document.querySelector('[role="dialog"]')
+    const norm = (value) => (value || '').replace(/\s+/g, ' ').trim()
+    const text = (sel, scope = root) => norm(scope?.querySelector(sel)?.textContent)
+    const all = (sel, scope = root) => [...(scope?.querySelectorAll(sel) || [])]
+    const dialogText = dialog?.textContent || ''
+    const controls = all('button, a, input, select, textarea')
+    return {
+      present: Boolean(root),
+      shared: root?.getAttribute('data-shared') || '',
+      boardState: root?.getAttribute('data-board-state') || '',
+      homes: all('[data-testid="strategy-discussion-home"]').map((el) => ({
+        id: el.getAttribute('data-home-id'),
+        domain: el.getAttribute('data-home-domain'),
+        text: norm(el.textContent),
+      })),
+      resume: all('[data-testid="strategy-discussion-resume-domain"]').map((el) => ({
+        domain: el.getAttribute('data-domain'),
+        text: norm(el.textContent),
+      })),
+      resumeMissing: text('[data-testid="strategy-discussion-resume-missing"]'),
+      noHomes: text('[data-testid="strategy-discussion-no-homes"]'),
+      boardUnavailable: text('[data-testid="strategy-discussion-board-unavailable"]'),
+      noSynthesis: text('[data-testid="strategy-discussion-no-synthesis"]'),
+      latestSummary: text('[data-testid="strategy-latest-synthesis-summary"]'),
+      latestBlock: text('[data-testid="strategy-latest-synthesis"]'),
+      coverage: text('[data-testid="strategy-latest-synthesis-coverage"]'),
+      warning: text('[data-testid="strategy-latest-synthesis-warning"]'),
+      latestKey: root?.querySelector('[data-testid="strategy-latest-synthesis"]')?.getAttribute('data-synthesis-key') || '',
+      contributions: all('[data-testid="strategy-contribution"]').map((el) => ({
+        key: el.getAttribute('data-capture-key'),
+        position: el.getAttribute('data-position'),
+        index: el.getAttribute('data-comment-index'),
+        summary: text('[data-testid="strategy-contribution-summary"]', el),
+        text: norm(el.textContent),
+      })),
+      noCaptures: text('[data-testid="strategy-discussion-no-captures"]'),
+      dissent: all('[data-testid="strategy-dissent-capture"]').map((el) => ({
+        key: el.getAttribute('data-capture-key'),
+        position: el.getAttribute('data-position'),
+        summary: text('[data-testid="strategy-dissent-capture-summary"]', el),
+      })),
+      dissentSection: text('[data-testid="strategy-discussion-dissent"]'),
+      noDissent: text('[data-testid="strategy-discussion-no-dissent"]'),
+      questions: all('[data-testid="strategy-open-question"]').map((el) => norm(el.textContent)),
+      noQuestions: text('[data-testid="strategy-discussion-no-questions"]'),
+      evidence: all('[data-testid="strategy-evidence-item"]').map((el) => norm(el.textContent)),
+      noEvidence: text('[data-testid="strategy-discussion-no-evidence"]'),
+      historyCaptures: all('[data-testid="strategy-history-capture"]').length,
+      historySyntheses: all('[data-testid="strategy-history-synthesis"]').length,
+      historyText: text('[data-testid="strategy-discussion-history"]'),
+      noHistory: text('[data-testid="strategy-discussion-no-history"]'),
+      ignored: text('[data-testid="strategy-discussion-ignored"]'),
+      skipped: text('[data-testid="strategy-discussion-skipped-markers"]'),
+      malformedCount: text('[data-testid="strategy-discussion-malformed-count"]'),
+      malformedCaptures: all('[data-testid="strategy-capture-malformed"]').length,
+      controls: controls.map((el) => ({
+        tag: el.tagName.toLowerCase(),
+        testid: el.getAttribute('data-testid') || '',
+        text: norm(el.textContent).slice(0, 48),
+      })),
+      beadControls: document.querySelectorAll('[role="dialog"] [aria-label="Bead controls"]').length,
+      reviewRequest: dialogText.includes('Request a peer review'),
+      rawCommentSanitized: dialogText.includes('Strategy binding details are not displayed.'),
+      structuredCommentSanitized: dialogText.includes('Structured strategy comment — parsed in the shared discussion.'),
+      rawLeaks: [
+        'STRATEGY_BINDING',
+        'STRATEGY_CAPTURE',
+        'STRATEGY_SYNTHESIS',
+        'CAPTURE_KEY',
+        'SYNTHESIS_KEY',
+        'ses_fixture_capture_session',
+        'ses_fixture_shared_binding',
+        'op://fixture/shared/binding',
+      ].filter((token) => dialogText.includes(token)),
+      dialogOpen: Boolean(dialog),
+    }
+  })
 const EXPECTED_HOMES = {
   'domain-alpha': {
     state: 'ready',
@@ -618,6 +706,456 @@ const sameMap = (a, b) => {
   }
 }
 
+// ---- 4b. Shared strategy discussion: one topic from every home, reader, redaction, refresh ----
+{
+  await reset()
+  await strategy('?mode=default')
+  const { ctx, page, report } = await newPage(1440, 900)
+  try {
+    await openIssues(page, 'shared')
+    const sharedList = await page.evaluate(() => {
+      const norm = (value) => (value || '').replace(/\s+/g, ' ').trim()
+      const section = document.querySelector('[data-testid="strategy-shared-topics"]')
+      const rows = [...document.querySelectorAll('[data-testid="strategy-shared-topic-row"]')]
+      const buttons = [
+        ...document.querySelectorAll('[data-testid="strategy-topic"][data-topic-id="fx-strategy-topic-shared"]'),
+      ]
+      const homes = [...document.querySelectorAll('[data-testid="strategy-shared-home"]')].map((el) => ({
+        id: el.getAttribute('data-home-id'),
+        domain: el.getAttribute('data-home-domain'),
+        text: norm(el.textContent),
+      }))
+      return {
+        section: Boolean(section),
+        rows: rows.length,
+        buttons: buttons.length,
+        sharedAttr: buttons[0]?.getAttribute('data-shared') || '',
+        inDomainCard: document.querySelectorAll(
+          '[data-testid="strategy-home"] [data-testid="strategy-topic"][data-topic-id="fx-strategy-topic-shared"]',
+        ).length,
+        homes,
+        summary: norm(document.querySelector('[data-testid="strategy-shared-summary"]')?.textContent),
+        alphaOpenCount: norm(
+          document.querySelector(
+            '[data-testid="strategy-home"][data-domain="domain-alpha"] [data-testid="strategy-open-count"]',
+          )?.textContent,
+        ),
+      }
+    })
+    if (
+      !sharedList.section ||
+      sharedList.rows !== 1 ||
+      sharedList.buttons !== 1 ||
+      sharedList.sharedAttr !== 'true' ||
+      sharedList.inDomainCard !== 0
+    ) {
+      fail(`shared: shared topic is not listed once outside domain cards (${JSON.stringify(sharedList)})`)
+    } else if (
+      sharedList.homes.map((home) => home.domain).sort().join(',') !== 'domain-alpha,domain-beta,domain-gamma' ||
+      sharedList.homes.some((home) => !home.text.includes(home.domain))
+    ) {
+      fail(`shared: participating homes read ${JSON.stringify(sharedList.homes)}`)
+    } else if (!/Latest synthesis:/.test(sharedList.summary) || !/Malformed: 1/.test(sharedList.summary)) {
+      fail(`shared: list summary is missing latest synthesis or malformed note (${sharedList.summary})`)
+    } else if (!/1 open retained topic/.test(sharedList.alphaOpenCount)) {
+      fail(`shared: shared topic changed the alpha open count (${sharedList.alphaOpenCount})`)
+    } else {
+      log('shared: topic is listed once with every participating home and excluded from domain cards')
+    }
+
+    const detailRequests = []
+    page.on('request', (req) => {
+      if (req.method() === 'GET' && new URL(req.url()).pathname === '/api/detail/fx-strategy-topic-shared') {
+        detailRequests.push(req.url())
+      }
+    })
+    const openedShared = await openDetail(
+      page,
+      page.locator('[data-testid="strategy-topic"][data-topic-id="fx-strategy-topic-shared"]'),
+      'Shared strategy discussion — alpha beta gamma',
+      'shared-detail',
+    )
+    if (openedShared) {
+      const ready = await page
+        .waitForFunction(
+          () => document.querySelector('[data-testid="strategy-discussion"]')?.getAttribute('data-board-state') === 'ready',
+          null,
+          { timeout: 10000 },
+        )
+        .then(() => true)
+        .catch(() => false)
+      if (!ready) {
+        fail('shared-detail: strategy discussion did not become ready')
+      } else {
+        const facts = await discussionFacts(page)
+        if (
+          facts.shared !== 'true' ||
+          facts.homes.map((home) => home.domain).sort().join(',') !== 'domain-alpha,domain-beta,domain-gamma'
+        ) {
+          fail(`shared-detail: participating homes read ${JSON.stringify(facts.homes)}`)
+        } else {
+          log('shared-detail: all three participating homes are named')
+        }
+
+        const resumeOk =
+          facts.resume.length === 3 &&
+          facts.resume.every((item) => {
+            const domain = item.domain
+            return (
+              domain &&
+              item.text.includes(`Resume ${domain}`) &&
+              item.text.includes('same native chat') &&
+              item.text.includes('fresh chat') &&
+              item.text.includes('does not launch a desktop app or prove that a session is active') &&
+              !/ses_|https?:\/\//.test(item.text)
+            )
+          })
+        if (!resumeOk) fail(`shared-detail: resume guidance reads ${JSON.stringify(facts.resume)}`)
+        else log('shared-detail: resume guidance uses domain names only and never claims to launch a session')
+
+        const latestOk =
+          facts.latestSummary === 'Shared synthesis: adopt a reversible staged rollout with a checkpoint.' &&
+          facts.latestBlock.includes('fixture-synthesizer') &&
+          facts.latestBlock.includes('model-fixture-synth') &&
+          facts.latestBlock.includes('Synthesis evidence: staged rollout keeps rollback available.') &&
+          facts.latestBlock.includes('Synthesis evidence: checkpoint metrics agreed across domains.') &&
+          facts.latestBlock.includes('Confirm the checkpoint owner?') &&
+          facts.coverage.includes('Covers comments through #6') &&
+          facts.coverage.includes('4 covered') &&
+          facts.coverage.includes('2 incremental')
+        if (!latestOk) fail(`shared-detail: latest synthesis block reads ${JSON.stringify(facts.latestBlock)}`)
+        else log('shared-detail: latest synthesis shows summary, actor/model, evidence, open question and coverage')
+
+        const contributionKeys = facts.contributions.map((item) => item.key)
+        if (
+          contributionKeys.join(',') !== 'cap-alpha-post,cap-malformed' ||
+          facts.contributions.map((item) => item.position).join(',') !== 'agree,unknown' ||
+          !facts.contributions.some((item) => item.summary.includes('Domain alpha confirms the checkpoint proposal.')) ||
+          facts.malformedCaptures < 1 ||
+          !facts.malformedCount.includes('1 structured entry is malformed')
+        ) {
+          fail(`shared-detail: incremental contributions read ${JSON.stringify(facts.contributions)}`)
+        } else {
+          log('shared-detail: only post-synthesis contributions are incremental, with malformed capture flagged')
+        }
+
+        const dissentKeys = facts.dissent.map((item) => item.key)
+        if (
+          dissentKeys.join(',') !== 'cap-beta-amend,cap-gamma-object,cap-founder-uncertain' ||
+          facts.dissent.map((item) => item.position).join(',') !== 'amend,object,uncertain' ||
+          dissentKeys.includes('cap-alpha-agree') ||
+          dissentKeys.includes('cap-alpha-post') ||
+          !facts.dissentSection.includes('never treated as consensus')
+        ) {
+          fail(`shared-detail: dissent reads ${JSON.stringify(facts.dissent)}`)
+        } else {
+          log('shared-detail: dissent is distinct and never treated as consensus')
+        }
+
+        const questionText = facts.questions.join(' | ')
+        const expectedQuestions = [
+          'Should the rollout pause during the fixture freeze?',
+          'Can the freeze move one week later?',
+          'Which checkpoint proves the rollout is safe?',
+          'Confirm the checkpoint owner?',
+        ]
+        if (
+          facts.questions.length !== 4 ||
+          expectedQuestions.some((needle) => !questionText.includes(needle)) ||
+          !facts.questions[0].includes('Contribution #1') ||
+          !facts.questions[0].includes('fixture-alpha') ||
+          !facts.questions[3].includes('Synthesis #6') ||
+          !facts.questions[3].includes('fixture-synthesizer')
+        ) {
+          fail(`shared-detail: aggregated open questions read ${JSON.stringify(facts.questions)}`)
+        } else {
+          log('shared-detail: open questions are aggregated and attributed')
+        }
+
+        const evidenceText = facts.evidence.join(' | ')
+        const expectedEvidence = [
+          'Evidence note alpha: baseline latency within target.',
+          'Evidence note beta: staged migration reduces risk.',
+          'Evidence note beta: rollback drill passed.',
+          'Evidence note gamma: freeze conflicts with scheduled maintenance.',
+          'Synthesis evidence: staged rollout keeps rollback available.',
+          'Synthesis evidence: checkpoint metrics agreed across domains.',
+          'Evidence note alpha: checkpoint metrics agreed.',
+          'Evidence note incomplete: fields are missing.',
+        ]
+        if (
+          facts.evidence.length !== 8 ||
+          expectedEvidence.some((needle) => !evidenceText.includes(needle))
+        ) {
+          fail(`shared-detail: aggregated evidence reads ${JSON.stringify(facts.evidence)}`)
+        } else {
+          log('shared-detail: evidence is aggregated across captures and synthesis')
+        }
+
+        if (
+          facts.historyCaptures !== 6 ||
+          facts.historySyntheses !== 1 ||
+          !facts.historyText.includes('Shared synthesis: adopt a reversible staged rollout with a checkpoint.') ||
+          !facts.historyText.includes('Incomplete contribution missing model and position.')
+        ) {
+          fail(
+            `shared-detail: full history reads ${facts.historyCaptures} captures / ${facts.historySyntheses} syntheses`,
+          )
+        } else {
+          log('shared-detail: full chronological history includes every structured entry')
+        }
+
+        if (
+          !facts.ignored.includes('Plain comments (1)') ||
+          !facts.skipped.includes('(1)') ||
+          facts.rawLeaks.length > 0 ||
+          !facts.rawCommentSanitized ||
+          !facts.structuredCommentSanitized
+        ) {
+          fail(
+            `shared-detail: ignored/skipped/redaction state is wrong (leaks: ${JSON.stringify(facts.rawLeaks)})`,
+          )
+        } else {
+          log('shared-detail: plain comments are ignored, binding blocks are omitted and raw markers/sessions are redacted')
+        }
+
+        const strayControls = facts.controls.filter(
+          (control) => control.tag !== 'button' || control.testid !== 'strategy-discussion-refresh',
+        )
+        if (
+          facts.controls.length !== 1 ||
+          strayControls.length > 0 ||
+          facts.beadControls !== 0 ||
+          facts.reviewRequest
+        ) {
+          fail(
+            `shared-detail: reader exposes write or unexpected controls (${JSON.stringify(facts.controls)}, beadControls=${facts.beadControls}, reviewRequest=${facts.reviewRequest})`,
+          )
+        } else {
+          log('shared-detail: reader has only Refresh and strategy modal hides Bead controls and review request')
+        }
+
+        const detailBefore = detailRequests.length
+        await strategy('?mode=default&later=1')
+        await page.locator('[data-testid="strategy-discussion-refresh"]').click()
+        const refreshed = await page
+          .waitForFunction(
+            () =>
+              Boolean(
+                document.querySelector(
+                  '[data-testid="strategy-discussion"] [data-testid="strategy-contribution"][data-capture-key="cap-refresh-later"]',
+                ),
+              ),
+            null,
+            { timeout: 10000 },
+          )
+          .then(() => true)
+          .catch(() => false)
+        if (!refreshed) {
+          fail('shared-refresh: later contribution did not appear in the open dialog')
+        } else {
+          const after = await discussionFacts(page)
+          const keys = after.contributions.map((item) => item.key)
+          if (
+            !after.dialogOpen ||
+            !after.present ||
+            keys.join(',') !== 'cap-alpha-post,cap-malformed,cap-refresh-later' ||
+            !after.contributions.some((item) =>
+              item.summary.includes('Later contribution surfaced after refresh: domain beta objects to the checkpoint date.'),
+            ) ||
+            !after.questions.some((question) => question.includes('Should the checkpoint move one day earlier?')) ||
+            after.historyCaptures !== 7 ||
+            detailRequests.length <= detailBefore
+          ) {
+            fail(
+              `shared-refresh: in-place refresh state is wrong (keys=${keys.join(',')}, history=${after.historyCaptures}, detailCalls=${detailRequests.length - detailBefore})`,
+            )
+          } else {
+            log('shared-refresh: refresh re-fetched detail and surfaced the later contribution in place')
+          }
+        }
+
+        if (SHOTS) {
+          await settle(page)
+          await page.screenshot({ path: path.join(SHOTS, 'strategy-homes-discussion-1440x900.png') })
+          log('shared-detail: review PNG written')
+        }
+      }
+      await closeDetail(page, 'shared-detail')
+    }
+    report('shared-run')
+  } finally {
+    await ctx.close()
+    await reset()
+  }
+}
+
+// ---- 4c. Legacy, unlinked and domain-less topics keep explicit missing-data states ----
+{
+  await reset()
+  await strategy('?mode=default')
+  const { ctx, page, report } = await newPage(1440, 900)
+  try {
+    await openIssues(page, 'discussion-legacy')
+    const openedLegacy = await openDetail(
+      page,
+      page.locator('[data-testid="strategy-topic"][data-topic-id="fx-strategy-topic-alpha-open"]'),
+      'Retained topic — domain alpha',
+      'legacy-discussion',
+    )
+    if (openedLegacy) {
+      const ready = await page
+        .waitForFunction(
+          () => document.querySelector('[data-testid="strategy-discussion"]')?.getAttribute('data-board-state') === 'ready',
+          null,
+          { timeout: 10000 },
+        )
+        .then(() => true)
+        .catch(() => false)
+      if (!ready) {
+        fail('legacy-discussion: reader did not become ready')
+      } else {
+        const facts = await discussionFacts(page)
+        if (facts.shared !== 'false') fail(`legacy-discussion: legacy topic shared attr reads ${facts.shared}`)
+        else if (
+          !facts.noHomes.includes('No linked homes') ||
+          !facts.noHomes.includes('legacy single topic or unlinked record is still readable')
+        ) {
+          fail(`legacy-discussion: no-homes state reads ${facts.noHomes}`)
+        } else if (!facts.noSynthesis.includes('No synthesis yet')) {
+          fail(`legacy-discussion: no-synthesis state reads ${facts.noSynthesis}`)
+        } else if (!facts.noCaptures.includes('No contributions yet')) {
+          fail(`legacy-discussion: no-captures state reads ${facts.noCaptures}`)
+        } else if (
+          !facts.noDissent.includes('No object, amend or uncertain') ||
+          !facts.noQuestions.includes('No open questions recorded') ||
+          !facts.noEvidence.includes('No evidence recorded') ||
+          !facts.noHistory.includes('No structured history yet')
+        ) {
+          fail('legacy-discussion: empty dissent/question/evidence/history states are missing')
+        } else if (
+          facts.resume.length !== 1 ||
+          facts.resume[0].domain !== 'domain-alpha' ||
+          !facts.resume[0].text.includes('Resume domain-alpha')
+        ) {
+          fail(`legacy-discussion: resume guidance reads ${JSON.stringify(facts.resume)}`)
+        } else if (
+          facts.controls.length !== 1 ||
+          facts.controls[0].testid !== 'strategy-discussion-refresh' ||
+          facts.beadControls !== 0 ||
+          facts.reviewRequest
+        ) {
+          fail('legacy-discussion: legacy strategy modal exposes write controls')
+        } else {
+          log('legacy: unlinked single topic stays readable with explicit no-synthesis/no-captures/no-homes states')
+        }
+      }
+      await closeDetail(page, 'legacy-discussion')
+    }
+
+    const openedUnbound = await openDetail(
+      page,
+      page.locator(
+        '[data-testid="strategy-unbound-topics"] [data-testid="strategy-topic"][data-topic-id="fx-strategy-topic-unbound"]',
+      ),
+      'Unbound retained topic',
+      'unbound-discussion',
+    )
+    if (openedUnbound) {
+      const ready = await page
+        .waitForFunction(
+          () => document.querySelector('[data-testid="strategy-discussion"]')?.getAttribute('data-board-state') === 'ready',
+          null,
+          { timeout: 10000 },
+        )
+        .then(() => true)
+        .catch(() => false)
+      if (!ready) {
+        fail('unbound-discussion: reader did not become ready')
+      } else {
+        const facts = await discussionFacts(page)
+        if (facts.shared !== 'false' || facts.homes.length !== 0) {
+          fail(`unbound-discussion: homes read ${JSON.stringify(facts.homes)}`)
+        } else if (!facts.resumeMissing.includes('No domain name is available for this topic')) {
+          fail(`unbound-discussion: resume missing state reads ${facts.resumeMissing}`)
+        } else if (!facts.noSynthesis.includes('No synthesis yet') || !facts.noCaptures.includes('No contributions yet')) {
+          fail('unbound-discussion: missing synthesis/capture states are absent')
+        } else if (
+          facts.controls.length !== 1 ||
+          facts.controls[0].testid !== 'strategy-discussion-refresh' ||
+          facts.beadControls !== 0 ||
+          facts.reviewRequest
+        ) {
+          fail('unbound-discussion: domain-less strategy modal exposes write controls')
+        } else {
+          log('unbound: domain-less topic shows explicit no-resume, no-synthesis and no-captures states')
+        }
+      }
+      await closeDetail(page, 'unbound-discussion')
+    }
+    report('discussion-legacy-run')
+  } finally {
+    await ctx.close()
+    await reset()
+  }
+}
+
+// ---- 4d. THROUGH mismatch stays explicit and hides no captures ----
+{
+  await reset()
+  await strategy('?mode=default&mismatch=1')
+  const { ctx, page, report } = await newPage(1440, 900)
+  try {
+    await openIssues(page, 'discussion-mismatch')
+    const opened = await openDetail(
+      page,
+      page.locator('[data-testid="strategy-topic"][data-topic-id="fx-strategy-topic-shared"]'),
+      'Shared strategy discussion — alpha beta gamma',
+      'mismatch-discussion',
+    )
+    if (opened) {
+      const ready = await page
+        .waitForFunction(
+          () => document.querySelector('[data-testid="strategy-discussion"]')?.getAttribute('data-board-state') === 'ready',
+          null,
+          { timeout: 10000 },
+        )
+        .then(() => true)
+        .catch(() => false)
+      if (!ready) {
+        fail('mismatch-discussion: reader did not become ready')
+      } else {
+        const facts = await discussionFacts(page)
+        if (facts.latestKey !== 'syn-shared-mismatch') {
+          fail(`mismatch-discussion: latest synthesis key reads ${facts.latestKey}`)
+        } else if (!facts.coverage.includes('Covers comments through #99') || !facts.coverage.includes('out of range')) {
+          fail(`mismatch-discussion: coverage note reads ${facts.coverage}`)
+        } else if (
+          !facts.warning.includes('exceeds the') ||
+          !facts.warning.includes('all are shown as contributions')
+        ) {
+          fail(`mismatch-discussion: coverage warning reads ${facts.warning}`)
+        } else if (
+          facts.contributions.length !== 6 ||
+          !facts.contributions.some((item) => item.key === 'cap-alpha-agree') ||
+          !facts.contributions.some((item) => item.key === 'cap-malformed') ||
+          facts.dissent.length !== 3
+        ) {
+          fail(
+            `mismatch-discussion: captures are hidden or misclassified (${facts.contributions.map((item) => item.key).join(',')})`,
+          )
+        } else {
+          log('mismatch: THROUGH out-of-range is explicit and all 6 captures stay visible as contributions')
+        }
+      }
+      await closeDetail(page, 'mismatch-discussion')
+    }
+    report('discussion-mismatch-run')
+  } finally {
+    await ctx.close()
+    await reset()
+  }
+}
 // ---- 6. No non-refresh write request was issued by the whole run ----------------------
 if (writeRequests.length) fail(`read-only: non-refresh write requests were issued: ${JSON.stringify(writeRequests.slice(0, 5))}`)
 else log('read-only: no non-refresh write request was issued across the run')
@@ -659,6 +1197,47 @@ for (const [width, height] of VIEWPORTS) {
       await settle(page)
       await page.screenshot({ path: path.join(SHOTS, `strategy-homes-${tag}.png`) })
       log(`${tag}: review PNG written`)
+    }
+
+    const openedShared = await openDetail(
+      page,
+      page.locator('[data-testid="strategy-topic"][data-topic-id="fx-strategy-topic-shared"]'),
+      'Shared strategy discussion — alpha beta gamma',
+      `viewport-shared-${tag}`,
+    )
+    if (openedShared) {
+      const ready = await page
+        .waitForFunction(
+          () => document.querySelector('[data-testid="strategy-discussion"]')?.getAttribute('data-board-state') === 'ready',
+          null,
+          { timeout: 10000 },
+        )
+        .then(() => true)
+        .catch(() => false)
+      if (!ready) {
+        fail(`${tag}: shared discussion reader did not become ready`)
+      } else {
+        const overflow = await page.evaluate(() => {
+          const dialog = document.querySelector('[role="dialog"]')
+          const discussion = document.querySelector('[data-testid="strategy-discussion"]')
+          return {
+            page: document.documentElement.scrollWidth > window.innerWidth + 1,
+            dialog: dialog ? dialog.scrollWidth > dialog.clientWidth + 1 : false,
+            discussion: discussion ? discussion.scrollWidth > discussion.clientWidth + 1 : false,
+          }
+        })
+        if (overflow.page || overflow.dialog || overflow.discussion) {
+          fail(`${tag}: horizontal overflow in shared discussion detail ${JSON.stringify(overflow)}`)
+        } else {
+          log(`${tag}: no horizontal overflow in shared discussion detail`)
+        }
+        if (SHOTS) {
+          await settle(page)
+          await page.screenshot({ path: path.join(SHOTS, `strategy-homes-discussion-${tag}.png`) })
+          log(`${tag}: shared discussion review PNG written`)
+        }
+      }
+      await closeDetail(page, `viewport-shared-${tag}`)
     }
     report(`viewport-${tag}`)
   } finally {
