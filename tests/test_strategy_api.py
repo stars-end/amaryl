@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from amaryl.config import BoardConfig, load_config
 from amaryl.web.server import create_app
-from amaryl.web.strategy import build_helper_argv
+from amaryl.web.strategy import build_helper_argv, sanitize_text
 
 FAKE_HELPER_SOURCE = '''#!/usr/bin/env python3
 import json
@@ -56,6 +56,29 @@ SAFE_BINDING = {
     "at": "2026-01-02T03:04:05Z",
     "stale": False,
 }
+
+if cmd == "list" and args[1:] == ["--json"] and mode == "target":
+    out({
+        "homes": [
+            {
+                "id": "fx-home-gamma",
+                "slot": "gamma",
+                "title": "Domain Gamma home",
+                "status": "open",
+                "updated_at": "2026-01-02T03:04:07Z",
+                "description": "Gamma list description",
+            },
+            {
+                "id": "fx-home-delta",
+                "slot": "delta",
+                "title": "Domain Delta home",
+                "status": "deferred",
+                "updated_at": "2026-01-02T03:04:08Z",
+                "description": "Delta list description",
+            },
+        ],
+        "root_ref": ROOT_REF,
+    })
 
 if cmd == "list" and args[1:] == ["--json"]:
     out({
@@ -526,6 +549,211 @@ if cmd == "participants" and len(args) >= 2 and args[1] == "fx-topic-legacy":
                 "comment_revision": None,
             }
         ],
+        "rounds": [],
+        "memberships": [],
+        "invitations": [],
+        "invitation_state": None,
+        "root_ref": ROOT_REF,
+    })
+
+if cmd == "resume" and len(args) >= 2 and args[1] == "fx-home-gamma":
+    out({
+        "target": {
+            "id": "fx-home-gamma",
+            "slot": "gamma",
+            "title": "Domain Gamma home",
+            "status": "open",
+            "updated_at": "2026-01-02T03:04:07Z",
+            "description": "Gamma target description " + SESSION,
+            "current_focus": "Decide gamma",
+            "founder_directions": [
+                "Keep gamma focused",
+                {"summary": "Document gamma tradeoffs"},
+            ],
+            "open_questions": ["Is gamma ready?"],
+            "evidence": ["Gamma evidence"],
+            "linked_topics": [{"id": "fx-topic-gamma", "title": "Gamma topic", "status": "open"}],
+            "dependencies": [
+                {"id": "XD-010", "title": "Gamma decision", "status": "accepted", "dependency_type": "relates-to"},
+                {"id": "XD-011", "title": "Gamma proposal", "status": "proposal", "type": "related-to"},
+                {"id": "fx-topic-gamma", "title": "Gamma topic", "status": "open", "dependency_type": "related", "labels": ["strategy-topic"]},
+                {"id": "fx-home-delta", "title": "Delta home", "status": "open", "dependency_type": "relates-to", "labels": ["strategy-home"]},
+                {"id": "fx-blocker", "title": "Blocking link", "status": "open", "dependency_type": "blocks"},
+            ],
+            "root_ref": ROOT_REF,
+        }
+    })
+
+if cmd == "resume" and len(args) >= 2 and args[1] == "fx-home-delta":
+    out({
+        "target": {
+            "id": "fx-home-delta",
+            "slot": "delta",
+            "title": "Domain Delta home",
+            "status": "deferred",
+            "updated_at": "2026-01-02T03:04:08Z",
+            "description": "Delta target description",
+            "founder_direction": "Delta singular direction",
+            "dependencies": [],
+            "root_ref": ROOT_REF,
+        }
+    })
+
+if cmd == "resume" and len(args) >= 2 and args[1] == "fx-topic-upper":
+    out({
+        "issue_id": "fx-topic-upper",
+        "revision": 4,
+        "synthesis": {
+            "SYNTHESIS_KEY": "syn-upper-2",
+            "ACTOR": "role-alpha",
+            "MODEL": "model-alpha",
+            "THROUGH": 3,
+            "SUMMARY": "Uppercase synthesis summary",
+            "EVIDENCE": ["Uppercase synthesis evidence"],
+            "OPEN_QUESTION": "Uppercase open question",
+            "RELAYED_FROM": "role-beta",
+        },
+        "syntheses": [
+            {
+                "SYNTHESIS_KEY": "syn-upper-1",
+                "ACTOR": "role-alpha",
+                "MODEL": "model-alpha",
+                "THROUGH": 1,
+                "SUMMARY": "Uppercase first synthesis",
+            },
+            {
+                "SYNTHESIS_KEY": "syn-upper-2",
+                "ACTOR": "role-alpha",
+                "MODEL": "model-alpha",
+                "THROUGH": 3,
+                "SUMMARY": "Uppercase synthesis summary",
+                "EVIDENCE": ["Uppercase synthesis evidence"],
+                "OPEN_QUESTION": "Uppercase open question",
+            },
+        ],
+        "captures": [
+            {
+                "CAPTURE_KEY": "cap-upper-1",
+                "ROLE": "role-alpha",
+                "ACTOR": "actor-alpha",
+                "MODEL": "model-alpha",
+                "ROUND_KEY": "round-upper-1",
+                "TAKE": "first",
+                "POSITION": "agree",
+                "SUMMARY": "Uppercase first capture",
+                "EVIDENCE": ["Uppercase capture evidence"],
+                "FOUNDER_DIRECTION": "Uppercase founder direction",
+                "OPEN_QUESTION": "Uppercase capture question",
+                "UNCERTAINTY": "Uppercase capture uncertainty",
+                "CREATED_AT": "2026-01-04T00:00:00Z",
+                "COMMENT_REVISION": 5,
+                "BINDING_REVISION": 9,
+            },
+            {
+                "CAPTURE_KEY": "cap-upper-2",
+                "ROLE": "role-beta",
+                "ACTOR": "actor-beta",
+                "MODEL": "model-beta",
+                "ROUND_KEY": "round-upper-1",
+                "TAKE": "follow_up",
+                "POSITION": "amend",
+                "SUMMARY": "Uppercase relayed capture",
+                "RELAYED_FROM": "role-alpha",
+                "BINDING_REVISION": 10,
+            },
+        ],
+        "deltas": [
+            {
+                "CAPTURE_KEY": "delta-upper",
+                "ACTOR": "actor-alpha",
+                "MODEL": "model-alpha",
+                "TAKE": "first",
+                "POSITION": "uncertain",
+                "SUMMARY": "Uppercase delta",
+                "BINDING_REVISION": 11,
+            }
+        ],
+        "root_ref": ROOT_REF,
+    })
+
+if cmd == "participants" and len(args) >= 2 and args[1] == "fx-topic-upper":
+    out({
+        "participants": [
+            {
+                "role": "role-alpha",
+                "display": "Alpha Lead",
+                "agent": "agent-alpha",
+                "slot": "alpha-slot",
+                "harness": "harness-alpha",
+                "host": "host-alpha",
+                "apps": ["app-alpha"],
+                "eligible": True,
+                "bound": True,
+                "binding": dict(SAFE_BINDING),
+                "membership": "joined",
+                "state": "live",
+            }
+        ],
+        "rounds": [
+            {
+                "ROUND_KEY": "round-upper-1",
+                "MODE": "first-pass",
+                "PARTICIPANTS": ["role-alpha", "role-beta"],
+                "QUESTION": "Uppercase round question?",
+                "SUMMARY": "Uppercase round summary",
+                "FIRST_TAKES": [
+                    {"ROLE": "role-alpha", "SUMMARY": "Uppercase first take", "TAKE": "first"},
+                ],
+                "MISSING_FIRST_TAKES": ["role-beta"],
+                "RELAYED": True,
+                "COMPLETE": False,
+            }
+        ],
+        "memberships": [
+            {
+                "ROLE": "role-alpha",
+                "MEMBERSHIP": "joined",
+                "REVISION": 2,
+                "CHECKPOINT": {"REVISION": 2, "COMMENT_REVISION": 4},
+                "COMMENT_REVISION": 4,
+            }
+        ],
+        "invitations": [
+            {
+                "ROLE": "role-beta",
+                "ROUND_KEY": "round-upper-1",
+                "STATE": "pending",
+                "CREATED_AT": "2026-01-04T00:00:00Z",
+            }
+        ],
+        "invitation_state": {"STATE": "pending", "OPEN": True, "COUNT": 1},
+        "root_ref": ROOT_REF,
+    })
+
+if cmd == "resume" and len(args) >= 2 and args[1] == "fx-topic-sanitize":
+    out({
+        "issue_id": "fx-topic-sanitize",
+        "revision": 2,
+        "captures": [
+            {
+                "capture_key": "cap-sanitize",
+                "actor": "actor-alpha",
+                "model": "model-alpha",
+                "position": "agree",
+                "summary": 'Quoted root_ref: "my-secret-ref" and JSON {"root_ref":"json-secret","session_id":"ses_fx123456"} locators op://vault/item vault://team/secret secret://app/token keychain://svc/acct',
+                "evidence": [
+                    "Bearer fx-bearer-secret and Basic fx-basic-secret",
+                    "tokens ghp_abcdefgh12 sk-abcdefgh12 api_key=api-secret-value token=tok-secret-value secret=sec-secret-value",
+                ],
+            }
+        ],
+        "syntheses": [],
+        "root_ref": ROOT_REF,
+    })
+
+if cmd == "participants" and len(args) >= 2 and args[1] == "fx-topic-sanitize":
+    out({
+        "participants": [],
         "rounds": [],
         "memberships": [],
         "invitations": [],
@@ -1088,3 +1316,379 @@ def test_topic_validation_and_read_only_routes(tmp_path: Path, fake_helper: Path
     app = create_app(cfg, unsafe_demo_auth=False, start_poller=False)
     secured = TestClient(app)
     assert secured.get("/api/strategy/overview").status_code == 403
+
+
+def test_topic_uppercase_marker_keys_normalized(tmp_path: Path, fake_helper: Path) -> None:
+    client = _client(tmp_path, helper_cmd=[str(fake_helper)])
+    resp = client.get("/api/strategy/topics/fx-topic-upper")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["available"] is True
+    assert body["issue_id"] == "fx-topic-upper"
+    assert body["revision"] == 4
+
+    synthesis = body["synthesis"]
+    assert synthesis["synthesis_key"] == "syn-upper-2"
+    assert synthesis["actor"] == "role-alpha"
+    assert synthesis["model"] == "model-alpha"
+    assert synthesis["through"] == 3
+    assert synthesis["summary"] == "Uppercase synthesis summary"
+    assert synthesis["evidence"] == ["Uppercase synthesis evidence"]
+    assert synthesis["open_question"] == "Uppercase open question"
+    assert synthesis["open_questions"] == ["Uppercase open question"]
+    assert synthesis["provenance"] == "relayed"
+    assert synthesis["relayed_from"] == "role-beta"
+    assert synthesis["attribution_missing"] is False
+    assert synthesis["attributed"] is True
+    assert [s["synthesis_key"] for s in body["syntheses"]] == ["syn-upper-1", "syn-upper-2"]
+    assert body["current_synthesis"]["synthesis_key"] == "syn-upper-2"
+
+    captures = {c["capture_key"]: c for c in body["captures"]}
+    assert set(captures) == {"cap-upper-1", "cap-upper-2"}
+    first = captures["cap-upper-1"]
+    assert first["role"] == "role-alpha"
+    assert first["actor"] == "actor-alpha"
+    assert first["model"] == "model-alpha"
+    assert first["round_key"] == "round-upper-1"
+    assert first["take"] == "first"
+    assert first["position"] == "agree"
+    assert first["summary"] == "Uppercase first capture"
+    assert first["evidence"] == ["Uppercase capture evidence"]
+    assert first["founder_direction"] == "Uppercase founder direction"
+    assert first["open_question"] == "Uppercase capture question"
+    assert first["uncertainty"] == "Uppercase capture uncertainty"
+    assert first["created_at"] == "2026-01-04T00:00:00Z"
+    assert first["comment_revision"] == 5
+    assert first["binding_revision"] == 9
+    assert first["provenance"] == "direct"
+    assert first["attribution_missing"] is False
+    second = captures["cap-upper-2"]
+    assert second["take"] == "followup"
+    assert second["position"] == "amend"
+    assert second["relayed_from"] == "role-alpha"
+    assert second["provenance"] == "relayed"
+    assert second["binding_revision"] == 10
+
+    assert len(body["deltas"]) == 1
+    delta = body["deltas"][0]
+    assert delta["capture_key"] == "delta-upper"
+    assert delta["actor"] == "actor-alpha"
+    assert delta["model"] == "model-alpha"
+    assert delta["take"] == "first"
+    assert delta["position"] == "uncertain"
+    assert delta["summary"] == "Uppercase delta"
+    assert delta["binding_revision"] == 11
+
+    participant = body["participants"][0]
+    assert participant["role"] == "role-alpha"
+    assert participant["display"] == "Alpha Lead"
+    assert participant["binding"]["alias"] == "alpha-alias"
+    assert participant["bound"] is True
+    assert participant["membership"] == "joined"
+    assert participant["state"] == "live"
+
+    round_row = body["rounds"][0]
+    assert round_row["round_key"] == "round-upper-1"
+    assert round_row["mode"] == "first-pass"
+    assert round_row["participants"] == ["role-alpha", "role-beta"]
+    assert round_row["question"] == "Uppercase round question?"
+    assert round_row["summary"] == "Uppercase round summary"
+    assert round_row["first_takes"][0]["role"] == "role-alpha"
+    assert round_row["first_takes"][0]["summary"] == "Uppercase first take"
+    assert round_row["first_takes"][0]["take"] == "first"
+    assert round_row["first_take_roles"] == ["role-alpha"]
+    assert round_row["missing_first_takes"] == ["role-beta"]
+    assert round_row["relayed"] is True
+    assert round_row["complete"] is False
+
+    membership = body["memberships"][0]
+    assert membership["role"] == "role-alpha"
+    assert membership["membership"] == "joined"
+    assert membership["revision"] == 2
+    assert membership["comment_revision"] == 4
+    assert membership["checkpoint"] == {"revision": 2, "comment_revision": 4}
+
+    invitation = body["invitations"][0]
+    assert invitation["role"] == "role-beta"
+    assert invitation["round_key"] == "round-upper-1"
+    assert invitation["state"] == "pending"
+    assert invitation["created_at"] == "2026-01-04T00:00:00Z"
+    assert body["invitation_state"] == {"state": "pending", "open": True, "count": 1}
+    _assert_clean(json.dumps(body))
+
+
+def test_overview_target_section_dependencies_and_founder_directions(
+    tmp_path: Path, fake_helper: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FX_STRATEGY_MODE", "target")
+    client = _client(tmp_path, helper_cmd=[str(fake_helper)])
+    resp = client.get("/api/strategy/overview")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["available"] is True
+
+    homes = {home["id"]: home for home in body["homes"]}
+    assert set(homes) == {"fx-home-gamma", "fx-home-delta"}
+
+    gamma = homes["fx-home-gamma"]
+    assert gamma["slot"] == "gamma"
+    assert gamma["title"] == "Domain Gamma home"
+    assert gamma["status"] == "open"
+    assert gamma["updated_at"] == "2026-01-02T03:04:07Z"
+    assert gamma["description"].startswith("Gamma target description")
+    assert "[redacted-session]" in gamma["description"]
+    assert gamma["current_focus"] == "Decide gamma"
+    assert gamma["direction"] == "Keep gamma focused"
+    assert gamma["evidence_backed_direction"] == "Keep gamma focused"
+    assert gamma["founder_directions"] == [
+        "Keep gamma focused",
+        {"summary": "Document gamma tradeoffs"},
+    ]
+    assert gamma["open_questions"] == ["Is gamma ready?"]
+    assert gamma["evidence"] == ["Gamma evidence"]
+    assert gamma["linked_topics"] == [
+        {"id": "fx-topic-gamma", "title": "Gamma topic", "status": "open"}
+    ]
+    related = gamma["related_decisions"]
+    assert [item["id"] for item in related] == ["XD-010", "XD-011"]
+    assert related[0] == {
+        "id": "XD-010",
+        "title": "Gamma decision",
+        "status": "accepted",
+        "relation": "relates-to",
+    }
+    assert related[1] == {
+        "id": "XD-011",
+        "title": "Gamma proposal",
+        "status": "proposal",
+        "relation": "related-to",
+    }
+    assert not any(item["id"] in {"fx-topic-gamma", "fx-home-delta", "fx-blocker"} for item in related)
+    assert gamma["state"] == "live"
+    assert gamma["available"] is True
+    assert gamma["reason"] is None
+
+    delta = homes["fx-home-delta"]
+    assert delta["title"] == "Domain Delta home"
+    assert delta["status"] == "deferred"
+    assert delta["updated_at"] == "2026-01-02T03:04:08Z"
+    assert delta["description"] == "Delta target description"
+    assert delta["founder_directions"] == ["Delta singular direction"]
+    assert delta["direction"] == "Delta singular direction"
+    assert delta["related_decisions"] == []
+    _assert_clean(json.dumps(body))
+
+
+def _real_format_index_markdown(secret_path: str) -> str:
+    return (
+        "# Cross-domain decisions\n\n"
+        "## XD-010 — Bold metadata title\n\n"
+        "- **Status:** `accepted` — adopted after review\n"
+        "  with a wrapped continuation line\n"
+        "- **Source:** [Decision record](https://example.com/decisions/010) — pinned `v4`\n"
+        "  and a continuation note\n"
+        "- **Source version:** `v4`\n"
+        "  (pinned on 2026-01-02)\n"
+        "- **What it decides:** Adopt a **shared** convention\n"
+        "  across domains, including details.\n"
+        "- **What it proposes:** —\n"
+        "- **Evidence:** [Spec](https://example.com/spec)\n"
+        "  and supporting note\n"
+        "- **Status-change rule:** Revisit when\n"
+        "  evidence changes.\n\n"
+        "| **Domain** | **Disposition** | **Pinned evidence** | **Owner reference** | **Smallest independent test** |\n"
+        "| --- | --- | --- | --- | --- |\n"
+        "| domain-alpha | `adopted` — yes | `v1` | `owner-alpha` | test alpha |\n"
+        "| domain-beta | `adapted` | v2 | owner-beta | test beta |\n"
+        "| domain-gamma | `not-applicable` — n/a | - | owner-gamma | test gamma |\n"
+        "| domain-delta | n/a | - | owner-delta | n/a |\n"
+        "| domain-epsilon | surprising | - | owner-epsilon | n/a |\n"
+        "| domain-zeta |\n\n"
+        "## XD-011: Proposal title\n"
+        "- **Status:** `proposal` — pending\n"
+        "  review\n"
+        "- **Source:** relative/notes.md\n"
+        "- **What it proposes:** Try something\n"
+        "- **Evidence:**\n"
+        "  - Proposal evidence one\n"
+        "  - Proposal evidence two\n"
+        "- **Status change rule:** Accepted after review\n\n"
+        "| Domain | Disposition | Pinned evidence | Owner | Test |\n"
+        "| --- | --- | --- | --- | --- |\n"
+        "| domain-alpha | `rejected` | evidence | owner-alpha | test |\n\n"
+        "## XD-012 — Unknown status\n"
+        "- **Status:** `deferred` — not now\n"
+        "- **Source:** [Bad link](file://" + secret_path + ")\n"
+        "- **What it decides:** Something.\n\n"
+        "| Domain | Disposition | Pinned evidence | Owner | Test |\n"
+        "| --- | --- | --- | --- | --- |\n"
+        "| domain-alpha | adopted | - | owner-alpha | test |\n"
+        "| domain-beta | | - | owner-beta | test |\n"
+        "| domain-gamma |\n"
+    )
+
+
+def test_index_real_markdown_format_bold_backticks_continuations(
+    tmp_path: Path, fake_helper: Path
+) -> None:
+    secret_path = "/" + "home" + "/demo-user/private/notes.md"
+    index_path = tmp_path / "strategy-index.md"
+    index_path.write_text(_real_format_index_markdown(secret_path), encoding="utf-8")
+    client = _client(tmp_path, helper_cmd=[str(fake_helper)], index=index_path)
+
+    resp = client.get("/api/strategy/index")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["available"] is True
+    entries = {entry["id"]: entry for entry in body["entries"]}
+    assert set(entries) == {"XD-010", "XD-011", "XD-012"}
+
+    ten = entries["XD-010"]
+    assert ten["title"] == "Bold metadata title"
+    assert ten["status"] == "accepted"
+    assert ten["source"]["label"] == "Decision record"
+    assert ten["source"]["href"] == "https://example.com/decisions/010"
+    assert ten["source"]["version"] == "v4"
+    assert ten["what_it_decides"] == (
+        "Adopt a **shared** convention across domains, including details."
+    )
+    assert ten["what_it_proposes"] == "—"
+    assert ten["evidence"] == ["Spec (https://example.com/spec) and supporting note"]
+    assert ten["status_change_rule"] == "Revisit when evidence changes."
+    rows = {row["domain"]: row for row in ten["domains"]}
+    assert rows["domain-alpha"]["disposition"] == "adopted"
+    assert rows["domain-alpha"]["pinned_evidence"] == "v1"
+    assert rows["domain-alpha"]["owner"] == "owner-alpha"
+    assert rows["domain-alpha"]["owner_reference"] == "owner-alpha"
+    assert rows["domain-alpha"]["smallest_independent_test"] == "test alpha"
+    assert rows["domain-beta"]["disposition"] == "adapted"
+    assert rows["domain-gamma"]["disposition"] == "not applicable"
+    assert rows["domain-delta"]["disposition"] == "not applicable"
+    assert rows["domain-epsilon"]["disposition"] == "unknown"
+    assert rows["domain-zeta"]["disposition"] == "unknown"
+
+    eleven = entries["XD-011"]
+    assert eleven["title"] == "Proposal title"
+    assert eleven["status"] == "proposal"
+    assert eleven["source"]["href"] is None
+    assert eleven["source"]["label"] == "relative/notes.md"
+    assert eleven["what_it_proposes"] == "Try something"
+    assert eleven["evidence"] == ["Proposal evidence one", "Proposal evidence two"]
+    assert eleven["status_change_rule"] == "Accepted after review"
+    assert eleven["domains"][0]["disposition"] == "rejected"
+
+    twelve = entries["XD-012"]
+    assert twelve["status"] == "unknown"
+    assert twelve["source"]["href"] is None
+    assert twelve["what_it_decides"] == "Something."
+    assert twelve["domains"][0]["disposition"] == "adopted"
+    assert twelve["domains"][1]["disposition"] == "unknown"
+    assert twelve["domains"][2]["disposition"] == "unknown"
+
+    warnings = body["warnings"]
+    assert any("XD-010" in w and "malformed" in w for w in warnings)
+    assert any("XD-012" in w and "unknown status" in w for w in warnings)
+    assert any("XD-012" in w and "domain-beta" in w for w in warnings)
+    assert any("XD-012" in w and "domain-gamma" in w for w in warnings)
+
+    raw = json.dumps(body)
+    _assert_clean(raw)
+    assert "demo-user" not in raw
+    assert "secret.md" not in raw
+
+
+def test_sanitize_text_redacts_quoted_refs_locators_and_tokens() -> None:
+    summary = (
+        'Quoted root_ref: "my-secret-ref" and JSON '
+        '{"root_ref":"json-secret","session_id":"ses_fx123456"} locators '
+        "op://vault/item vault://team/secret secret://app/token keychain://svc/acct"
+    )
+    cleaned = sanitize_text(summary)
+    assert cleaned == (
+        'Quoted [redacted]: "[redacted]" and JSON '
+        '{"[redacted]":"[redacted]","[redacted]":"[redacted]"} locators '
+        "[redacted-locator] [redacted-locator] [redacted-locator] [redacted-locator]"
+    )
+    assert sanitize_text("root_ref: 'single-secret'") == "[redacted]: '[redacted]'"
+    assert sanitize_text("Bearer fx-bearer-secret and Basic fx-basic-secret") == (
+        "Bearer [redacted] and Basic [redacted]"
+    )
+    tokens = (
+        "tokens ghp_abcdefgh12 sk-abcdefgh12 "
+        "api_key=api-secret-value token=tok-secret-value secret=sec-secret-value"
+    )
+    assert sanitize_text(tokens) == (
+        "tokens [redacted-token] [redacted-token] "
+        "api_key=[redacted] token=[redacted] secret=[redacted]"
+    )
+    assert sanitize_text("STRATEGY_BINDING\nroot_ref: abc\n\nvisible text") == "visible text"
+    path_sample = (
+        "see "
+        + "ses_"
+        + "AbCdEfGhIjKl"
+        + " and file:///tmp/x and /"
+        + "home"
+        + "/demo/x and root_ref=abc"
+    )
+    assert sanitize_text(path_sample) == (
+        "see [redacted-session] and [redacted-path] and [redacted-path] and [redacted]"
+    )
+    for secret in (
+        "my-secret-ref",
+        "json-secret",
+        "ses_fx123456",
+        "op://",
+        "vault://",
+        "secret://",
+        "keychain://",
+        "fx-bearer-secret",
+        "fx-basic-secret",
+        "ghp_",
+        "sk-",
+        "api-secret-value",
+        "tok-secret-value",
+        "sec-secret-value",
+    ):
+        assert secret not in cleaned + sanitize_text(tokens) + sanitize_text(
+            "Bearer fx-bearer-secret and Basic fx-basic-secret"
+        )
+
+
+def test_topic_sanitizes_quoted_refs_locators_and_tokens(
+    tmp_path: Path, fake_helper: Path
+) -> None:
+    client = _client(tmp_path, helper_cmd=[str(fake_helper)])
+    resp = client.get("/api/strategy/topics/fx-topic-sanitize")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["available"] is True
+    capture = body["captures"][0]
+    assert capture["summary"] == (
+        'Quoted [redacted]: "[redacted]" and JSON '
+        '{"[redacted]":"[redacted]","[redacted]":"[redacted]"} locators '
+        "[redacted-locator] [redacted-locator] [redacted-locator] [redacted-locator]"
+    )
+    assert capture["evidence"] == [
+        "Bearer [redacted] and Basic [redacted]",
+        "tokens [redacted-token] [redacted-token] "
+        "api_key=[redacted] token=[redacted] secret=[redacted]",
+    ]
+    raw = json.dumps(body)
+    _assert_clean(raw)
+    for secret in (
+        "my-secret-ref",
+        "json-secret",
+        "op://",
+        "vault://",
+        "secret://",
+        "keychain://",
+        "fx-bearer-secret",
+        "fx-basic-secret",
+        "ghp_",
+        "sk-",
+        "api-secret-value",
+        "tok-secret-value",
+        "sec-secret-value",
+    ):
+        assert secret not in raw
+
