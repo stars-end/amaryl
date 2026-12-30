@@ -203,7 +203,8 @@ request validation errors (400/422) because no helper is called for them.
 The web app exposes the Strategy destination as a first-class top-level route,
 read-only and projection-only. It never writes, enrolls, sends or tracks, and
 never persists live owners, statuses or gates in browser storage; only the
-in-memory shared GET cache holds a response while its consumers are mounted.
+in-memory shared GET cache holds a response while its consumers are mounted,
+and idle entries are evicted when their last consumer unmounts.
 
 ### Routes
 
@@ -240,8 +241,9 @@ phone-friendly.
 `web/src/views/StrategyView.tsx` reads `/api/strategy/overview`
 (`cache: 'no-store'`) through the shared in-memory GET cache in
 `web/src/components/strategy/strategyReadCache.ts`: consumers of the same key
-share one in-flight GET, revisiting a section refreshes it, and nothing is
-written to `localStorage` or `sessionStorage`. The presentational
+share one in-flight GET, revisiting a section refreshes it, an idle entry is
+evicted when its last consumer unmounts so a later visit fetches fresh data,
+and nothing is written to `localStorage` or `sessionStorage`. The presentational
 `web/src/components/strategy/StrategyOverview.tsx` renders the pure projection
 from `web/src/components/strategy/strategyModel.ts`:
 
@@ -329,9 +331,15 @@ late corrections and post-synthesis changes), dissent and disagreements, calls
 for evidence, who still owes a reply, role states, authority references with
 only `http://`/`https://` links, and linked outcomes (decisions, experiments
 and implementations). When the forum projection is unavailable the reader
-states that honestly and keeps the rest of the topic. The forum section stays
-read-only with no buttons and never renders raw session, transcript, root-ref
-or locator values.
+states that honestly and keeps the rest of the topic. Helper alias fields
+(`authoritative_decisions`/`decision_references`/`authority_references`,
+`calls_for_evidence`/`evidence_calls`,
+`unanswered_obligations`/`outstanding_obligations`, and the
+`new_history`/`new_captures`/`new_syntheses` deltas) are unioned server-side
+without empty-list shadowing, and catchup plus obligations role states merge to
+one entry per role with topic fields and obligations preserved. The forum
+section stays read-only with no buttons and never renders raw session,
+transcript, root-ref or locator values.
 
 ### Workspace panels
 
