@@ -81,6 +81,7 @@ from ..session_identity import (
     StrategyTargetError,
     annotate_target_kind,
     assert_execution_target_allowed,
+    is_strategy_target,
     read_pinned_lead_sessions,
     resolve_target_kind,
 )
@@ -921,28 +922,120 @@ def create_app(
             ],
         }
 
-    def _target_for_session(session_id: str) -> str:
-        """Resolve an OpenCode session id to its lead/target for fail-closed guards."""
-        sid = (session_id or "").strip()
-        if not sid:
-            return ""
-        try:
-            for lead, pinned_sid in read_pinned_lead_sessions(cfg.resolved_web_session_pins_file):
-                if pinned_sid == sid:
-                    return lead
-        except Exception:
-            pass
-        snap = target_snapshot if isinstance(target_snapshot, dict) else {}
-        for row in snap.get("targets") or []:
+    def _gate_target_names(issue_id: str) -> list[str]:
+        """Every lead/target identifier carried by an open queue gate."""
+        key = (issue_id or "").strip()
+        if not key:
+            return []
+        names: list[str] = []
+        for item in poller.queue_snapshot.get("items") or []:
+            if not isinstance(item, dict) or str(item.get("id") or "").strip() != key:
+                continue
+            for field in ("lead", "target", "target_name", "owner", "assignee"):
+                value = str(item.get(field) or "").strip()
+                if value:
+                    names.append(value)
+        return list(dict.fromkeys(names))
+
+    def _inventory_target_names(inv: dict[str, Any], target: str) -> list[str]:
+        """Resolve a request target to every canonical target/lead/alias identifier."""
+        key = (target or "").strip()
+        if not key:
+            return []
+        lower = key.lower()
+        names = [key]
+        rows = inv.get("targets") if isinstance(inv, dict) else None
+        for row in rows or []:
             if not isinstance(row, dict):
                 continue
-            name = str(row.get("target_name") or row.get("lead") or "").strip()
-            if str(row.get("session_id") or "").strip() == sid:
-                return name
+            row_names: list[str] = []
+            for field in ("target_name", "lead", "target", "participant_id", "id", "name", "window_label"):
+                value = str(row.get(field) or "").strip()
+                if value:
+                    row_names.append(value)
+            for alias in row.get("aliases") or []:
+                if isinstance(alias, str) and alias.strip():
+                    row_names.append(alias.strip())
+            if any(name.lower() == lower for name in row_names):
+                names.extend(row_names)
+        return list(dict.fromkeys(names))
+
+    async def _assert_execution_target_inventory(target: str, action: str) -> None:
+        """Fail closed on raw and canonical/alias identifiers resolved from inventory."""
+        _refresh_workspace_config()
+        inv = await _get_review_targets()
+        for name in _inventory_target_names(inv, target):
+            try:
+                assert_execution_target_allowed(cfg, name, action=action)
+            except StrategyTargetError as exc:
+                raise HTTPException(status_code=403, detail=str(exc)) from exc
+
+    async def _session_target_candidates(session_id: str) -> list[str]:
+        """Resolve an OpenCode session id to all candidate target/lead identifiers.
+
+        Populates/refreshes the review-target inventory (never relying only on the raw
+        in-memory snapshot) and checks every identifier on every matching row.
+        """
+        sid = (session_id or "").strip()
+        if not sid:
+            return []
+        names: list[str] = []
+        try:
+            for lead, pinned_sid in read_pinned_lead_sessions(cfg.resolved_web_session_pins_file):
+                if pinned_sid == sid and str(lead).strip():
+                    names.append(str(lead).strip())
+        except Exception:
+            pass
+        try:
+            inv = await _get_review_targets()
+        except Exception:
+            inv = target_snapshot if isinstance(target_snapshot, dict) else {}
+        rows = inv.get("targets") if isinstance(inv, dict) else None
+        for row in rows or []:
+            if not isinstance(row, dict):
+                continue
+            session_ids = [str(row.get("session_id") or "").strip()]
             for worker in row.get("workers") or []:
-                if isinstance(worker, dict) and str(worker.get("session_id") or "").strip() == sid:
-                    return name
-        return ""
+                if isinstance(worker, dict):
+                    session_ids.append(str(worker.get("session_id") or "").strip())
+            if sid not in [candidate for candidate in session_ids if candidate]:
+                continue
+            for field in ("target_name", "lead", "target", "session_id"):
+                value = str(row.get(field) or "").strip()
+                if value:
+                    names.append(value)
+            for alias in row.get("aliases") or []:
+                if isinstance(alias, str) and alias.strip():
+                    names.append(alias.strip())
+        return list(dict.fromkeys(names))
+
+    async def _target_for_session(session_id: str) -> str:
+        """Resolve an OpenCode session id to its lead/target for fail-closed guards.
+
+        Returns a strategy candidate first when any candidate resolves to strategy so
+        callers guarding the returned name fail closed on ambiguity/conflict.
+        """
+        names = await _session_target_candidates(session_id)
+        if not names:
+            return ""
+        _refresh_workspace_config()
+        for name in names:
+            if is_strategy_target(cfg, name):
+                return name
+        return names[0]
+
+    async def _assert_execution_session(session_id: str, action: str) -> None:
+        """Fail closed when any candidate identifier for an OpenCode session is strategy."""
+        _refresh_workspace_config()
+        names = await _session_target_candidates(session_id)
+        if not names:
+            sid = (session_id or "").strip()
+            names = [sid] if sid else []
+        for name in names:
+            try:
+                assert_execution_target_allowed(cfg, name, action=action)
+            except StrategyTargetError as exc:
+                raise HTTPException(status_code=403, detail=str(exc)) from exc
 
     def _attach_session_cookie(resp: JSONResponse, token: str | None) -> JSONResponse:
         if token and webauthn_guard.session_ttl_seconds > 0:
@@ -1064,8 +1157,7 @@ def create_app(
             or ""
         ).strip()
 
-    async def _workspace_stale_response(expected: str) -> JSONResponse:
-        current = await asyncio.to_thread(workspace_store.snapshot)
+    def _workspace_stale_response(expected: str, current: dict[str, Any]) -> JSONResponse:
         return JSONResponse(
             status_code=409,
             content={
@@ -1091,9 +1183,9 @@ def create_app(
     ) -> JSONResponse:
         body = await _optional_json_body(request)
         expected = _workspace_expected_revision(request, body)
-        if expected and not await asyncio.to_thread(workspace_store.check_revision, expected):
-            return await _workspace_stale_response(expected)
-        payload = await asyncio.to_thread(workspace_store.force_reload)
+        payload, applied = await asyncio.to_thread(workspace_store.reload, expected)
+        if not applied:
+            return _workspace_stale_response(expected, payload)
         return JSONResponse(payload, headers={"Cache-Control": "private, no-store"})
 
     @app.post("/api/workspaces/undo")
@@ -1103,9 +1195,9 @@ def create_app(
     ) -> JSONResponse:
         body = await _optional_json_body(request)
         expected = _workspace_expected_revision(request, body)
-        if expected and not await asyncio.to_thread(workspace_store.check_revision, expected):
-            return await _workspace_stale_response(expected)
-        payload = await asyncio.to_thread(workspace_store.undo)
+        payload, applied = await asyncio.to_thread(workspace_store.try_undo, expected)
+        if not applied:
+            return _workspace_stale_response(expected, payload)
         return JSONResponse(payload, headers={"Cache-Control": "private, no-store"})
 
     @app.post("/api/refresh")
@@ -1275,8 +1367,9 @@ def create_app(
         body_clean = req.body.strip()
         if not body_clean:
             raise HTTPException(status_code=400, detail="Answer body cannot be empty.")
-        if req.lead.strip():
-            _assert_execution_target(req.lead.strip(), "lead prompt")
+        guard_targets = ([req.lead.strip()] if req.lead.strip() else []) + _gate_target_names(req.issue_id)
+        for guard_target in dict.fromkeys(target for target in guard_targets if target):
+            _assert_execution_target(guard_target, "lead prompt")
         expected_rev = req.expected_updated_at.strip()
         digest_payload: dict[str, Any] = {"body": body_clean, "mode": req.mode, "lead": req.lead}
         if expected_rev:
@@ -1390,6 +1483,8 @@ def create_app(
         body_clean = req.body.strip()
         if not body_clean:
             raise HTTPException(status_code=400, detail="Question text cannot be empty.")
+        for guard_target in _gate_target_names(req.issue_id):
+            _assert_execution_target(guard_target, "question")
         expected_rev = req.expected_updated_at.strip()
         if cfg.demo:
             conflict = None if req.force else _demo_stale_conflict(req.issue_id, expected_rev, action="question")
@@ -1449,6 +1544,8 @@ def create_app(
         waiting = {str(i.get("id")) for i in poller.queue_snapshot.get("items") or [] if i.get("section") == "WAITING"}
         if req.issue_id not in waiting:
             raise HTTPException(status_code=404, detail=f"{req.issue_id} is not an answered ask waiting on its owner.")
+        for guard_target in _gate_target_names(req.issue_id):
+            _assert_execution_target(guard_target, "deliver answer")
         if cfg.demo:
             ans = demo_answered.get(req.issue_id)
             if ans is not None:
@@ -1987,7 +2084,7 @@ def create_app(
         payload: dict[str, Any],
         _: CallerIdentity = Depends(require_caller),
     ) -> JSONResponse:
-        _assert_execution_target(target, "pane input")
+        await _assert_execution_target_inventory(target, "pane input")
         text = str(payload.get("text") or "")
         key = str(payload.get("key") or "")
         press_enter = bool(payload.get("press_enter", True))
@@ -2025,7 +2122,7 @@ def create_app(
         req: FocusSessionBody,
         _: CallerIdentity = Depends(require_caller),
     ) -> JSONResponse:
-        _assert_execution_target(req.target, "focus session")
+        await _assert_execution_target_inventory(req.target, "focus session")
         result = await asyncio.to_thread(rexapi.focus_session, cfg, req.target)
         return JSONResponse(status_code=200 if result.get("ok") else 404, content=result)
 
@@ -2232,8 +2329,19 @@ def create_app(
 
     @app.get("/api/agy/sessions")
     async def api_agy_sessions(_: CallerIdentity = Depends(require_caller)) -> JSONResponse:
+        _refresh_workspace_config()
+        summary = agy_manager.list_sessions_summary()
+        if isinstance(summary, dict):
+            summary = dict(summary)
+            for key in ("sessions", "targets"):
+                rows = summary.get(key)
+                if isinstance(rows, list):
+                    summary[key] = [
+                        annotate_target_kind(cfg, row) if isinstance(row, dict) else row
+                        for row in rows
+                    ]
         return JSONResponse(
-            agy_manager.list_sessions_summary(),
+            summary,
             headers={"Cache-Control": "private, no-store"},
         )
 
@@ -2243,6 +2351,8 @@ def create_app(
         _: CallerIdentity = Depends(require_caller),
     ) -> JSONResponse:
         nonlocal target_at
+        if req.label.strip():
+            _assert_execution_target(req.label.strip(), "agy session create")
         try:
             snap = await agy_manager.create_session(
                 req.cwd,
@@ -2251,10 +2361,23 @@ def create_app(
                 thought_level=req.thought_level,
                 adhoc=True,
             )
+            created_target = str(snap.get("target_name") or "") if isinstance(snap, dict) else ""
+            try:
+                _assert_execution_target(created_target, "agy session create")
+            except HTTPException:
+                try:
+                    await agy_manager.delete_session(created_target)
+                except Exception:
+                    pass
+                raise
             if req.prompt.strip():
-                await agy_manager.send_prompt(snap["target_name"], req.prompt.strip(), source="web")
-                snap = await agy_manager.get_session(snap["target_name"], ensure_loaded=False)
+                _assert_execution_target(created_target, "agy prompt")
+                await agy_manager.send_prompt(created_target, req.prompt.strip(), source="web")
+                snap = await agy_manager.get_session(created_target, ensure_loaded=False)
             target_at = float("-inf")
+            _refresh_workspace_config()
+            if isinstance(snap, dict):
+                snap = annotate_target_kind(cfg, snap)
             return JSONResponse(status_code=201, content=snap, headers={"Cache-Control": "private, no-store"})
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -2271,6 +2394,9 @@ def create_app(
         try:
             eff_limit = 0 if all else max(0, int(limit))
             snap = await agy_manager.get_session(target, ensure_loaded=True, limit=eff_limit)
+            _refresh_workspace_config()
+            if isinstance(snap, dict):
+                snap = annotate_target_kind(cfg, snap)
             return JSONResponse(snap, headers={"Cache-Control": "private, no-store"})
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -2896,7 +3022,7 @@ def create_app(
             raise HTTPException(status_code=400, detail="Prompt text is required.")
         clean_srv = (req.pool_host or req.server or pool_host or server or "").strip()
         clean_delivery = "queue" if (req.delivery or "").strip().lower() == "queue" else "steer"
-        _assert_execution_target(_target_for_session(sid) or sid, "opencode prompt")
+        await _assert_execution_session(sid, "opencode prompt")
         digest_payload: dict[str, Any] = {
             "session_id": sid,
             "text": clean_text,
@@ -2940,7 +3066,7 @@ def create_app(
             sid = validate_session_id(session_id)
         except OpenCodeBadRequestError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        _assert_execution_target(_target_for_session(sid) or sid, "opencode abort")
+        await _assert_execution_session(sid, "opencode abort")
         body = await _optional_json_body(request)
         body_server = str(body.get("server") or "").strip()
         body_pool = str(body.get("pool_host") or "").strip()
@@ -2991,7 +3117,7 @@ def create_app(
             raise HTTPException(status_code=400, detail="decision must be 'once', 'always', or 'reject'.")
         clean_msg = (req.message or "").strip()
         clean_srv = (req.pool_host or req.server or pool_host or server or "").strip()
-        _assert_execution_target(_target_for_session(sid) or sid, "opencode permission reply")
+        await _assert_execution_session(sid, "opencode permission reply")
         digest_payload: dict[str, Any] = {
             "session_id": sid,
             "perm_id": pid,

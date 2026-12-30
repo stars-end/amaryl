@@ -40,6 +40,7 @@ from .agy_acp import (
 from .backend import stamp_now
 from .config import BoardConfig
 from .opencode_leads import OpenCodeLeadDeliverer, canonical_lead_name, is_lead_target
+from .session_identity import StrategyTargetError, assert_execution_target_allowed
 
 SD_LISTEN_FDS_START = 3
 
@@ -117,6 +118,13 @@ def create_acp_app(
     )
     def effective_clock() -> float:
         return clock() if clock is not None else time.time()
+
+    def _assert_execution_target(target: str, action: str) -> None:
+        """Fail closed when an ACP execution mutation names a kind='strategy' target."""
+        try:
+            assert_execution_target_allowed(cfg, target, action=action)
+        except StrategyTargetError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
 
     schedule_store = getattr(mgr, "_queue", None)
     if schedule_store is None:
@@ -313,6 +321,7 @@ def create_acp_app(
 
     @app.post("/sessions/{target}/prompt")
     async def prompt_session(target: str, req: AcpPromptBody) -> JSONResponse:
+        _assert_execution_target(target, "acp prompt")
         if req.cooldown_seconds is not None and req.cooldown_seconds < 0:
             return JSONResponse(status_code=400, content={"ok": False, "detail": "cooldown_seconds must be >= 0"})
         source = (req.source or "review-ping").strip() or "review-ping"
@@ -430,6 +439,7 @@ def create_acp_app(
             target = str(req.target or "").strip()
             if not target:
                 raise ValueError("target is required")
+            _assert_execution_target(target, "schedule create")
             # Lead targets are resolved to a session when they fire (a lead may be
             # re-pinned after the schedule is created), so only the name is checked here.
             # A lead is then stored under its canonical name so an alias or uppercase
@@ -437,6 +447,7 @@ def create_acp_app(
             if not mgr.has_target(target) and not is_lead_target(cfg, target):
                 raise ValueError(f"Unknown ACP target: {target}")
             target = _canonical_target(target)
+            _assert_execution_target(target, "schedule create")
             name = str(req.name or "").strip()
             if len(name) > MAX_SCHEDULE_NAME_CHARS:
                 raise ValueError(f"name exceeds {MAX_SCHEDULE_NAME_CHARS} characters")

@@ -17,6 +17,7 @@ import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -73,6 +74,12 @@ def _participant_matches(participant: object, target_name: str) -> bool:
     return any(isinstance(alias, str) and alias.strip().lower() == lower for alias in aliases)
 
 
+def _cfg_lock(cfg: object) -> Any:
+    """Return the config's workspace lock (or a no-op context for plain objects)."""
+    lock = getattr(cfg, "workspace_lock", None)
+    return lock if lock is not None else nullcontext()
+
+
 def resolve_target_kind(cfg: object, target_name: str) -> str:
     """Resolve the authoritative persisted kind for a participant/target.
 
@@ -84,20 +91,21 @@ def resolve_target_kind(cfg: object, target_name: str) -> str:
     if not key:
         return ""
     kinds: set[str] = set()
-    target_kinds = getattr(cfg, "target_kinds", {}) or {}
-    if isinstance(target_kinds, dict):
-        for raw_key, raw_kind in target_kinds.items():
-            if isinstance(raw_key, str) and raw_key.strip().lower() == key.lower():
-                kind = normalize_participant_kind(raw_kind)
-                if kind:
-                    kinds.add(kind)
-    participants = getattr(cfg, "participants", {}) or {}
-    if isinstance(participants, dict):
-        for participant in participants.values():
-            if _participant_matches(participant, key):
-                kind = normalize_participant_kind(getattr(participant, "kind", ""))
-                if kind:
-                    kinds.add(kind)
+    with _cfg_lock(cfg):
+        target_kinds = getattr(cfg, "target_kinds", {}) or {}
+        if isinstance(target_kinds, dict):
+            for raw_key, raw_kind in target_kinds.items():
+                if isinstance(raw_key, str) and raw_key.strip().lower() == key.lower():
+                    kind = normalize_participant_kind(raw_kind)
+                    if kind:
+                        kinds.add(kind)
+        participants = getattr(cfg, "participants", {}) or {}
+        if isinstance(participants, dict):
+            for participant in participants.values():
+                if _participant_matches(participant, key):
+                    kind = normalize_participant_kind(getattr(participant, "kind", ""))
+                    if kind:
+                        kinds.add(kind)
     if "strategy" in kinds:
         return "strategy"
     if "execution" in kinds:
@@ -118,25 +126,47 @@ def assert_execution_target_allowed(cfg: object, target_name: str, *, action: st
 
 
 def participant_record(cfg: object, target_name: str) -> dict[str, object]:
-    """Return the persisted participant/target record (with kind) for one target."""
+    """Return the persisted participant/target record (with kind) for one target.
+
+    Conflicting participant records fail closed to 'strategy', matching
+    resolve_target_kind, so duplicate execution records cannot elevate a
+    strategy participant.
+    """
     key = (target_name or "").strip()
-    participants = getattr(cfg, "participants", {}) or {}
-    if isinstance(participants, dict):
-        for pid, participant in participants.items():
-            if _participant_matches(participant, key):
-                kind = normalize_participant_kind(getattr(participant, "kind", "")) or "execution"
-                return {
-                    "id": getattr(participant, "id", pid),
-                    "kind": kind,
-                    "display": getattr(participant, "display", ""),
-                    "role": getattr(participant, "role", ""),
-                    "lead": getattr(participant, "lead", ""),
-                    "target": getattr(participant, "target", ""),
-                    "workspace": getattr(participant, "workspace", ""),
-                    "aliases": list(getattr(participant, "aliases", ()) or ()),
-                }
-    kind = resolve_target_kind(cfg, key)
-    return {"id": key, "kind": kind or "execution"} if key else {}
+    if not key:
+        return {}
+    with _cfg_lock(cfg):
+        participants = getattr(cfg, "participants", {}) or {}
+        matches: list[tuple[Any, Any]] = []
+        if isinstance(participants, dict):
+            for pid, participant in participants.items():
+                if _participant_matches(participant, key):
+                    matches.append((pid, participant))
+        resolved = resolve_target_kind(cfg, key)
+        if matches:
+            kinds: set[str] = set()
+            for _, participant in matches:
+                kind = normalize_participant_kind(getattr(participant, "kind", ""))
+                if kind:
+                    kinds.add(kind)
+            if "strategy" in kinds or len(kinds) > 1 or resolved == "strategy":
+                kind = "strategy"
+            elif "execution" in kinds:
+                kind = "execution"
+            else:
+                kind = "execution"
+            pid, participant = matches[0]
+            return {
+                "id": getattr(participant, "id", pid),
+                "kind": kind,
+                "display": getattr(participant, "display", ""),
+                "role": getattr(participant, "role", ""),
+                "lead": getattr(participant, "lead", ""),
+                "target": getattr(participant, "target", ""),
+                "workspace": getattr(participant, "workspace", ""),
+                "aliases": list(getattr(participant, "aliases", ()) or ()),
+            }
+    return {"id": key, "kind": resolved or "execution"}
 
 
 def annotate_target_kind(cfg: object, row: dict[str, Any]) -> dict[str, Any]:
