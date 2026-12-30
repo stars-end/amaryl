@@ -2475,6 +2475,7 @@ _QUALITY_INT_KEYS = (
     "steered_beads",
     "founder_steering_count",
     "founder_kickoff_count",
+    "total_lead_calls",
 )
 _QUALITY_BOOL_KEYS = (
     "founder_steering_unknown_merged",
@@ -3241,6 +3242,7 @@ _LEAD_QUALITY_FLOAT_KEYS = (
 )
 _LEAD_QUALITY_INT_KEYS = (
     "churn_7d_finalized_rows",
+    "total_lead_calls",
     "lead_hold_catches_total",
     "companion_hold_catches_total",
     "lead_review_verdicts_total",
@@ -3343,8 +3345,9 @@ def _merge_summary_lead_records(records: Sequence[Mapping[str, Any]]) -> dict[st
                 out[rate_key] = round(total_c / overseen_beads, 4)
 
     for key in _LEAD_QUALITY_INT_KEYS:
-        if any(r.get(key) is not None for r in records):
-            out[key] = sum(_to_int(r.get(key), 0) for r in records)
+        int_vals = [_opt_int(r.get(key)) for r in records]
+        if any(v is not None for v in int_vals):
+            out[key] = sum(v for v in int_vals if v is not None)
         else:
             out[key] = None
 
@@ -3372,7 +3375,9 @@ def _merge_summary_lead_records(records: Sequence[Mapping[str, Any]]) -> dict[st
     out["lead_defect_escape_rate"] = _weighted_quality(
         "lead_defect_escape_rate", ("total_defect_beads", "overseen_merged"), 4
     )
-    out["ic_drift_call_ratio"] = _weighted_quality("ic_drift_call_ratio", ("overseen_beads",), 4)
+    out["ic_drift_call_ratio"] = _weighted_quality(
+        "ic_drift_call_ratio", ("total_lead_calls", "overseen_beads"), 4
+    )
     out["founder_steering_per_10_beads"] = _weighted_quality(
         "founder_steering_per_10_beads", ("merged_beads", "overseen_merged"), 2
     )
@@ -3383,10 +3388,10 @@ def _merge_summary_lead_records(records: Sequence[Mapping[str, Any]]) -> dict[st
         "companion_hold_rate", ("companion_review_verdicts_total", "overseen_beads"), 4
     )
     for key in _LEAD_QUALITY_BOOL_KEYS:
-        vals = [_opt_bool(r.get(key)) for r in records if key in r]
+        vals = [_opt_bool(r.get(key)) for r in records]
         if any(v is True for v in vals):
             out[key] = True
-        elif vals and all(v is False for v in vals):
+        elif all(v is False for v in vals):
             out[key] = False
         else:
             out[key] = None

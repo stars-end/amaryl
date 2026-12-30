@@ -130,6 +130,7 @@ export interface EvalsLeadQualityFields {
   churn_7d_pct?: number | null
   churn_7d_fix_pct?: number | null
   churn_7d_finalized_rows?: number | null
+  total_lead_calls?: number | null
   lead_defect_escape_rate?: number | null
   ic_drift_call_ratio?: number | null
   founder_steering_per_10_beads?: number | null

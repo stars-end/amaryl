@@ -108,7 +108,7 @@ excluded from rate denominators instead of being coerced to `0` / `0.0` / `false
 | `regressions_7d` | absent = `0` | known only when reported or `regressions_7d_finalized: true`; otherwise pending |
 | Worker `first_pass_pct`, `ci_fail_rate`, `regressions_7d`, `rework_tax_avg`, latency fields | absent = `0` / derived | `null` when no evidence; pending counts (`first_pass_pending`, `ci_pending`, `regressions_pending`) surface on every worker row |
 | Summary `worker_first_pass_pct` | denominator = merged | denominator = merged minus pending outcomes (`first_pass_pending`) |
-| Quality metrics (`churn_*`, `lead_defect_escape_rate`, `ic_drift_call_ratio`, `founder_steering_per_10_beads`, hold/escape counts, unknown flags) | absent = `0` / omitted | absent or `null` stays `null`; unfinalized churn rows stay `null` and are surfaced as coverage, never `0` / `0.0` / `false` |
+| Quality metrics (`churn_*`, `lead_defect_escape_rate`, `ic_drift_call_ratio`, `founder_steering_per_10_beads`, hold/escape counts, unknown flags) | absent = `0` / omitted | absent or `null` stays `null`; unfinalized churn rows stay `null` and are surfaced as coverage, never `0` / `0.0` / `false`. Mixed-schema lead merges sum only known integer counts and keep boolean flags `null` when any contributing record omits or nulls them |
 
 Ledger rows opt into the versioned semantics per row via `schema_version: 2` (the shape
 `yolo-eval` emits); mixed documents may contain both legacy and versioned rows.
@@ -142,19 +142,22 @@ Worker fields (`workers[]` and `workers[].by_repo[]`):
 | `churn_3d_pct`, `churn_3d_fix_pct`, `churn_7d_pct`, `churn_7d_fix_pct` | number or null | Line churn % and fix-induced subset over the 3d/7d window. |
 | `churn_3d_finalized_rows`, `churn_7d_finalized_rows` | integer or null | Finalized churn rows backing the percentages; unfinalized coverage is surfaced separately from the value. |
 | `lead_defect_escape_rate` | number or null | Rate `0..1` of post-merge defects escaping review. |
-| `ic_drift_call_ratio` | number or null | Rate `0..1` of lead calls running inline builds/tests/edits/heavy greps. |
+| `ic_drift_call_ratio` | number or null | Rate `0..1` of lead calls running inline builds/tests/edits/heavy greps. Lead merges weight by `total_lead_calls` (fallback `overseen_beads`). |
 | `founder_steering_per_10_beads` | number or null | Founder steering interventions per 10 merged tasks (kickoffs excluded). |
 | `lead_hold_catches_total`, `companion_hold_catches_total` | integer or null | HOLD catch counts by reviewer role. |
 | `post_merge_escape_unknown` | boolean or null | True when post-merge escape outcome is unknown. |
 
-Lead fields (`leads[]`): the worker quality fields above plus `lead_hold_rate`,
-`companion_hold_rate`, `lead_review_verdicts_total`, `companion_review_verdicts_total`,
-`escaped_beads`, `total_defect_beads`, `merged_beads`, `steered_beads`,
-`founder_steering_count`, `founder_kickoff_count`, and
-`founder_steering_unknown_merged`. When multiple producer summary records combine into one
-lead model, counts are summed, rate/churn metrics are weighted by their relevant
-denominator, and boolean flags are conservative (`true` if any record is `true`, `false`
-only if all records are `false`, otherwise `null`).
+Lead fields (`leads[]`): the worker quality fields above plus `total_lead_calls`,
+`lead_hold_rate`, `companion_hold_rate`, `lead_review_verdicts_total`,
+`companion_review_verdicts_total`, `escaped_beads`, `total_defect_beads`,
+`merged_beads`, `steered_beads`, `founder_steering_count`, `founder_kickoff_count`,
+and `founder_steering_unknown_merged`. When multiple producer summary records combine
+into one lead model, counts are summed (invalid or missing values stay `null` rather than
+coercing to `0`), rate/churn metrics are weighted by their relevant denominator
+(`ic_drift_call_ratio` weights by `total_lead_calls`, falling back to `overseen_beads`),
+and boolean flags are conservative (`true` if any record is `true`, `false` only if
+every record explicitly reports `false`, otherwise `null` — a missing field on any
+mixed-schema record keeps the merge `null`).
 
 Fleet-level worker churn uses `quality.by_worker_model[model]` when present, while
 `workers[].by_repo[]` keeps each raw per-repo producer value. The `quality` block itself is

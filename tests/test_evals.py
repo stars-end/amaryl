@@ -1975,6 +1975,7 @@ _LEAD_QUALITY_KEYS = (
     "churn_7d_pct",
     "churn_7d_fix_pct",
     "churn_7d_finalized_rows",
+    "total_lead_calls",
     "lead_defect_escape_rate",
     "ic_drift_call_ratio",
     "founder_steering_per_10_beads",
@@ -2051,6 +2052,7 @@ def test_projection_v2_quality_fields_pass_through_and_preserve_nulls(tmp_path: 
         "churn_7d_pct": 14.5,
         "churn_7d_fix_pct": 3.0,
         "churn_7d_finalized_rows": 10,
+        "total_lead_calls": 30,
         "lead_defect_escape_rate": 0.25,
         "ic_drift_call_ratio": 0.12,
         "founder_steering_per_10_beads": 1.25,
@@ -2150,6 +2152,7 @@ def test_projection_v2_quality_fields_pass_through_and_preserve_nulls(tmp_path: 
     assert full["churn_7d_pct"] == 14.5
     assert full["churn_7d_fix_pct"] == 3.0
     assert full["churn_7d_finalized_rows"] == 10
+    assert full["total_lead_calls"] == 30
     assert full["lead_defect_escape_rate"] == 0.25
     assert full["ic_drift_call_ratio"] == 0.12
     assert full["founder_steering_per_10_beads"] == 1.25
@@ -2307,3 +2310,123 @@ def test_merge_summary_lead_records_combines_quality_fields_safely() -> None:
     empty = evals_mod._merge_summary_lead_records([])
     for key in _LEAD_QUALITY_KEYS:
         assert empty[key] is None
+
+def test_merge_summary_lead_records_mixed_schema_preserves_null() -> None:
+    legacy = {
+        "overseen_beads": 6,
+        "overseen_merged": 6,
+        "post_merge_escape_unknown": False,
+        "founder_steering_unknown_merged": False,
+        "lead_hold_catches_total": 2,
+        "lead_review_verdicts_total": "not-a-number",
+    }
+    # Mixed-schema record omits the boolean/optional integer fields entirely.
+    mixed = {"overseen_beads": 4, "overseen_merged": 4}
+    merged = evals_mod._merge_summary_lead_records([legacy, mixed])
+    # A missing boolean on any contributing record must not collapse False over None.
+    assert merged["post_merge_escape_unknown"] is None
+    assert merged["founder_steering_unknown_merged"] is None
+    # Known integer counts still sum across mixed-schema records.
+    assert merged["lead_hold_catches_total"] == 2
+    # Invalid values are unknown, never coerced to 0.
+    assert merged["lead_review_verdicts_total"] is None
+    assert merged["total_lead_calls"] is None
+
+    # Explicit false on every record still aggregates to False; any true wins.
+    all_false = evals_mod._merge_summary_lead_records([
+        {**legacy},
+        {
+            "overseen_beads": 4,
+            "overseen_merged": 4,
+            "post_merge_escape_unknown": False,
+            "founder_steering_unknown_merged": False,
+        },
+    ])
+    assert all_false["post_merge_escape_unknown"] is False
+    assert all_false["founder_steering_unknown_merged"] is False
+    any_true = evals_mod._merge_summary_lead_records([
+        {"overseen_beads": 4, "overseen_merged": 4, "post_merge_escape_unknown": True},
+        {"overseen_beads": 4, "overseen_merged": 4},
+    ])
+    assert any_true["post_merge_escape_unknown"] is True
+
+    # Booleans/invalid strings in integer fields count as unknown, not 0.
+    invalid_ints = evals_mod._merge_summary_lead_records([
+        {
+            "overseen_beads": 4,
+            "overseen_merged": 4,
+            "lead_hold_catches_total": True,
+            "lead_review_verdicts_total": "n/a",
+        },
+        {"overseen_beads": 4, "overseen_merged": 4},
+    ])
+    assert invalid_ints["lead_hold_catches_total"] is None
+    assert invalid_ints["lead_review_verdicts_total"] is None
+
+
+def test_merge_summary_lead_records_ic_drift_weights_by_total_lead_calls() -> None:
+    merged = evals_mod._merge_summary_lead_records([
+        {
+            "overseen_beads": 100,
+            "overseen_merged": 90,
+            "total_lead_calls": 10,
+            "ic_drift_call_ratio": 0.5,
+        },
+        {
+            "overseen_beads": 10,
+            "overseen_merged": 10,
+            "total_lead_calls": 90,
+            "ic_drift_call_ratio": 0.1,
+        },
+    ])
+    assert merged["total_lead_calls"] == 100
+    # Weighted by total_lead_calls: (0.5 * 10 + 0.1 * 90) / 100 = 0.14.
+    assert merged["ic_drift_call_ratio"] == 0.14
+
+    # Falls back to overseen_beads when total_lead_calls is missing or null.
+    fallback = evals_mod._merge_summary_lead_records([
+        {
+            "overseen_beads": 20,
+            "overseen_merged": 20,
+            "total_lead_calls": None,
+            "ic_drift_call_ratio": 0.2,
+        },
+        {
+            "overseen_beads": 20,
+            "overseen_merged": 20,
+            "ic_drift_call_ratio": 0.4,
+        },
+    ])
+    assert fallback["total_lead_calls"] is None
+    assert fallback["ic_drift_call_ratio"] == 0.3
+
+    # Boolean total_lead_calls is rejected by _opt_int and falls back to overseen_beads.
+    invalid_weight = evals_mod._merge_summary_lead_records([
+        {
+            "overseen_beads": 10,
+            "overseen_merged": 10,
+            "total_lead_calls": True,
+            "ic_drift_call_ratio": 0.2,
+        },
+        {
+            "overseen_beads": 30,
+            "overseen_merged": 30,
+            "total_lead_calls": False,
+            "ic_drift_call_ratio": 0.6,
+        },
+    ])
+    assert invalid_weight["total_lead_calls"] is None
+    assert invalid_weight["ic_drift_call_ratio"] == 0.5
+
+    # Single-record merge preserves total_lead_calls and the ratio.
+    single = evals_mod._merge_summary_lead_records([
+        {
+            "overseen_beads": 8,
+            "overseen_merged": 8,
+            "total_lead_calls": 4,
+            "ic_drift_call_ratio": 0.25,
+        },
+    ])
+    assert single["total_lead_calls"] == 4
+    assert single["ic_drift_call_ratio"] == 0.25
+
