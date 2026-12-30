@@ -2616,9 +2616,10 @@ const strategyDetailFor = (id) => {
  * Modes: populated, unknown, mismatch, stale, unbound, unavailable, empty.
  */
 const STRATEGY_DEST_OBSERVED_AT = '2030-06-01T00:00:00.000Z'
-const strategyDestinationFixture = { on: false, mode: 'populated', topicMode: 'populated', delta: false }
+const strategyDestinationFixture = { on: false, mode: 'populated', topicMode: 'populated', delta: false, indexMode: 'populated' }
 const STRATEGY_DEST_MODES = ['populated', 'unknown', 'mismatch', 'stale', 'unbound', 'unavailable', 'empty']
 const STRATEGY_DEST_TOPIC_MODES = ['populated', 'nosynthesis', 'ambiguous', 'unavailable']
+const STRATEGY_DEST_INDEX_MODES = ['populated', 'partial', 'empty', 'malformed', 'unavailable', 'unconfigured']
 const strategyDestPreference = (status, summary) => ({
   status,
   state: status === 'recorded' ? 'prefers' : 'unknown',
@@ -3409,40 +3410,232 @@ const strategyDestTopicFixtures = () => {
     },
   }
 }
+const strategyDestinationIndexEntries = () => [
+  {
+    id: 'XD-101',
+    anchor: 'xd-101',
+    title: 'Decision — domain alpha rollout',
+    status: 'accepted',
+    source: {
+      label: 'Fixture decision record',
+      href: 'https://example.com/decisions/XD-101',
+      version: 'v2',
+      reference: 'fixture-ref-101',
+    },
+    what_it_decides: 'Accept the domain alpha rollout with a rollback test.',
+    what_it_proposes: '',
+    evidence: ['Alpha evidence one', 'Alpha evidence two'],
+    unknowns: ['Cost range unverified'],
+    status_change_rule: 'Revisit when evidence changes.',
+    reference_bead: 'fx-rec-101',
+    domains: [
+      {
+        domain: 'domain-alpha',
+        disposition: 'adopted',
+        pinned_evidence: 'Alpha evidence one',
+        owner: 'fixture-owner-alpha',
+        owner_reference: 'fixture-ref-alpha',
+        smallest_independent_test: 'rollback test',
+      },
+      {
+        domain: 'domain-beta',
+        disposition: 'adapted',
+        pinned_evidence: 'Beta evidence one',
+        owner: 'fixture-owner-beta',
+        owner_reference: 'fixture-ref-beta',
+        smallest_independent_test: 'beta smoke test',
+      },
+      {
+        domain: 'domain-delta',
+        disposition: 'rejected',
+        pinned_evidence: 'Delta evidence one',
+        owner: 'fixture-owner-delta',
+        owner_reference: 'fixture-ref-delta',
+        smallest_independent_test: 'delta negative test',
+      },
+      {
+        domain: 'domain-epsilon',
+        disposition: 'not applicable',
+        pinned_evidence: '',
+        owner: '',
+        owner_reference: '',
+        smallest_independent_test: '',
+      },
+      {
+        domain: 'domain-zeta',
+        disposition: 'unknown',
+        pinned_evidence: '',
+        owner: '',
+        owner_reference: 'fixture-ref-zeta',
+        smallest_independent_test: 'unknown disposition test',
+      },
+    ],
+  },
+  {
+    id: 'XD-103',
+    anchor: 'xd-103',
+    title: 'Decision — domain gamma old rollout',
+    status: 'superseded',
+    source: {
+      label: 'Archived decision record',
+      href: null,
+      version: 'v1',
+      reference: 'archive/XD-103.md',
+    },
+    what_it_decides: 'Old gamma rollout decision kept for history.',
+    what_it_proposes: '',
+    evidence: ['Gamma historical evidence'],
+    unknowns: [],
+    status_change_rule: 'Superseded by XD-101.',
+    reference_bead: null,
+    domains: [
+      {
+        domain: 'domain-gamma',
+        disposition: 'rejected',
+        pinned_evidence: 'Gamma historical evidence',
+        owner: '',
+        owner_reference: 'fixture-ref-gamma-old',
+        smallest_independent_test: 'gamma old test',
+      },
+    ],
+  },
+  {
+    id: 'XD-102',
+    anchor: 'xd-102',
+    title: 'Proposal — domain beta budget',
+    status: 'proposal',
+    source: {
+      label: 'Fixture proposal record',
+      href: 'https://example.com/decisions/XD-102',
+      version: 'v1',
+      reference: 'fixture-ref-102',
+    },
+    what_it_decides: '',
+    what_it_proposes: 'Propose the domain beta budget line.',
+    evidence: ['Beta shared evidence'],
+    unknowns: ['Budget line ownership unresolved', 'Timeline unknown'],
+    status_change_rule: 'Moves to a decision only after review.',
+    reference_bead: 'fx-rec-102',
+    domains: [
+      {
+        domain: 'domain-beta',
+        disposition: 'not applicable',
+        pinned_evidence: '',
+        owner: '',
+        owner_reference: '',
+        smallest_independent_test: '',
+      },
+      {
+        domain: 'domain-delta',
+        disposition: 'adapted',
+        pinned_evidence: 'Delta proposal evidence',
+        owner: '',
+        owner_reference: 'fixture-ref-delta-proposal',
+        smallest_independent_test: 'proposal delta test',
+      },
+    ],
+  },
+]
+
 const strategyDestinationIndex = () => {
   if (!strategyDestinationFixture.on) {
     return { available: false, reason: 'index_unconfigured', observed_at: STRATEGY_DEST_OBSERVED_AT }
+  }
+  const indexMode = strategyDestinationFixture.indexMode
+  if (indexMode === 'unconfigured') {
+    return { available: false, reason: 'index_unconfigured', observed_at: STRATEGY_DEST_OBSERVED_AT }
+  }
+  if (indexMode === 'unavailable') {
+    return { available: false, reason: 'index_unavailable', observed_at: STRATEGY_DEST_OBSERVED_AT }
+  }
+  if (indexMode === 'malformed') {
+    return { available: false, reason: 'index_malformed', observed_at: STRATEGY_DEST_OBSERVED_AT }
+  }
+  if (indexMode === 'empty') {
+    return { available: true, observed_at: STRATEGY_DEST_OBSERVED_AT, warnings: [], entries: [] }
+  }
+  if (indexMode === 'partial') {
+    return {
+      available: true,
+      observed_at: STRATEGY_DEST_OBSERVED_AT,
+      warnings: ['XD-105: missing domains', 'XD-106: relative source kept as plain text'],
+      entries: [
+        ...strategyDestinationIndexEntries(),
+        {
+          id: 'XD-105',
+          anchor: 'xd-105',
+          title: 'Decision — partial domain delta record',
+          status: 'accepted',
+          source: { label: 'Partial decision record', href: null, version: 'v1', reference: 'notes/XD-105.md' },
+          what_it_decides: 'Accept a partial record without per-domain rows.',
+          what_it_proposes: '',
+          evidence: [],
+          unknowns: ['Domain adoption not recorded'],
+          status_change_rule: '',
+          reference_bead: 'fx-rec-unavailable',
+          domains: [],
+        },
+        {
+          title: 'Partial record without id',
+          status: 'accepted',
+          source: { label: 'Unidentified record', href: null, version: '', reference: '' },
+          what_it_decides: 'Kept as recorded without a stable id.',
+          evidence: [],
+          unknowns: [],
+          status_change_rule: '',
+          reference_bead: '',
+          domains: [
+            {
+              domain: 'domain-delta',
+              disposition: 'not applicable',
+              pinned_evidence: '',
+              owner_reference: '',
+              smallest_independent_test: '',
+            },
+          ],
+        },
+        {
+          id: 'XD-106',
+          anchor: 'xd-106',
+          title: 'Decision — relative source record',
+          status: 'accepted',
+          source: { label: 'Relative record', href: 'docs/relative-106.md', version: 'v1', reference: 'docs/relative-106.md' },
+          what_it_decides: 'Keep relative references as plain text.',
+          evidence: ['Relative evidence'],
+          unknowns: [],
+          status_change_rule: 'Revisit after review.',
+          reference_bead: '',
+          domains: [
+            {
+              domain: 'domain-alpha',
+              disposition: 'adopted',
+              pinned_evidence: 'Relative evidence',
+              owner_reference: 'fixture-ref-relative',
+              smallest_independent_test: 'relative test',
+            },
+          ],
+        },
+        {
+          id: 'XD-107',
+          anchor: 'xd-107',
+          title: 'Entry with unrecognized status',
+          status: 'deferred',
+          source: { label: 'Unrecognized status record', href: null, version: '', reference: '' },
+          what_it_decides: '',
+          evidence: [],
+          unknowns: [],
+          status_change_rule: '',
+          domains: [],
+        },
+        'Unstructured partial entry kept as unknown',
+      ],
+    }
   }
   return {
     available: true,
     observed_at: STRATEGY_DEST_OBSERVED_AT,
     warnings: [],
-    entries: [
-      {
-        id: 'XD-101',
-        anchor: 'xd-101',
-        title: 'Decision — domain alpha rollout',
-        status: 'accepted',
-        source: { label: 'Fixture decision record', href: 'https://example.com/decisions/XD-101', version: 'v2', reference: 'fixture-ref-101' },
-        what_it_decides: 'Accept the domain alpha rollout with a rollback test.',
-        what_it_proposes: '',
-        evidence: 'Alpha evidence one',
-        status_change_rule: 'Revisit when evidence changes.',
-        domains: [{ domain: 'domain-alpha', disposition: 'adopted', pinned_evidence: 'Alpha evidence one', owner: 'fixture-owner', owner_reference: 'fixture-ref', smallest_independent_test: 'rollback test' }],
-      },
-      {
-        id: 'XD-102',
-        anchor: 'xd-102',
-        title: 'Proposal — domain beta budget',
-        status: 'proposal',
-        source: { label: 'Fixture decision record', href: 'https://example.com/decisions/XD-102', version: 'v1', reference: 'fixture-ref-102' },
-        what_it_decides: '',
-        what_it_proposes: 'Propose the domain beta budget line.',
-        evidence: 'Beta shared evidence',
-        status_change_rule: '',
-        domains: [{ domain: 'domain-beta', disposition: 'not applicable', pinned_evidence: '', owner: '', owner_reference: '', smallest_independent_test: '' }],
-      },
-    ],
+    entries: strategyDestinationIndexEntries(),
   }
 }
 const strategyDestinationTopic = (id, since) => {
@@ -3450,9 +3643,15 @@ const strategyDestinationTopic = (id, since) => {
     return { available: false, reason: 'helper_unavailable', observed_at: STRATEGY_DEST_OBSERVED_AT }
   }
   const fixtures = strategyDestTopicFixtures()
-  const base = fixtures[id]
+  const topicAliases = {
+    'fx-strategy-topic-alpha-open': 'fx-dest-topic-alpha',
+    'fx-strategy-topic-shared': 'fx-dest-topic-shared',
+    'fx-strategy-topic-beta-deferred': 'fx-dest-topic-beta',
+  }
+  const base = fixtures[id] || (topicAliases[id] ? fixtures[topicAliases[id]] : null)
   if (!base) return { available: false, reason: 'helper_unavailable', observed_at: STRATEGY_DEST_OBSERVED_AT }
   const payload = JSON.parse(JSON.stringify(base))
+  payload.issue_id = id
   if (strategyDestinationFixture.topicMode === 'nosynthesis') {
     payload.synthesis = null
     payload.current_synthesis = null
@@ -4124,6 +4323,19 @@ const server = createServer(async (req, res) => {
     const detailMatch = /^\/api\/detail\/([^/]+)$/.exec(p)
     if (detailMatch) {
       const id = decodeURIComponent(detailMatch[1])
+      if (strategyDestinationFixture.on && id.startsWith('fx-rec-')) {
+        if (id === 'fx-rec-unavailable') {
+          return json(res, { detail: 'Fixture: linked decision record unavailable' })
+        }
+        const titles = {
+          'fx-rec-101': 'Linked record — domain alpha rollout decision',
+          'fx-rec-102': 'Linked record — domain beta budget proposal',
+        }
+        return json(res, {
+          issue: { id, title: titles[id] || id, status: 'closed', updated_at: STRATEGY_DEST_OBSERVED_AT },
+          comments: [],
+        })
+      }
       if (strategyFixture.on && strategyFixture.failDetailId && id === strategyFixture.failDetailId) {
         return json(res, { detail: 'Fixture: detail read failed' }, 500)
       }
@@ -4640,7 +4852,7 @@ const server = createServer(async (req, res) => {
     }
     if (p === '/__fixture/strategy-destination') {
       if (url.searchParams.get('off') === '1') {
-        Object.assign(strategyDestinationFixture, { on: false, mode: 'populated', topicMode: 'populated', delta: false })
+        Object.assign(strategyDestinationFixture, { on: false, mode: 'populated', topicMode: 'populated', delta: false, indexMode: 'populated' })
       } else {
         strategyDestinationFixture.on = true
         const requested = url.searchParams.get('mode') || 'populated'
@@ -4648,6 +4860,10 @@ const server = createServer(async (req, res) => {
         if (url.searchParams.has('topic_mode')) {
           const topicMode = url.searchParams.get('topic_mode') || 'populated'
           strategyDestinationFixture.topicMode = STRATEGY_DEST_TOPIC_MODES.includes(topicMode) ? topicMode : 'populated'
+        }
+        if (url.searchParams.has('index_mode')) {
+          const indexMode = url.searchParams.get('index_mode') || 'populated'
+          strategyDestinationFixture.indexMode = STRATEGY_DEST_INDEX_MODES.includes(indexMode) ? indexMode : 'populated'
         }
         if (url.searchParams.has('delta')) strategyDestinationFixture.delta = url.searchParams.get('delta') === '1'
       }
@@ -4771,7 +4987,7 @@ const server = createServer(async (req, res) => {
         slowDetailMs: 0,
         failDetailId: '',
       })
-      Object.assign(strategyDestinationFixture, { on: false, mode: 'populated', topicMode: 'populated', delta: false })
+      Object.assign(strategyDestinationFixture, { on: false, mode: 'populated', topicMode: 'populated', delta: false, indexMode: 'populated' })
       Object.assign(uxFixture, { degradedAlert: false, awayGate: false })
       Object.assign(rexTerminal, { on: false, method: 'submit', fail: false, conflict: false, target: '', state: 'idle', pid: 4242, sends: [] })
       for (const s of streams.values()) for (const c of s.clients) c.end()

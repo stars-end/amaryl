@@ -4,6 +4,8 @@ import { getStrategyOverview } from '../api'
 import { StrategyOverview } from '../components/strategy/StrategyOverview'
 import { StrategyDiscussions } from '../components/strategy/StrategyDiscussions'
 import { StrategyTopicReader } from '../components/strategy/StrategyTopicReader'
+import { StrategyDecisions } from '../components/strategy/StrategyDecisions'
+import { StrategyResearch } from '../components/strategy/StrategyResearch'
 import { parseStrategyHashQuery, resolveStrategyCheckpoint } from '../components/strategy/strategyModel'
 import type { StrategyOverviewResponse } from '../types'
 
@@ -45,27 +47,6 @@ function updateStrategyHash(mutate: (params: URLSearchParams) => void, mode: 'pu
     else window.history.pushState(null, '', next)
   }
   return next
-}
-
-function StrategyPlaceholder({ section }: { section: Exclude<StrategySection, 'overview' | 'discussions'> }) {
-  const title = SECTIONS.find((item) => item.id === section)?.label || 'Strategy'
-  const detail =
-    section === 'decisions'
-      ? 'The cross-domain decisions index is not available in this read-only destination yet.'
-      : 'Research is not available in this read-only destination yet.'
-  return (
-    <section
-      data-testid="strategy-placeholder"
-      data-section={section}
-      className="mx-auto flex max-w-xl flex-col gap-1.5 rounded-lg border border-border bg-card p-4"
-    >
-      <h2 className="text-[13px] font-semibold text-foreground">{title}</h2>
-      <p className="text-[12px] text-muted-foreground">{detail}</p>
-      <p className="text-[11px] text-muted-foreground">
-        This destination never invents records, owners, gates or preferences to fill the space.
-      </p>
-    </section>
-  )
 }
 
 export function StrategyView({ section, topicId, onNavigate }: Props) {
@@ -194,8 +175,10 @@ export function StrategyView({ section, topicId, onNavigate }: Props) {
         />
       )
     }
-  } else if (activeSection !== 'overview') {
-    body = <StrategyPlaceholder section={activeSection} />
+  } else if (activeSection === 'decisions') {
+    body = <StrategyDecisions />
+  } else if (activeSection === 'research') {
+    body = <StrategyResearch />
   } else if (loading || (!data && !error)) {
     body = (
       <div

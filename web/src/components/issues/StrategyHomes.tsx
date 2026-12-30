@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react'
+import { Fragment, useEffect, useMemo, useState, type MouseEvent } from 'react'
+import type { StrategySection } from '../../app/route'
 import { Badge, type BadgeProps } from '@/components/ui/badge'
 import { cn } from '@/lib/utils'
 import type { ClosedItem, CompactIssue, DetailResponse } from '../../types'
@@ -20,6 +21,11 @@ import {
   type StrategyTopic,
   type TopicState,
 } from './strategyHomesModel'
+import {
+  strategyDecisionDestinationHref,
+  strategyOverviewDestinationHref,
+  strategyTopicDestinationHref,
+} from '../strategy/strategyIndexModel'
 
 interface DetailLinksState {
   loading: boolean
@@ -36,6 +42,13 @@ interface StrategyHomesProps {
   filterActive?: boolean
   onToggleFilter?: () => void
   onOpenDetail: (issueId: string, listIds?: string[]) => void
+  /** Opens the read-only Strategy destination (same reader) without changing the existing detail modal read. */
+  onOpenStrategy?: (target: StrategyOpenTarget) => void
+}
+
+export interface StrategyOpenTarget {
+  section?: StrategySection
+  topicId?: string
 }
 
 function homeBadgeVariant(state: HomeState | 'none'): BadgeProps['variant'] {
@@ -80,6 +93,7 @@ export function StrategyHomes({
   filterActive = false,
   onToggleFilter,
   onOpenDetail,
+  onOpenStrategy,
 }: StrategyHomesProps) {
   const board = useMemo(
     () => buildStrategyBoard({ issues, closed, deferred, strategy }),
@@ -156,6 +170,16 @@ export function StrategyHomes({
     [sharedDiscussions],
   )
 
+  const openStrategyLink = (
+    event: MouseEvent<HTMLAnchorElement>,
+    target: StrategyOpenTarget,
+  ) => {
+    if (!onOpenStrategy) return
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return
+    event.preventDefault()
+    onOpenStrategy(target)
+  }
+
   if (!board.hasAny && !filterActive) return null
 
   const capped = board.topics.length > MAX_DETAIL_FETCHES
@@ -219,23 +243,42 @@ export function StrategyHomes({
             </span>
           )}
           {links.map((link) => (
-            <button
-              key={link.id}
-              type="button"
-              data-testid="strategy-linked-decision"
-              data-decision-id={link.id}
-              data-decision-status={link.status.toLowerCase()}
-              onClick={() => onOpenDetail(link.id, allLinkedIds.length ? allLinkedIds : [link.id])}
-              className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-sm border border-border bg-secondary px-2 py-0.5 text-[11px] text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-            >
-              <span className="min-w-0 max-w-[18rem] truncate" title={sanitizeStrategyCommentText(link.title)}>
-                {sanitizeStrategyCommentText(link.title)}
-              </span>
-              <span className="font-mono text-[10px] text-muted-foreground">
-                {statusLabel(link.status) || 'linked'}
-              </span>
-            </button>
+            <Fragment key={link.id}>
+              <button
+                type="button"
+                data-testid="strategy-linked-decision"
+                data-decision-id={link.id}
+                data-decision-status={link.status.toLowerCase()}
+                onClick={() => onOpenDetail(link.id, allLinkedIds.length ? allLinkedIds : [link.id])}
+                className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-sm border border-border bg-secondary px-2 py-0.5 text-[11px] text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              >
+                <span className="min-w-0 max-w-[18rem] truncate" title={sanitizeStrategyCommentText(link.title)}>
+                  {sanitizeStrategyCommentText(link.title)}
+                </span>
+                <span className="font-mono text-[10px] text-muted-foreground">
+                  {statusLabel(link.status) || 'linked'}
+                </span>
+              </button>
+              <a
+                href={strategyDecisionDestinationHref()}
+                data-testid="strategy-linked-decision-strategy-link"
+                data-decision-id={link.id}
+                onClick={(event) => openStrategyLink(event, { section: 'decisions' })}
+                className="text-[11px] text-muted-foreground underline underline-offset-2 hover:text-foreground"
+              >
+                Decisions
+              </a>
+            </Fragment>
           ))}
+          <a
+            href={strategyTopicDestinationHref(topic.id)}
+            data-testid="strategy-topic-strategy-link"
+            data-topic-id={topic.id}
+            onClick={(event) => openStrategyLink(event, { section: 'discussions', topicId: topic.id })}
+            className="text-[11px] text-foreground underline underline-offset-2"
+          >
+            Open in Strategy
+          </a>
         </div>
       </li>
     )
@@ -311,6 +354,18 @@ export function StrategyHomes({
         <p className="mt-0.5 text-[11px] leading-4 text-muted-foreground">
           Shown once for every linked home; open to read the full shared discussion.
         </p>
+        <div className="mt-1 flex flex-wrap items-center gap-2">
+          <a
+            href={strategyTopicDestinationHref(topic.id)}
+            data-testid="strategy-topic-strategy-link"
+            data-topic-id={topic.id}
+            data-shared="true"
+            onClick={(event) => openStrategyLink(event, { section: 'discussions', topicId: topic.id })}
+            className="text-[11px] text-foreground underline underline-offset-2"
+          >
+            Open in Strategy
+          </a>
+        </div>
       </li>
     )
   }
@@ -327,7 +382,7 @@ export function StrategyHomes({
             Strategy homes
           </h2>
           <p className="mt-0.5 text-[11px] leading-4 text-muted-foreground">
-            Read-only view of Beads-backed strategy continuity. Open a record to reuse the existing issue detail.
+            Read-only view of Beads-backed strategy continuity. Open a record to reuse the existing issue detail, or follow its direct link into the Strategy destination.
           </p>
         </div>
         {onToggleFilter && (
@@ -424,6 +479,17 @@ export function StrategyHomes({
                             {updatedText(home.updated_at || home.closed_at)}
                           </span>
                         </button>
+                        <div className="mt-1">
+                          <a
+                            href={strategyOverviewDestinationHref()}
+                            data-testid="strategy-home-strategy-link"
+                            data-home-id={home.id}
+                            onClick={(event) => openStrategyLink(event, {})}
+                            className="text-[11px] text-muted-foreground underline underline-offset-2 hover:text-foreground"
+                          >
+                            Open in Strategy
+                          </a>
+                        </div>
                         {home.state !== 'ready' && (
                           <p className="mt-0.5 text-[11px] leading-4 text-muted-foreground">{home.stateDetail}</p>
                         )}
@@ -488,6 +554,17 @@ export function StrategyHomes({
                         {homeStateLabel(home.state)}
                       </Badge>
                     </button>
+                    <div className="mt-1">
+                      <a
+                        href={strategyOverviewDestinationHref()}
+                        data-testid="strategy-home-strategy-link"
+                        data-home-id={home.id}
+                        onClick={(event) => openStrategyLink(event, {})}
+                        className="text-[11px] text-muted-foreground underline underline-offset-2 hover:text-foreground"
+                      >
+                        Open in Strategy
+                      </a>
+                    </div>
                     <p className="mt-0.5 text-[11px] leading-4 text-muted-foreground">{home.stateDetail}</p>
                   </li>
                 ))}

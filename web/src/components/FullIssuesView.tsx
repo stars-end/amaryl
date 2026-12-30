@@ -18,7 +18,7 @@ import {
 } from './issues/issuesTriageModel'
 import { ageLabel, statusLabel } from './issues/labels'
 import { isStrategyIssue } from './issues/strategyHomesModel'
-import { StrategyHomes } from './issues/StrategyHomes'
+import { StrategyHomes, type StrategyOpenTarget } from './issues/StrategyHomes'
 import { useListKeys } from './issues/useListKeys'
 
 interface FullIssuesViewProps {
@@ -42,6 +42,7 @@ interface FullIssuesViewProps {
   unreadFeed?: boolean
   onToggleFeed?: () => void
   onOpenDetail: (issueId: string, listIds?: string[]) => void
+  onOpenStrategy?: (target: StrategyOpenTarget) => void
   onBeadAction?: (issueId: string, params: BeadActionParams) => Promise<boolean>
   refreshing?: boolean
   onRefresh?: (shiftKey: boolean) => void
@@ -63,6 +64,7 @@ export function FullIssuesView({
   unreadFeed = false,
   onToggleFeed,
   onOpenDetail,
+  onOpenStrategy,
   onBeadAction,
   refreshing = false,
   onRefresh,
@@ -332,6 +334,7 @@ export function FullIssuesView({
           filterActive={strategyOnly}
           onToggleFilter={() => setStrategyOnly((prev) => !prev)}
           onOpenDetail={onOpenDetail}
+          onOpenStrategy={onOpenStrategy}
         />
         {filtered.length === 0 && loading ? (
           <ListSkeleton />

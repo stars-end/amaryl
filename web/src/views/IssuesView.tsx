@@ -2,6 +2,7 @@ import { useCallback, useState } from 'react'
 import { Settings, Sparkles } from 'lucide-react'
 import type { IssuesFilter } from '../app/route'
 import { FullIssuesView } from '../components/FullIssuesView'
+import type { StrategyOpenTarget } from '../components/issues/StrategyHomes'
 import { TriageView } from '../components/TriageView'
 import { WorkView } from '../components/WorkView'
 import { EmptyState, ListSkeleton } from '../components/issues/EmptyState'
@@ -38,6 +39,7 @@ interface IssuesViewProps {
   onToggleFeed?: () => void
   onSettings?: () => void
   onOpenDetail: (issueId: string, listIds?: string[]) => void
+  onOpenStrategy?: (target: StrategyOpenTarget) => void
   onBeadAction?: (issueId: string, params: BeadActionParams) => Promise<boolean>
   refreshing?: boolean
   onRefresh?: (shiftKey: boolean) => void
@@ -60,6 +62,7 @@ export function IssuesView({
   onToggleFeed,
   onSettings,
   onOpenDetail,
+  onOpenStrategy,
   onBeadAction,
   refreshing = false,
   onRefresh,
@@ -234,6 +237,7 @@ export function IssuesView({
             scopeLabel={trackScope?.label}
             onClearScope={onClearTrackScope}
             onOpenDetail={onOpenDetail}
+            onOpenStrategy={onOpenStrategy}
             onBeadAction={onBeadAction}
           />
         )}

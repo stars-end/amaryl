@@ -431,7 +431,8 @@ const sameMap = (a, b) => {
       fail(`default: gamma topic without links reads ${JSON.stringify(gammaOpenLinks)}`)
     else log('default: a topic with no related links says so')
 
-    // Read-only structural audit: every control in the section is filter or open-detail.
+    // Read-only structural audit: every control in the section is a filter, an open-detail
+    // button, or a direct anchor into the read-only Strategy destination.
     const controls = await page
       .locator(
         '[data-testid="strategy-homes"] button, [data-testid="strategy-homes"] a, [data-testid="strategy-homes"] input, [data-testid="strategy-homes"] select, [data-testid="strategy-homes"] textarea',
@@ -440,13 +441,113 @@ const sameMap = (a, b) => {
         els.map((el) => ({
           tag: el.tagName.toLowerCase(),
           testid: el.getAttribute('data-testid') || '',
+          href: el.getAttribute('href') || '',
           text: (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 48),
         })),
       )
     const allowedControls = new Set(['strategy-filter-toggle', 'strategy-home-open', 'strategy-topic', 'strategy-linked-decision'])
-    const stray = controls.filter((c) => c.tag !== 'button' || !allowedControls.has(c.testid))
+    const allowedLinks = new Set([
+      'strategy-home-strategy-link',
+      'strategy-topic-strategy-link',
+      'strategy-linked-decision-strategy-link',
+    ])
+    const stray = controls.filter((c) => {
+      if (c.tag === 'button') return !allowedControls.has(c.testid)
+      if (c.tag === 'a') return !allowedLinks.has(c.testid) || !c.href.startsWith('#/strategy')
+      return true
+    })
     if (stray.length) fail(`read-only: strategy section exposes unexpected controls: ${JSON.stringify(stray.slice(0, 5))}`)
-    else log(`read-only: all ${controls.length} strategy controls are filter or open-detail buttons`)
+    else log(`read-only: all ${controls.length} strategy controls are filter/open-detail buttons or direct Strategy links`)
+
+    // Direct links into the read-only Strategy destination preserve the existing modal read
+    // and open the same reader with URL/back/refresh state.
+    const directLinks = await page.evaluate(() => {
+      const root = document.querySelector('[data-testid="strategy-homes"]')
+      const link = (sel) => root?.querySelector(sel)?.getAttribute('href') || ''
+      return {
+        topic: link('[data-testid="strategy-topic-strategy-link"][data-topic-id="fx-strategy-topic-alpha-open"]'),
+        sharedTopic: link('[data-testid="strategy-topic-strategy-link"][data-topic-id="fx-strategy-topic-shared"]'),
+        home: link('[data-testid="strategy-home-strategy-link"][data-home-id="fx-strategy-home-alpha"]'),
+        decision: link('[data-testid="strategy-linked-decision-strategy-link"][data-decision-id="fx-strategy-decision-open"]'),
+      }
+    })
+    if (directLinks.topic !== '#/strategy/discussions/fx-strategy-topic-alpha-open')
+      fail(`direct-links: topic link href reads ${directLinks.topic}`)
+    else if (directLinks.sharedTopic !== '#/strategy/discussions/fx-strategy-topic-shared')
+      fail(`direct-links: shared topic link href reads ${directLinks.sharedTopic}`)
+    else if (directLinks.home !== '#/strategy')
+      fail(`direct-links: home link href reads ${directLinks.home}`)
+    else if (directLinks.decision !== '#/strategy/decisions')
+      fail(`direct-links: decision link href reads ${directLinks.decision}`)
+    else log('direct-links: topic, shared topic, home and decision entries expose direct Strategy destination hrefs')
+
+    const topicLink = page.locator(
+      '[data-testid="strategy-topic-strategy-link"][data-topic-id="fx-strategy-topic-alpha-open"]',
+    )
+    if ((await topicLink.count()) === 0) fail('direct-links: no topic direct link to click')
+    else {
+      await topicLink.first().click()
+      const landed = await page
+        .waitForFunction(
+          () =>
+            window.location.hash === '#/strategy/discussions/fx-strategy-topic-alpha-open' &&
+            !!document.querySelector('[data-testid="strategy-view"]'),
+          null,
+          { timeout: 8000 },
+        )
+        .then(() => true)
+        .catch(() => false)
+      if (!landed)
+        fail(`direct-links: topic link did not open the Strategy reader (hash=${await page.evaluate(() => location.hash)})`)
+      else {
+        await page.reload()
+        const refreshed = await page
+          .waitForFunction(
+            () =>
+              window.location.hash === '#/strategy/discussions/fx-strategy-topic-alpha-open' &&
+              !!document.querySelector('[data-testid="strategy-panel"][data-section="discussions"]'),
+            null,
+            { timeout: 8000 },
+          )
+          .then(() => true)
+          .catch(() => false)
+        if (!refreshed) fail('direct-links: refresh did not preserve the Strategy reader route')
+        else {
+          await page.goBack()
+          await page.locator('[data-testid="strategy-homes"]').waitFor({ state: 'visible', timeout: 15000 })
+          const backHash = await page.evaluate(() => location.hash)
+          if (!backHash.startsWith('#/issues'))
+            fail(`direct-links: Back from Strategy reader did not return to Issues (${backHash})`)
+          else log('direct-links: topic link opens the Strategy reader, survives refresh and Back returns to Issues')
+        }
+      }
+      await waitForLinks(page, 'direct-links')
+    }
+
+    const decisionLink = page.locator(
+      '[data-testid="strategy-linked-decision-strategy-link"][data-decision-id="fx-strategy-decision-open"]',
+    )
+    if ((await decisionLink.count()) === 0) fail('direct-links: no decision direct link to click')
+    else {
+      await decisionLink.first().click()
+      const landed = await page
+        .waitForFunction(
+          () =>
+            window.location.hash === '#/strategy/decisions' &&
+            !!document.querySelector('[data-testid="strategy-view"]'),
+          null,
+          { timeout: 8000 },
+        )
+        .then(() => true)
+        .catch(() => false)
+      if (!landed) fail(`direct-links: decision link did not open Decisions (hash=${await page.evaluate(() => location.hash)})`)
+      else {
+        await page.goBack()
+        await page.locator('[data-testid="strategy-homes"]').waitFor({ state: 'visible', timeout: 15000 })
+        await waitForLinks(page, 'direct-links-decision-back')
+        log('direct-links: decision link opens the Strategy Decisions destination and Back returns to Issues')
+      }
+    }
 
     const openedTopic = await openDetail(
       page,

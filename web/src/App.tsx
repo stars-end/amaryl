@@ -3606,6 +3606,7 @@ export function App() {
         unreadFeed={hasUnreadFeed}
         onToggleFeed={() => toggleFeed()}
         onOpenDetail={openDetail}
+        onOpenStrategy={(target) => navigate({ name: 'strategy', ...target })}
         onBeadAction={runBeadAction}
         refreshing={globalRefreshing}
         onRefresh={(shiftKey) => void handleGlobalRefresh(shiftKey)}

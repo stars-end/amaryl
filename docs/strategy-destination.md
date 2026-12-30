@@ -119,11 +119,15 @@ flags and are never collapsed together. An invalid position is reported as
 Reads the configured `decisions_index` markdown file fresh per request and
 parses heading entries whose id matches `XD-NNN`:
 
-- `id`, stable heading `anchor`, `title`, `status` (`accepted` or `proposal`;
-  `unknown` when missing or unrecognized).
+- `id`, stable heading `anchor`, `title`, `status` (`accepted`, `superseded`
+  or `proposal`; `unknown` when missing or unrecognized).
 - `source` (`label`, `href`, `version`, `reference`) and flattened
   `source_label`, `source_href`, `source_version`, `source_reference`.
-- `what_it_decides`, `what_it_proposes`, `evidence`, `status_change_rule`.
+- `what_it_decides`, `what_it_proposes`, `evidence`, `unknowns`,
+  `status_change_rule`.
+- `reference_bead`: a validated record reference id (safe identifier pattern),
+  or `null` when absent or invalid (invalid references are kept out of links and
+  reported in `warnings`).
 - `domains` rows with `domain`, `disposition`, `pinned_evidence`, `owner`,
   `owner_reference` and `smallest_independent_test`.
 
@@ -181,8 +185,8 @@ Parsed in `web/src/app/route.ts` and listed in `web/src/routes.manifest.json`:
 | `#/strategy/overview` | `{ name: 'strategy', section: 'overview' }` | Overview |
 | `#/strategy/discussions` | `{ name: 'strategy', section: 'discussions' }` | Discussions list (add `?view=compare` for Compare participants) |
 | `#/strategy/discussions/<topic-id>` | `{ name: 'strategy', section: 'discussions', topicId }` | Topic reader (add `?since=N` for an in-memory checkpoint) |
-| `#/strategy/decisions` | `{ name: 'strategy', section: 'decisions' }` | Decisions placeholder |
-| `#/strategy/research` | `{ name: 'strategy', section: 'research' }` | Research placeholder |
+| `#/strategy/decisions` | `{ name: 'strategy', section: 'decisions' }` | Decisions (add `?entry=XD-NNN` to focus an entry) |
+| `#/strategy/research` | `{ name: 'strategy', section: 'research' }` | Research proposals |
 
 Unknown strategy subpaths fall back to Overview rather than guessing a
 section. `routeHash` round-trips every path; a bare route stays `#/strategy`
@@ -299,11 +303,62 @@ differs from the display identity. The UI never claims unanimity, consensus or
 settlement and never substitutes a single latest opinion per domain. Columns
 sit side-by-side on desktop and stack on phones.
 
-Decisions and Research remain honest placeholders: they state that the section
-is not available yet and never synthesize records, owners, gates or
-preferences. The API client (`web/src/api.ts`) exposes `getStrategyOverview`,
-`getStrategyTopic(issueId, sinceRevision?)` and `getStrategyIndex`, all GET with
-`cache: 'no-store'`.
+### Decisions
+
+`web/src/components/strategy/StrategyDecisions.tsx` renders accepted and
+superseded entries from `GET /api/strategy/index` (read fresh on every visit with
+`cache: 'no-store'`; no payload, owner, status or gate is cached in
+`localStorage`). Proposal entries are never shown as accepted or decided; they
+are listed only in Research with an explicit note. Every decision shows:
+
+- the authority caveat that the decision binds only within its source text;
+- what it decides, its evidence, its status-change rule and any recorded
+  unknowns (unknowns are preserved, never dropped or filled in);
+- source label and pinned version/reference, linking only `http://` and
+  `https://` targets with `target="_blank"`/`rel="noreferrer noopener"`;
+  relative references stay plain text and are never fetched or proxied;
+- per-domain adoption rows for every recorded domain with one of the five
+  dispositions (`adopted`, `adapted`, `rejected`, `not applicable`, `unknown`),
+  pinned evidence, `owner_reference` labelled as a recorded durable pointer (not
+  a live assignee) and the smallest independent test;
+- the linked decision record (validated `reference_bead`) fetched through the
+  existing `getDetail` endpoint, with an explicit unavailable state when the
+  record cannot be read; `?entry=<id>` marks the focused entry.
+
+Loading, unavailable (`index_unavailable`, `index_malformed`,
+`index_unconfigured`), empty and partial-index states are honest: malformed
+entries are kept as recorded with a partial warning, unknown-status entries are
+listed separately and never promoted to accepted, and a Refresh button re-reads
+the index. The shared presentational pieces live in
+`web/src/components/strategy/StrategyIndexShared.tsx`.
+
+### Research
+
+`web/src/components/strategy/StrategyResearch.tsx` renders only proposal
+entries from the same fresh index read. Each proposal states explicitly that it
+is not an ADR, authorizes nothing and is not an accepted decision record; it
+shows what it proposes, evidence, preserved unknowns, status-change rule, source
+with the same link rules, per-domain rows with all five disposition values, and
+the reference record when present (with the same explicit unavailable state).
+Accepted and superseded entries are excluded from Research and linked to
+Decisions instead. Refresh re-reads the index; empty and unavailable states
+never fabricate proposals.
+
+### Issues direct entries
+
+`web/src/components/issues/StrategyHomes.tsx` keeps the existing detail-modal
+read for topics, homes and related decisions and adds direct anchors into the
+same Strategy destination: `#/strategy` for a strategy home,
+`#/strategy/discussions/<topic-id>` for a topic (opening the same reader) and
+`#/strategy/decisions` for a linked decision. Direct URLs preserve browser
+Back/Forward and survive refresh; `onOpenStrategy` threads an SPA navigation
+callback from `web/src/App.tsx` through `IssuesView`/`FullIssuesView` while the
+anchors remain plain `href` links. The Issues strategy section stays read-only
+and still exposes no bind, enroll, send, write or review controls.
+
+The API client (`web/src/api.ts`) exposes `getStrategyOverview`,
+`getStrategyTopic(issueId, sinceRevision?)`, `getStrategyIndex` and the existing
+`getDetail`, all GET with `cache: 'no-store'`.
 
 ### Synthetic fixtures and tests
 
@@ -315,23 +370,41 @@ preferences. The API client (`web/src/api.ts`) exposes `getStrategyOverview`,
 `populated` mode the payload mixes live, mismatch, stale, unbound, unknown and
 ambiguous participants so each state is rendered explicitly. Topic and index
 fixtures back `GET /api/strategy/topics/<topic-id>` and
-`GET /api/strategy/index` (synthetic `XD-101` accepted domain-alpha and
-`XD-102` proposal domain-beta decisions, shared topic linked from alpha and
-beta homes). `topic_mode=populated|nosynthesis|ambiguous|unavailable` and
-`delta=1` exercise the topic reader states and the revision-4 delta.
+`GET /api/strategy/index`. In `index_mode=populated` the synthetic index holds
+`XD-101` (accepted, all five dispositions, unknowns and a linked record),
+`XD-103` (superseded, relative source kept as plain text) and `XD-102` (proposal
+listed only in Research); `index_mode=partial` adds `XD-105` (missing domain
+rows and an unavailable linked record), `XD-106` (relative source), `XD-107`
+(unknown status) and a malformed entry, while `index_mode=empty|malformed|unavailable|unconfigured`
+exercise honest empty and unavailable states. `topic_mode=populated|nosynthesis|ambiguous|unavailable`
+and `delta=1` exercise the topic reader states and the revision-4 delta; topic
+aliases map Issues topic entries to the same reader fixtures.
 
 - Unit tests: `web/tests/strategyRoute.test.ts` (route parsing/serialization and
   manifest), `web/tests/strategyOverview.test.ts` (pairing states, historical
-  authorship, preference normalization and rendered markup) and
+  authorship, preference normalization and rendered markup),
   `web/tests/strategyDiscussions.test.ts` (discussions aggregation/search/filter/
   checkpoint projection, topic reader/decision matching, compare takes,
-  disagreement/convergence/missing, closed non-dispatch wording and hash query).
-- Behavioural gate: `web/e2e/strategyDestination.e2e.mjs` (appended to
+  disagreement/convergence/missing, closed non-dispatch wording and hash query)
+  and `web/tests/strategyDecisions.test.ts` (index normalization, accepted vs
+  superseded vs proposal separation, all five dispositions, unknown/relative
+  source handling, linked-record states and entry focus). Backend parsing is
+  covered by `tests/test_strategy_api.py` (including superseded, unknowns and
+  validated `reference_bead`).
+- Behavioural gates: `web/e2e/strategyDestination.e2e.mjs` (appended to
   `web/e2e/run.mjs`) covers direct routes/back-forward, desktop and phone
   navigation, populated pairing states, discussions list/search/filters/
   checkpoint catch-up, topic reader direct URLs/refresh delta/tabs/keyboard and
-  honest states, compare within/across domains and phone stacking, every
-  fixture mode, zero write controls, zero non-GET requests, zero console errors
-  and review PNGs at 3440x1440, 1440x900 and 390x844
-  (`strategy-destination`, `strategy-discussions`, `strategy-topic` and
-  `strategy-compare`).
+  honest states, compare within/across domains and phone stacking, Decisions
+  and Research (fresh index read, dispositions, unknowns, linked records,
+  empty/partial/malformed/unavailable recovery, keyboard tabs and Issues
+  direct entries to the same reader), every fixture mode, zero write controls,
+  zero non-GET requests, zero console errors and review PNGs at 3440x1440,
+  1440x900 and 390x844 (`strategy-destination`, `strategy-discussions`,
+  `strategy-topic`, `strategy-compare`, `strategy-decisions` and
+  `strategy-research`). `web/e2e/strategyHomes.e2e.mjs` keeps the Issues
+  discovery/detail checks and audits the direct Strategy links.
+- Verification: `python3 -m pytest tests/test_strategy_api.py
+  tests/test_public_hygiene.py -q`, `npm --prefix web test`,
+  `npm --prefix web run build`, `python3 scripts/audit_public_tree.py`, and the
+  two e2e gates against `web/e2e/fixture-server.mjs` with a fresh `SHOTS_DIR`.

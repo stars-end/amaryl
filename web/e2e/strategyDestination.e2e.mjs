@@ -30,6 +30,11 @@
  *   6. compare: within/across domains, every take kept with provenance,
  *      disagreement/convergence/missing first takes, synthesis version links,
  *      desktop side-by-side and phone stacked layout;
+ *   6b. decisions and research: fresh /api/strategy/index read, accepted vs
+ *      superseded vs proposal, authority, source/version, all five dispositions,
+ *      unknowns, linked decision record (ready/unavailable), empty/malformed/
+ *      unavailable recovery, Issues direct entries to the same reader, direct
+ *      URL/back/forward/refresh and keyboard tabs;
  *   7. modes: unknown, mismatch, stale, unbound, unavailable and empty stay
  *      honest and distinct from live; switching fixture state and revisiting
  *      Overview fetches fresh live data (no cached owners/status/gates);
@@ -60,6 +65,7 @@ const setStrategyDest = (mode = 'populated', options = {}) => {
   const params = new URLSearchParams({ mode })
   if (options.topicMode) params.set('topic_mode', options.topicMode)
   if (options.delta != null) params.set('delta', options.delta ? '1' : '0')
+  if (options.indexMode) params.set('index_mode', options.indexMode)
   return fetch(`${BASE}/__fixture/strategy-destination?${params}`, { method: 'POST' })
 }
 
@@ -306,6 +312,135 @@ async function waitReaderReady(page, tag) {
   if (!ok) fail(`${tag}: topic reader did not settle`)
   return ok
 }
+
+async function waitDecisionsReady(page, tag) {
+  const ok = await page
+    .waitForFunction(
+      () => {
+        if (document.querySelector('[data-testid="strategy-decisions-loading"]')) return false
+        return !!(
+          document.querySelector('[data-testid="strategy-decisions"]') ||
+          document.querySelector('[data-testid="strategy-decisions-unavailable"]') ||
+          document.querySelector('[data-testid="strategy-decisions-error"]')
+        )
+      },
+      null,
+      { timeout: 10000 },
+    )
+    .then(() => true)
+    .catch(() => false)
+  if (!ok) fail(`${tag}: decisions view did not settle`)
+  return ok
+}
+
+async function waitResearchReady(page, tag) {
+  const ok = await page
+    .waitForFunction(
+      () => {
+        if (document.querySelector('[data-testid="strategy-research-loading"]')) return false
+        return !!(
+          document.querySelector('[data-testid="strategy-research"]') ||
+          document.querySelector('[data-testid="strategy-research-unavailable"]') ||
+          document.querySelector('[data-testid="strategy-research-error"]')
+        )
+      },
+      null,
+      { timeout: 10000 },
+    )
+    .then(() => true)
+    .catch(() => false)
+  if (!ok) fail(`${tag}: research view did not settle`)
+  return ok
+}
+
+async function waitLinkedBeads(page, tag) {
+  const ok = await page
+    .waitForFunction(
+      () => {
+        const nodes = [...document.querySelectorAll('[data-testid="strategy-linked-bead"]')]
+        return nodes.length > 0 && nodes.every((n) => n.getAttribute('data-state') !== 'loading')
+      },
+      null,
+      { timeout: 10000 },
+    )
+    .then(() => true)
+    .catch(() => false)
+  if (!ok) fail(`${tag}: linked decision record details did not settle`)
+  return ok
+}
+
+const indexFacts = (page, kind = 'decision') =>
+  page.evaluate((kind) => {
+    const clean = (v) => (v || '').replace(/\s+/g, ' ').trim()
+    const rootSel = kind === 'decision' ? '[data-testid="strategy-decisions"]' : '[data-testid="strategy-research"]'
+    const entrySel = kind === 'decision' ? '[data-testid="strategy-decision-entry"]' : '[data-testid="strategy-research-entry"]'
+    const root = document.querySelector(rootSel)
+    const entries = [...(root?.querySelectorAll(entrySel) || [])].map((el) => {
+      const q = (sel) => el.querySelector(sel)
+      const t = (sel) => clean(q(sel)?.textContent)
+      return {
+        id: el.getAttribute('data-entry-id') || '',
+        status: el.getAttribute('data-entry-status') || '',
+        focused: el.getAttribute('data-focused') || '',
+        text: clean(el.textContent),
+        statusText: t('[data-testid="strategy-entry-status"]'),
+        title: t('[data-testid="strategy-entry-title"]'),
+        authority: t('[data-testid="strategy-entry-authority"]'),
+        sourceHref: q('[data-testid="strategy-entry-source-link"]')?.getAttribute('href') || null,
+        sourceText: t('[data-testid="strategy-entry-source-text"]'),
+        version: t('[data-testid="strategy-entry-source-version"]'),
+        reference: t('[data-testid="strategy-entry-source-reference"]'),
+        decides: t('[data-testid="strategy-entry-decides"]'),
+        proposes: t('[data-testid="strategy-entry-proposes"]'),
+        evidence: [...el.querySelectorAll('[data-testid="strategy-entry-evidence-item"]')].map((n) => clean(n.textContent)),
+        unknowns: [...el.querySelectorAll('[data-testid="strategy-entry-unknown-item"]')].map((n) => clean(n.textContent)),
+        changeRule: t('[data-testid="strategy-entry-change-rule"]'),
+        dispositions: [...el.querySelectorAll('[data-testid="strategy-domain-disposition"]')].map((n) => ({
+          disposition: n.getAttribute('data-disposition') || '',
+          text: clean(n.textContent),
+        })),
+        domains: [...el.querySelectorAll('[data-testid="strategy-domain-row"]')].map((n) => ({
+          domain: n.getAttribute('data-domain') || '',
+          disposition: n.getAttribute('data-disposition') || '',
+          text: clean(n.textContent),
+          owner: clean(n.querySelector('[data-testid="strategy-domain-owner-reference"]')?.textContent),
+          evidence: clean(n.querySelector('[data-testid="strategy-domain-pinned-evidence"]')?.textContent),
+          test: clean(n.querySelector('[data-testid="strategy-domain-test"]')?.textContent),
+        })),
+        linkedState: q('[data-testid="strategy-linked-bead"]')?.getAttribute('data-state') || '',
+        linkedReference: q('[data-testid="strategy-linked-bead"]')?.getAttribute('data-reference') || '',
+        linkedText: clean(q('[data-testid="strategy-linked-bead"]')?.textContent),
+        referenceBead: t('[data-testid="strategy-entry-reference-bead"]'),
+      }
+    })
+    const unavailable = document.querySelector(
+      kind === 'decision' ? '[data-testid="strategy-decisions-unavailable"]' : '[data-testid="strategy-research-unavailable"]',
+    )
+    const empty = document.querySelector(
+      kind === 'decision' ? '[data-testid="strategy-decisions-empty"]' : '[data-testid="strategy-research-empty"]',
+    )
+    return {
+      root: !!root,
+      entries,
+      empty: !!empty,
+      emptyText: clean(empty?.textContent),
+      unavailable: !!unavailable,
+      unavailableReason: unavailable?.getAttribute('data-reason') || '',
+      unavailableText: clean(unavailable?.textContent),
+      partial: clean(
+        document.querySelector(
+          kind === 'decision' ? '[data-testid="strategy-decisions-partial"]' : '[data-testid="strategy-research-partial"]',
+        )?.textContent,
+      ),
+      warnings: clean(document.querySelector('[data-testid="strategy-index-warnings"]')?.textContent),
+      unknownEntries: [...document.querySelectorAll('[data-testid="strategy-unknown-status-entry"]')].map((n) =>
+        clean(n.textContent),
+      ),
+      fullText: clean(root?.textContent),
+      proposalNote: clean(document.querySelector('[data-testid="strategy-decisions-proposals-note"]')?.textContent),
+      decisionsNote: clean(document.querySelector('[data-testid="strategy-research-decisions-note"]')?.textContent),
+    }
+  }, kind)
 
 const sameIds = (actual, expected) =>
   actual.length === expected.length && expected.every((id) => actual.includes(id))
@@ -1859,6 +1994,355 @@ try {
       await assertNoOverflow(page, `mode-${mode}`)
     }
   }
+  // ---- 7b. Decisions and Research: fresh index, dispositions, unknowns, modes and Issues entry ----
+  await setStrategyDest('populated', { topicMode: 'populated', delta: false, indexMode: 'populated' })
+  {
+    const { page } = desktop
+    await openStrategy(page, '#/strategy/decisions?entry=XD-101', 'decisions-direct')
+    if (await waitDecisionsReady(page, 'decisions-direct')) {
+      await waitLinkedBeads(page, 'decisions-direct')
+      const facts = await indexFacts(page, 'decision')
+      const accepted = facts.entries.find((entry) => entry.id === 'XD-101')
+      const superseded = facts.entries.find((entry) => entry.id === 'XD-103')
+      if (facts.entries.length !== 2 || !accepted || !superseded)
+        fail(`decisions-populated: expected accepted XD-101 and superseded XD-103, got ${JSON.stringify(facts.entries.map((e) => [e.id, e.status]))}`)
+      else if (facts.entries.some((entry) => entry.status === 'proposal' || entry.id === 'XD-102'))
+        fail('decisions-populated: proposal entry rendered as a decision')
+      else if (facts.fullText.includes('Proposal — domain beta budget'))
+        fail('decisions-populated: proposal title leaked into Decisions')
+      else if (accepted.focused !== 'true')
+        fail(`decisions-populated: ?entry=XD-101 focus was not marked (${accepted.focused})`)
+      else if (!/binds only within its source text/i.test(accepted.authority))
+        fail(`decisions-populated: authority phrase missing (${accepted.authority})`)
+      else if (accepted.sourceHref !== 'https://example.com/decisions/XD-101')
+        fail(`decisions-populated: source href reads ${accepted.sourceHref}`)
+      else if (!/Pinned version: v2/.test(accepted.version) || !/fixture-ref-101/.test(accepted.reference))
+        fail(`decisions-populated: source version/reference wrong (${accepted.version} / ${accepted.reference})`)
+      else if (
+        !/Accept the domain alpha rollout with a rollback test/.test(accepted.decides) ||
+        accepted.evidence.length !== 2 ||
+        !/Revisit when evidence changes/.test(accepted.changeRule)
+      )
+        fail(`decisions-populated: what-it-decides/evidence/rule wrong (${JSON.stringify({ decides: accepted.decides, evidence: accepted.evidence, rule: accepted.changeRule })}) `)
+      else if (!accepted.unknowns.includes('Cost range unverified'))
+        fail(`decisions-populated: unknowns not preserved (${JSON.stringify(accepted.unknowns)})`)
+      else if (accepted.dispositions.map((d) => d.disposition).join(',') !== 'adopted,adapted,rejected,not applicable,unknown')
+        fail(`decisions-populated: five dispositions missing (${JSON.stringify(accepted.dispositions)})`)
+      else if (
+        !accepted.domains.some(
+          (row) =>
+            row.domain === 'domain-alpha' &&
+            /recorded durable pointer, not a live assignee/i.test(row.text) &&
+            /fixture-ref-alpha/.test(row.owner) &&
+            /rollback test/.test(row.test) &&
+            /Alpha evidence one/.test(row.evidence),
+        )
+      )
+        fail('decisions-populated: per-domain adoption row missing pinned evidence, owner reference or test')
+      else if (
+        accepted.linkedState !== 'ready' ||
+        !/Linked record — domain alpha rollout decision/.test(accepted.linkedText)
+      )
+        fail(`decisions-populated: linked decision record not ready (${accepted.linkedState} / ${accepted.linkedText})`)
+      else if (
+        superseded.status !== 'superseded' ||
+        !/Superseded decision record/.test(superseded.statusText) ||
+        superseded.sourceHref !== null ||
+        !/Archived decision record/.test(superseded.sourceText) ||
+        !/archive\/XD-103\.md/.test(superseded.reference)
+      )
+        fail(`decisions-populated: superseded entry not distinguished or relative source linked (${JSON.stringify({ status: superseded.status, statusText: superseded.statusText, href: superseded.sourceHref, ref: superseded.reference })})`)
+      else if (!/Proposal entries are listed in Research/i.test(facts.proposalNote))
+        fail(`decisions-populated: proposal note missing (${facts.proposalNote})`)
+      else if ((await page.locator('a[href="archive/XD-103.md"]').count()) !== 0)
+        fail('decisions-populated: relative reference rendered as a link')
+      else
+        log(
+          'decisions-populated: accepted and superseded entries render authority, source/version, evidence, rule, all five dispositions, unknowns and linked record',
+        )
+      await assertReadOnly(page, 'decisions-populated')
+      await assertNoSensitiveText(page, 'decisions-populated')
+      await assertNoOverflow(page, 'decisions-populated')
+
+      // Fresh read: switching the fixture and refreshing replaces data with no cached owners/status/gates.
+      await setStrategyDest('populated', { indexMode: 'partial' })
+      await page.locator('[data-testid="strategy-decisions-refresh"]').click()
+      const partialReady = await page
+        .waitForFunction(
+          () => !!document.querySelector('[data-testid="strategy-decisions-partial"]'),
+          null,
+          { timeout: 10000 },
+        )
+        .then(() => true)
+        .catch(() => false)
+      if (!partialReady) fail('decisions-refresh: refresh did not fetch the updated partial index')
+      else {
+        await waitLinkedBeads(page, 'decisions-refresh')
+        const partial = await indexFacts(page, 'decision')
+        const xd105 = partial.entries.find((entry) => entry.id === 'XD-105')
+        const xd106 = partial.entries.find((entry) => entry.id === 'XD-106')
+        const malformedEntry = partial.entries.find((entry) => !entry.id)
+        if (!/Partial index: 2 malformed entries/.test(partial.partial))
+          fail(`decisions-refresh: partial warning reads "${partial.partial}"`)
+        else if (!xd105 || !xd106 || !malformedEntry)
+          fail(`decisions-refresh: partial entries missing (${JSON.stringify(partial.entries.map((e) => e.id))})`)
+        else if (xd105.linkedState !== 'unavailable' || !/unavailable/i.test(xd105.linkedText))
+          fail(`decisions-refresh: inaccessible linked record not shown unavailable (${xd105.linkedState} / ${xd105.linkedText})`)
+        else if (!/No per-domain adoption rows recorded/.test(xd105.text))
+          fail('decisions-refresh: missing per-domain rows not stated honestly')
+        else if (xd106.sourceHref !== null || !/Relative record/.test(xd106.sourceText) || !/docs\/relative-106\.md/.test(xd106.reference))
+          fail(`decisions-refresh: relative source not kept as plain text (${JSON.stringify({ href: xd106.sourceHref, text: xd106.sourceText, ref: xd106.reference })})`)
+        else if ((await page.locator('a[href="docs/relative-106.md"]').count()) !== 0)
+          fail('decisions-refresh: relative source rendered as a link')
+        else if (!partial.unknownEntries.some((text) => /XD-107/.test(text)) || !/XD-105: missing domains/.test(partial.warnings))
+          fail(`decisions-refresh: unknown status or warnings not preserved (${JSON.stringify({ unknown: partial.unknownEntries, warnings: partial.warnings })})`)
+        else if (malformedEntry.status !== 'accepted' || !/Partial entry/.test(malformedEntry.text))
+          fail('decisions-refresh: malformed entry was not kept with a partial warning')
+        else log('decisions-refresh: fresh read picks up partial index, all five dispositions, unknowns, unavailable linked record and plain relative source')
+        await assertReadOnly(page, 'decisions-refresh')
+        await assertNoOverflow(page, 'decisions-refresh')
+      }
+    }
+
+    // Research: proposals only, explicitly not an ADR and authorizes nothing.
+    await setStrategyDest('populated', { indexMode: 'populated' })
+    await page.locator('[data-testid="strategy-tab-research"]').click()
+    await waitPanelSection(page, 'research')
+    if (await waitResearchReady(page, 'research-populated')) {
+      await waitLinkedBeads(page, 'research-populated')
+      const facts = await indexFacts(page, 'research')
+      const proposal = facts.entries.find((entry) => entry.id === 'XD-102')
+      if (facts.entries.length !== 1 || !proposal)
+        fail(`research-populated: expected only proposal XD-102, got ${JSON.stringify(facts.entries.map((e) => [e.id, e.status]))}`)
+      else if (proposal.status !== 'proposal' || proposal.title !== 'Proposal — domain beta budget')
+        fail(`research-populated: proposal status/title wrong (${proposal.status} / ${proposal.title})`)
+      else if (!/not an ADR/i.test(proposal.text) || !/authorizes nothing/i.test(proposal.text))
+        fail('research-populated: proposal does not state not an ADR / authorizes nothing')
+      else if (!/Propose the domain beta budget line/.test(proposal.proposes))
+        fail(`research-populated: what-it-proposes missing (${proposal.proposes})`)
+      else if (!proposal.unknowns.includes('Budget line ownership unresolved') || !proposal.unknowns.includes('Timeline unknown'))
+        fail(`research-populated: unknowns not preserved (${JSON.stringify(proposal.unknowns)})`)
+      else if (!/Moves to a decision only after review/.test(proposal.changeRule))
+        fail(`research-populated: status-change rule missing (${proposal.changeRule})`)
+      else if (proposal.sourceHref !== 'https://example.com/decisions/XD-102' || !/Pinned version: v1/.test(proposal.version))
+        fail(`research-populated: source/version wrong (${proposal.sourceHref} / ${proposal.version})`)
+      else if (
+        proposal.dispositions.map((d) => d.disposition).join(',') !== 'not applicable,adapted'
+      )
+        fail(`research-populated: per-domain rows wrong (${JSON.stringify(proposal.dispositions)})`)
+      else if (proposal.referenceBead !== 'fx-rec-102' || proposal.linkedState !== 'ready' || !/Linked record — domain beta budget proposal/.test(proposal.linkedText))
+        fail(`research-populated: reference record missing or unavailable (${JSON.stringify({ ref: proposal.referenceBead, state: proposal.linkedState })})`)
+      else if (facts.fullText.includes('Decision — domain alpha rollout') || facts.fullText.includes('Decision — domain gamma old rollout'))
+        fail('research-populated: accepted or superseded decision rendered in Research')
+      else if (!/Accepted and superseded entries are listed in Decisions/.test(facts.decisionsNote))
+        fail(`research-populated: decisions note missing (${facts.decisionsNote})`)
+      else log('research-populated: proposal renders not-an-ADR/authorizes-nothing, evidence, unknowns, rule, per-domain rows and reference record')
+      await assertReadOnly(page, 'research-populated')
+      await assertNoSensitiveText(page, 'research-populated')
+      await assertNoOverflow(page, 'research-populated')
+
+      // Keyboard tabs + direct URL/back/forward/refresh between Decisions and Research.
+      await page.locator('[data-testid="strategy-tab-decisions"]').focus()
+      await page.keyboard.press('ArrowRight')
+      await sleep(120)
+      if (!(await waitPanelSection(page, 'research')))
+        fail('decisions-keyboard: ArrowRight did not activate Research')
+      else if ((await tabFacts(page)).hash !== '#/strategy/research')
+        fail(`decisions-keyboard: ArrowRight hash is ${(await tabFacts(page)).hash}`)
+      else log('decisions-keyboard: ArrowRight moves from Decisions to Research and updates the URL')
+      await page.keyboard.press('ArrowLeft')
+      await sleep(120)
+      if (!(await waitPanelSection(page, 'decisions')) || (await tabFacts(page)).hash !== '#/strategy/decisions')
+        fail('decisions-keyboard: ArrowLeft did not return to Decisions')
+      else log('decisions-keyboard: ArrowLeft returns to Decisions at #/strategy/decisions')
+      await waitDecisionsReady(page, 'decisions-keyboard')
+      await page.goBack()
+      await waitPanelSection(page, 'research')
+      await waitResearchReady(page, 'research-back')
+      if ((await tabFacts(page)).hash !== '#/strategy/research') fail('research-back: Back did not return to Research')
+      else log('research-back: browser Back returns to Research')
+      await page.goForward()
+      await waitPanelSection(page, 'decisions')
+      await waitDecisionsReady(page, 'decisions-forward')
+      if ((await tabFacts(page)).hash !== '#/strategy/decisions') fail('decisions-forward: Forward did not return to Decisions')
+      else log('decisions-forward: browser Forward returns to Decisions')
+      await page.reload()
+      await waitDecisionsReady(page, 'decisions-reload')
+      if ((await tabFacts(page)).hash !== '#/strategy/decisions' || !(await page.locator('[data-testid="strategy-decisions"]').isVisible().catch(() => false)))
+        fail('decisions-reload: refresh did not preserve the Decisions route')
+      else log('decisions-reload: refresh preserves the Decisions destination')
+    }
+
+    // Empty, malformed and unavailable index states recover safely; refresh re-reads the index.
+    for (const indexMode of ['empty', 'malformed', 'unavailable', 'unconfigured']) {
+      await setStrategyDest('populated', { indexMode })
+      await openStrategy(page, '#/strategy/decisions', `index-${indexMode}`)
+      if (!(await waitDecisionsReady(page, `index-${indexMode}`))) continue
+      const facts = await indexFacts(page, 'decision')
+      if (indexMode === 'empty') {
+        if (!facts.empty || facts.entries.length !== 0 || !/No accepted decisions recorded/.test(facts.emptyText))
+          fail(`index-empty: decisions empty state not honest (${JSON.stringify({ empty: facts.empty, entries: facts.entries.length })}) `)
+        else log('index-empty: Decisions shows an honest empty state with no fabricated entries')
+      } else {
+        const expectedReason =
+          indexMode === 'malformed' ? 'index_malformed' : indexMode === 'unavailable' ? 'index_unavailable' : 'index_unconfigured'
+        if (!facts.unavailable || facts.entries.length !== 0 || facts.unavailableReason !== expectedReason)
+          fail(`index-${indexMode}: decisions unavailable state wrong (${JSON.stringify({ unavailable: facts.unavailable, reason: facts.unavailableReason })}) `)
+        else if (!/unavailable|not configured|could not be parsed/i.test(facts.unavailableText))
+          fail(`index-${indexMode}: decisions unavailable copy missing (${facts.unavailableText})`)
+        else log(`index-${indexMode}: Decisions shows unavailable (${expectedReason}) with no fabricated entries`)
+      }
+      await assertReadOnly(page, `index-${indexMode}`)
+      await assertNoOverflow(page, `index-${indexMode}`)
+      await page.locator('[data-testid="strategy-tab-research"]').click()
+      await waitPanelSection(page, 'research')
+      await waitResearchReady(page, `index-${indexMode}-research`)
+      const researchFacts = await indexFacts(page, 'research')
+      if (indexMode === 'empty') {
+        if (!researchFacts.empty || researchFacts.entries.length !== 0 || !/No proposals recorded/.test(researchFacts.emptyText))
+          fail(`index-empty: research empty state not honest (${JSON.stringify({ empty: researchFacts.empty, entries: researchFacts.entries.length })}) `)
+        else log('index-empty: Research shows an honest empty state with no fabricated proposals')
+      } else {
+        const expectedReason =
+          indexMode === 'malformed' ? 'index_malformed' : indexMode === 'unavailable' ? 'index_unavailable' : 'index_unconfigured'
+        if (!researchFacts.unavailable || researchFacts.entries.length !== 0 || researchFacts.unavailableReason !== expectedReason)
+          fail(`index-${indexMode}: research unavailable state wrong (${JSON.stringify({ unavailable: researchFacts.unavailable, reason: researchFacts.unavailableReason })}) `)
+        else log(`index-${indexMode}: Research shows unavailable (${expectedReason}) with no fabricated proposals`)
+      }
+      await assertReadOnly(page, `index-${indexMode}-research`)
+      await assertNoOverflow(page, `index-${indexMode}-research`)
+      if (indexMode === 'unavailable') {
+        await setStrategyDest('populated', { indexMode: 'populated' })
+        await page.locator('[data-testid="strategy-research-refresh"]').click()
+        const recoveredReady = await page
+          .waitForFunction(
+            () =>
+              !document.querySelector('[data-testid="strategy-research-loading"]') &&
+              document.querySelectorAll('[data-testid="strategy-research-entry"]').length === 1,
+            null,
+            { timeout: 10000 },
+          )
+          .then(() => true)
+          .catch(() => false)
+        if (!recoveredReady) fail('index-unavailable-recover: refreshed Research did not show the proposal entry')
+        const recovered = await indexFacts(page, 'research')
+        if (recovered.entries.length !== 1 || recovered.entries[0].id !== 'XD-102')
+          fail(`index-unavailable-recover: refresh did not recover the proposal list (${JSON.stringify(recovered.entries.map((e) => e.id))})`)
+        else log('index-unavailable-recover: refresh re-reads the index and recovers safely')
+      }
+    }
+
+    // Issues strategy entry points open the same Strategy destination/reader with direct links.
+    await setStrategyDest('populated', { indexMode: 'populated' })
+    await fetch(`${BASE}/__fixture/strategy?mode=default`, { method: 'POST' })
+    await page.goto(`${BASE}/?e2e=${++loads}#/issues?filter=all`)
+    const issuesReady = await page
+      .locator('[data-testid="strategy-homes"]')
+      .waitFor({ state: 'visible', timeout: 15000 })
+      .then(() => true)
+      .catch(() => false)
+    if (!issuesReady) fail('issues-entry: strategy homes did not render in Issues')
+    else {
+      await page
+        .waitForFunction(
+          () => document.querySelectorAll('[data-testid="strategy-links-loading"]').length === 0,
+          null,
+          { timeout: 15000 },
+        )
+        .catch(() => {})
+      const hrefs = await page.evaluate(() => {
+        const root = document.querySelector('[data-testid="strategy-homes"]')
+        const href = (sel) => root?.querySelector(sel)?.getAttribute('href') || ''
+        return {
+          topic: href('[data-testid="strategy-topic-strategy-link"][data-topic-id="fx-strategy-topic-alpha-open"]'),
+          home: href('[data-testid="strategy-home-strategy-link"]'),
+          decision: href('[data-testid="strategy-linked-decision-strategy-link"]'),
+        }
+      })
+      if (hrefs.topic !== '#/strategy/discussions/fx-strategy-topic-alpha-open')
+        fail(`issues-entry: topic direct link reads ${hrefs.topic}`)
+      else if (hrefs.home !== '#/strategy' || hrefs.decision !== '#/strategy/decisions')
+        fail(`issues-entry: home/decision direct links read ${JSON.stringify(hrefs)}`)
+      else log('issues-entry: Issues entries expose direct links to the Strategy destination')
+
+      await page.locator('[data-testid="strategy-topic-strategy-link"][data-topic-id="fx-strategy-topic-alpha-open"]').first().click()
+      const landed = await page
+        .waitForFunction(
+          () =>
+            window.location.hash === '#/strategy/discussions/fx-strategy-topic-alpha-open' &&
+            !!document.querySelector('[data-testid="strategy-view"]'),
+          null,
+          { timeout: 10000 },
+        )
+        .then(() => true)
+        .catch(() => false)
+      if (!landed) fail(`issues-entry: topic link did not open the Strategy reader (${await page.evaluate(() => location.hash)})`)
+      else {
+        await waitPanelSection(page, 'discussions')
+        await waitReaderReady(page, 'issues-entry')
+        const reader = await page.evaluate(() => ({
+          topicId: document.querySelector('[data-testid="strategy-topic-reader"]')?.getAttribute('data-topic-id') || '',
+          title: (document.querySelector('[data-testid="strategy-topic-title"]')?.textContent || '').replace(/\s+/g, ' ').trim(),
+          placeholders: document.querySelectorAll('[data-testid="strategy-placeholder"]').length,
+          text: (document.querySelector('[data-testid="strategy-topic-reader"]')?.textContent || '').replace(/\s+/g, ' ').trim(),
+        }))
+        if (reader.topicId !== 'fx-strategy-topic-alpha-open' || reader.placeholders !== 0 || !/domain-alpha/i.test(reader.title))
+          fail(`issues-entry: same reader did not open the topic (${JSON.stringify(reader)})`)
+        else if (!/synthesis/i.test(reader.text) || !/evidence/i.test(reader.text))
+          fail('issues-entry: Strategy reader did not render the topic content')
+        else log('issues-entry: Issues topic entry opens the same Strategy reader with topic content')
+        await assertReadOnly(page, 'issues-entry')
+        await assertNoSensitiveText(page, 'issues-entry')
+        await assertNoOverflow(page, 'issues-entry')
+
+        await page.reload()
+        await waitPanelSection(page, 'discussions')
+        await waitReaderReady(page, 'issues-entry-reload')
+        if ((await page.evaluate(() => location.hash)) !== '#/strategy/discussions/fx-strategy-topic-alpha-open')
+          fail('issues-entry: refresh lost the reader route')
+        else log('issues-entry: refresh preserves the Strategy reader route')
+        await page.goBack()
+        await page.locator('[data-testid="strategy-homes"]').waitFor({ state: 'visible', timeout: 15000 })
+        if (!(await page.evaluate(() => location.hash)).startsWith('#/issues'))
+          fail('issues-entry: Back did not return to Issues')
+        else log('issues-entry: Back returns to Issues')
+        await page.goForward()
+        await waitPanelSection(page, 'discussions')
+        await waitReaderReady(page, 'issues-entry-forward')
+        if ((await page.evaluate(() => location.hash)) !== '#/strategy/discussions/fx-strategy-topic-alpha-open')
+          fail('issues-entry: Forward did not return to the reader')
+        else log('issues-entry: Forward returns to the same Strategy reader')
+
+        await page.goBack()
+        await page.locator('[data-testid="strategy-homes"]').waitFor({ state: 'visible', timeout: 15000 })
+        await page
+          .waitForFunction(() => document.querySelectorAll('[data-testid="strategy-links-loading"]').length === 0, null, { timeout: 15000 })
+          .catch(() => {})
+        const decisionLink = page.locator('[data-testid="strategy-linked-decision-strategy-link"]').first()
+        if ((await decisionLink.count()) === 0) fail('issues-entry: no decision direct link in Issues')
+        else {
+          await decisionLink.click()
+          const decisionsLanded = await page
+            .waitForFunction(
+              () => window.location.hash === '#/strategy/decisions' && !!document.querySelector('[data-testid="strategy-view"]'),
+              null,
+              { timeout: 10000 },
+            )
+            .then(() => true)
+            .catch(() => false)
+          if (!decisionsLanded) fail('issues-entry: decision direct link did not open Decisions')
+          else {
+            await waitDecisionsReady(page, 'issues-entry-decisions')
+            await assertReadOnly(page, 'issues-entry-decisions')
+            log('issues-entry: Issues decision entry opens the Strategy Decisions destination')
+          }
+          await page.goBack()
+          await page.locator('[data-testid="strategy-homes"]').waitFor({ state: 'visible', timeout: 15000 })
+        }
+      }
+    }
+    await fetch(`${BASE}/__fixture/strategy?off=1`, { method: 'POST' })
+  }
   desktop.report('modes')
   await desktop.ctx.close()
   desktop = null
@@ -1984,6 +2468,52 @@ try {
       await assertNoOverflow(page, 'phone')
       await assertReadOnly(page, 'phone')
       await assertNoSensitiveText(page, 'phone')
+
+      // Decisions and Research on the 390x844 phone: stacked layout, keyboard tabs, read-only.
+      await setStrategyDest('populated', { indexMode: 'populated' })
+      await openStrategy(page, '#/strategy/decisions', 'phone-decisions')
+      await waitPanelSection(page, 'decisions')
+      if (await waitDecisionsReady(page, 'phone-decisions')) {
+        await waitLinkedBeads(page, 'phone-decisions')
+        const stacked = await page.evaluate(() => {
+          const entries = [...document.querySelectorAll('[data-testid="strategy-decision-entry"]')].map((el) => {
+            const r = el.getBoundingClientRect()
+            return { x: r.x, y: r.y, w: r.width }
+          })
+          const rows = [...document.querySelectorAll('[data-testid="strategy-decision-entry"] [data-testid="strategy-domain-row"]')].map(
+            (el) => {
+              const r = el.getBoundingClientRect()
+              return { x: r.x, y: r.y, w: r.width }
+            },
+          )
+          return { entries, rows }
+        })
+        if (stacked.entries.length !== 2 || stacked.entries.some((b) => b.x < -1 || b.x + b.w > 391))
+          fail(`phone-decisions: decision entries do not fit the 390px viewport (${JSON.stringify(stacked.entries)})`)
+        else if (stacked.entries[1].y <= stacked.entries[0].y + 20)
+          fail('phone-decisions: decision entries are not stacked vertically')
+        else if (stacked.rows.length < 5 || stacked.rows.some((b) => b.x < -1 || b.x + b.w > 391))
+          fail(`phone-decisions: per-domain rows overflow the 390px viewport (${JSON.stringify(stacked.rows)})`)
+        else log('phone-decisions: decision entries and all five disposition rows stack within the 390px viewport')
+        await assertNoOverflow(page, 'phone-decisions')
+        await assertReadOnly(page, 'phone-decisions')
+        await assertNoSensitiveText(page, 'phone-decisions')
+        await page.locator('[data-testid="strategy-tab-decisions"]').focus()
+        await page.keyboard.press('ArrowRight')
+        await sleep(120)
+        if (!(await waitPanelSection(page, 'research')) || (await tabFacts(page)).hash !== '#/strategy/research')
+          fail('phone-research: keyboard ArrowRight did not open Research')
+        else {
+          await waitResearchReady(page, 'phone-research')
+          await waitLinkedBeads(page, 'phone-research')
+          await assertNoOverflow(page, 'phone-research')
+          await assertReadOnly(page, 'phone-research')
+          log('phone-research: keyboard tab opens stacked proposal view within 390px')
+        }
+        await page.keyboard.press('ArrowLeft')
+        await sleep(120)
+        await waitPanelSection(page, 'decisions')
+      }
     }
   }
   phone.report('phone')
@@ -2077,6 +2607,40 @@ try {
             await view.page.screenshot({ path: file })
             if (!existsSync(file) || statSync(file).size === 0)
               fail(`${tag}: compare screenshot was not written`)
+            else log(`${tag}: review PNG written (${path.basename(file)})`)
+          }
+        }
+
+        // Decisions at this viewport
+        await openStrategy(view.page, '#/strategy/decisions', tag)
+        await waitPanelSection(view.page, 'decisions')
+        if (await waitDecisionsReady(view.page, tag)) {
+          await waitLinkedBeads(view.page, tag).catch(() => false)
+          await assertNoOverflow(view.page, tag)
+          await assertReadOnly(view.page, tag)
+          if (SHOTS) {
+            await settle(view.page)
+            const file = path.join(SHOTS, `strategy-decisions-${width}x${height}.png`)
+            await view.page.screenshot({ path: file })
+            if (!existsSync(file) || statSync(file).size === 0)
+              fail(`${tag}: decisions screenshot was not written`)
+            else log(`${tag}: review PNG written (${path.basename(file)})`)
+          }
+        }
+
+        // Research at this viewport
+        await openStrategy(view.page, '#/strategy/research', tag)
+        await waitPanelSection(view.page, 'research')
+        if (await waitResearchReady(view.page, tag)) {
+          await waitLinkedBeads(view.page, tag).catch(() => false)
+          await assertNoOverflow(view.page, tag)
+          await assertReadOnly(view.page, tag)
+          if (SHOTS) {
+            await settle(view.page)
+            const file = path.join(SHOTS, `strategy-research-${width}x${height}.png`)
+            await view.page.screenshot({ path: file })
+            if (!existsSync(file) || statSync(file).size === 0)
+              fail(`${tag}: research screenshot was not written`)
             else log(`${tag}: review PNG written (${path.basename(file)})`)
           }
         }

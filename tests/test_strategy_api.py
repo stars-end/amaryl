@@ -1785,3 +1785,60 @@ def test_topic_sanitizes_quoted_refs_locators_and_tokens(
     ):
         assert secret not in raw
 
+
+
+def test_index_superseded_unknowns_and_reference_bead(tmp_path: Path, fake_helper: Path) -> None:
+    index_path = tmp_path / "strategy-index.md"
+    index_path.write_text(
+        "# Cross-domain decisions\n\n"
+        "## XD-201: Superseded synthetic decision\n"
+        "- Status: superseded\n"
+        "- Source: [Synthetic record](https://example.com/decisions/XD-201) @ v1\n"
+        "- What it decides: Keep the old synthetic convention.\n"
+        "- Unknowns:\n"
+        "  - Cost range unverified\n"
+        "  - Rollout owner unknown\n"
+        "- Reference bead: fx-rec-201\n"
+        "- Status change rule: Superseded by XD-202.\n"
+        "- Evidence:\n"
+        "  - First synthetic evidence\n"
+        "  - Second synthetic evidence\n"
+        "\n"
+        "| Domain | Disposition | Pinned evidence | Owner reference | Smallest independent test |\n"
+        "| --- | --- | --- | --- | --- |\n"
+        "| domain-alpha | adopted | evidence alpha | owner-alpha | test alpha |\n"
+        "\n"
+        "## XD-202: Proposal synthetic record\n"
+        "- Status: proposal\n"
+        "- Source: relative/XD-202.md\n"
+        "- What it proposes: Try the synthetic proposal.\n"
+        "- Unknowns: Owner unconfirmed\n"
+        "- Reference bead: ../bad ref\n"
+        "\n"
+        "| Domain | Disposition | Pinned evidence | Owner reference | Smallest independent test |\n"
+        "| --- | --- | --- | --- | --- |\n"
+        "| domain-beta | not applicable | - | - | - |\n",
+        encoding="utf-8",
+    )
+    client = _client(tmp_path, helper_cmd=[str(fake_helper)], index=index_path)
+    resp = client.get("/api/strategy/index")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["available"] is True
+    entries = {entry["id"]: entry for entry in body["entries"]}
+    assert set(entries) == {"XD-201", "XD-202"}
+
+    superseded = entries["XD-201"]
+    assert superseded["status"] == "superseded"
+    assert superseded["evidence"] == ["First synthetic evidence", "Second synthetic evidence"]
+    assert superseded["unknowns"] == ["Cost range unverified", "Rollout owner unknown"]
+    assert superseded["reference_bead"] == "fx-rec-201"
+    assert superseded["what_it_decides"] == "Keep the old synthetic convention."
+
+    proposal = entries["XD-202"]
+    assert proposal["status"] == "proposal"
+    assert proposal["unknowns"] == ["Owner unconfirmed"]
+    assert proposal["reference_bead"] is None
+    assert proposal["source"]["href"] is None
+    assert any("invalid reference bead" in warning for warning in body["warnings"])
+    _assert_clean(json.dumps(body))

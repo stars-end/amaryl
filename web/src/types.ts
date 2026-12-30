@@ -2721,8 +2721,10 @@ export interface StrategyIndexEntry {
   source_reference?: string
   what_it_decides?: string
   what_it_proposes?: string
-  evidence?: string
+  evidence?: string | string[]
+  unknowns?: string | string[]
   status_change_rule?: string
+  reference_bead?: string | null
   domains?: StrategyIndexDomain[]
   [key: string]: unknown
 }

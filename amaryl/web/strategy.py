@@ -114,7 +114,8 @@ DISPOSITIONS = {
     "n/a": "not applicable",
     "na": "not applicable",
 }
-INDEX_STATUSES = frozenset({"accepted", "proposal"})
+INDEX_STATUSES = frozenset({"accepted", "superseded", "proposal"})
+BEAD_REFERENCE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 RELATED_RELATIONS = frozenset({"relates-to", "related", "related-to", "relates"})
 STRATEGY_RECORD_LABELS = frozenset({"strategy-home", "strategy-topic"})
 
@@ -2084,9 +2085,20 @@ def _normalize_status(raw: Any) -> str:
     text = text.lstrip("-:—– ")
     if re.match(r"accepted\b", text):
         return "accepted"
+    if re.match(r"superseded\b", text):
+        return "superseded"
     if re.match(r"proposal\b", text):
         return "proposal"
     return "unknown"
+
+
+def _safe_bead_reference(value: Any) -> str | None:
+    text = _clean_markdown_value(value)
+    if not text:
+        return None
+    if BEAD_REFERENCE_RE.fullmatch(text):
+        return text
+    return None
 
 
 def _normalize_disposition(raw: Any) -> str:
@@ -2189,6 +2201,13 @@ def _entry_meta(lines: list[str]) -> tuple[dict[str, list[str]], list[list[str]]
         "change_rule",
         "rule",
         "title",
+        "reference_bead",
+        "reference_bead_id",
+        "bead",
+        "bead_id",
+        "unknowns",
+        "unknown",
+        "open_questions",
     }
 
     def flush_table() -> None:
@@ -2225,10 +2244,10 @@ def _entry_meta(lines: list[str]) -> tuple[dict[str, list[str]], list[list[str]]
         bullet = BULLET_PREFIX_RE.match(line)
         body = bullet.group(1).strip() if bullet else stripped
         if current_key and indented:
-            if bullet and current_key == "evidence":
+            if bullet and current_key in {"evidence", "unknowns", "unknown", "open_questions"}:
                 cleaned = _clean_markdown_value(body)
                 if cleaned:
-                    meta.setdefault("evidence", []).append(cleaned)
+                    meta.setdefault(current_key, []).append(cleaned)
                 continue
             match = META_LINE_RE.match(body)
             if match:
@@ -2246,6 +2265,10 @@ def _entry_meta(lines: list[str]) -> tuple[dict[str, list[str]], list[list[str]]
                 continue
             append_value(key, match.group(2))
             current_key = key
+        elif bullet and current_key in {"evidence", "unknowns", "unknown", "open_questions"}:
+            cleaned = _clean_markdown_value(body)
+            if cleaned:
+                meta.setdefault(current_key, []).append(cleaned)
         else:
             current_key = ""
     flush_table()
@@ -2429,9 +2452,15 @@ def parse_decisions_index(text: str) -> tuple[list[dict[str, Any]], list[str]]:
 
         evidence = [_sanitize_markdown_links(item) for item in all_values("evidence")]
         evidence = [item for item in evidence if item]
+        unknowns = [_sanitize_markdown_links(item) for item in all_values("unknowns", "unknown", "open_questions")]
+        unknowns = [item for item in unknowns if item]
         status_change_rule = _sanitize_markdown_links(
             first("status_change_rule", "change_rule", "rule")
         )
+        reference_bead_raw = first("reference_bead", "reference_bead_id", "bead", "bead_id")
+        reference_bead = _safe_bead_reference(reference_bead_raw)
+        if reference_bead_raw and not reference_bead:
+            warnings.append(f"{entry_id}: invalid reference bead")
 
         domains = _parse_index_domains(tables, warnings, entry_id)
         if not domains:
@@ -2451,7 +2480,9 @@ def parse_decisions_index(text: str) -> tuple[list[dict[str, Any]], list[str]]:
                 "what_it_decides": decides,
                 "what_it_proposes": proposes,
                 "evidence": evidence,
+                "unknowns": unknowns,
                 "status_change_rule": status_change_rule,
+                "reference_bead": reference_bead,
                 "domains": domains,
             }
         )
