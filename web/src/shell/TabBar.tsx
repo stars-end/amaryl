@@ -1,4 +1,4 @@
-import { Activity, Home, Layers, MessagesSquare } from 'lucide-react'
+import { Activity, Compass, Home, Layers, MessagesSquare } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { Route } from '../app/route'
 
@@ -52,7 +52,7 @@ export function TabBar({ route, needsCount, triageCount, unreadSessionsCount = 0
 
   return (
     <nav
-      className="am-tabbar grid shrink-0 grid-cols-4 border-t border-border bg-card pt-1 pb-[max(10px,env(safe-area-inset-bottom,0px))] md:hidden"
+      className="am-tabbar grid shrink-0 grid-cols-5 border-t border-border bg-card pt-1 pb-[max(10px,env(safe-area-inset-bottom,0px))] md:hidden"
       aria-label="Primary"
     >
       {tab(
@@ -73,6 +73,7 @@ export function TabBar({ route, needsCount, triageCount, unreadSessionsCount = 0
       )}
       {tab('Fleet', <Activity size={20} />, route.name === 'fleet', () => onNavigate({ name: 'fleet' }))}
       {tab('Issues', <Layers size={20} />, route.name === 'issues', () => onNavigate({ name: 'issues' }), triageCount)}
+      {tab('Strategy', <Compass size={20} />, route.name === 'strategy', () => onNavigate({ name: 'strategy' }))}
     </nav>
   )
 }

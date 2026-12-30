@@ -159,3 +159,95 @@ Reason codes are stable machine-readable tokens such as `helper_unconfigured`,
 stderr is never echoed. Successful payloads include `available: true` and
 `observed_at`. Invalid topic ids and invalid `since_revision` values remain
 request validation errors (400/422) because no helper is called for them.
+
+## Web destination (`#/strategy`)
+
+The web app exposes the Strategy destination as a first-class top-level route,
+read-only and projection-only. It never writes, enrolls, sends, tracks, or
+caches live owners, statuses or gates.
+
+### Routes
+
+Parsed in `web/src/app/route.ts` and listed in `web/src/routes.manifest.json`:
+
+| URL | Route | View |
+| --- | --- | --- |
+| `#/strategy` | `{ name: 'strategy' }` | Overview (default) |
+| `#/strategy/overview` | `{ name: 'strategy', section: 'overview' }` | Overview |
+| `#/strategy/discussions` | `{ name: 'strategy', section: 'discussions' }` | Discussions placeholder |
+| `#/strategy/discussions/<topic-id>` | `{ name: 'strategy', section: 'discussions', topicId }` | Discussions placeholder with topic id |
+| `#/strategy/decisions` | `{ name: 'strategy', section: 'decisions' }` | Decisions placeholder |
+| `#/strategy/research` | `{ name: 'strategy', section: 'research' }` | Research placeholder |
+
+Unknown strategy subpaths fall back to Overview rather than guessing a
+section. `routeHash` round-trips every path; a bare route stays `#/strategy`
+and only an explicit `section: 'overview'` serializes to `#/strategy/overview`.
+Section tabs in `web/src/views/StrategyView.tsx` are URL-backed, keyboard
+accessible (`role="tablist"`, roving `tabIndex`, arrow/Home/End activation) and
+phone-friendly.
+
+### Navigation
+
+- Desktop sidebar `NAV` (`web/src/shell/Sidebar.tsx`): Strategy item in both the
+  expanded list and the collapsed icon strip, with `aria-current="page"`.
+- Phone `TabBar` (`web/src/shell/TabBar.tsx`): five tabs (Home, Sessions, Fleet,
+  Issues, Strategy).
+- Command palette: Go-to `Strategy` item.
+- Keyboard chord: `G G` (unused before this destination).
+- Shortcut help (`web/src/dialogs/ActionDialogs.tsx`) lists the updated chord.
+
+### Overview
+
+`web/src/views/StrategyView.tsx` owns fetch/loading/error/unavailable/empty
+state and refetches `/api/strategy/overview` (`cache: 'no-store'`) whenever the
+Overview tab is revisited; it clears data when leaving Overview and never
+stores live strategy payloads in `localStorage`. The presentational
+`web/src/components/strategy/StrategyOverview.tsx` renders the pure projection
+from `web/src/components/strategy/strategyModel.ts`:
+
+- Three strategy homes with current focus, evidence-backed direction, open
+  questions, evidence and linked topics (each topic links to
+  `#/strategy/discussions/<topic-id>`). Homes and participants distinguish
+  `live`, `mismatch`, `stale`, `unbound`, `unknown`, `ambiguous` and
+  `unavailable`; stale/unbound/unknown are never shown as live.
+- Six distinct permanent participants, each showing display/role, intended
+  pairing (agent, harness, host, apps) versus observed harness, model, version
+  and binding state with an explicit per-field state. A missing binding is
+  `unbound`/`unknown`, never live; multiple bindings are `ambiguous`; stale and
+  unavailable win over a surface-level live flag.
+- Retained viewpoint, last contribution and open request use their own
+  historical model/actor/role/provenance fields. Model or thread replacement
+  never rewrites historical authorship or borrows the current model.
+- Preference shows `recorded`, `unknown`, `not_recorded` or `unavailable`
+  explicitly, with the caveat that preference is not consent, availability, or
+  proof of an active chat.
+- Sensitive tokens (session ids, binding aliases, `root_ref` values, paths and
+  credential-shaped strings) are redacted before rendering; raw locators are
+  never displayed.
+- No write, enroll or send controls exist; every request from the destination
+  is a GET.
+
+Discussions, Decisions and Research are honest placeholders: they state that
+the section is not available yet and never synthesize records, owners, gates or
+preferences. The API client (`web/src/api.ts`) exposes `getStrategyOverview`,
+`getStrategyTopic(issueId, sinceRevision?)` and `getStrategyIndex`, all GET with
+`cache: 'no-store'`.
+
+### Synthetic fixtures and tests
+
+`web/e2e/fixture-server.mjs` serves generic synthetic strategy fixtures
+(`domain-alpha/beta/gamma`, synthetic participants/harnesses/hosts) when
+`POST /__fixture/strategy-destination?mode=<mode>` enables them. Modes:
+`populated`, `unknown`, `mismatch`, `stale`, `unbound`, `unavailable` and
+`empty`; `off=1` disables the fixture and `/__fixture/reset` clears it. In
+`populated` mode the payload mixes live, mismatch, stale, unbound, unknown and
+ambiguous participants so each state is rendered explicitly.
+
+- Unit tests: `web/tests/strategyRoute.test.ts` (route parsing/serialization and
+  manifest) and `web/tests/strategyOverview.test.ts` (pairing states, historical
+  authorship, preference normalization and rendered markup).
+- Behavioural gate: `web/e2e/strategyDestination.e2e.mjs` (appended to
+  `web/e2e/run.mjs`) covers direct routes/back-forward, desktop and phone
+  navigation, populated pairing states, every fixture mode, zero write controls,
+  zero non-GET requests, zero console errors and review PNGs at 3440x1440,
+  1440x900 and 390x844.

@@ -2525,3 +2525,207 @@ export interface ShippingSpeedResponse {
   snapshot: ShippingSpeedSnapshot | null
   window_rollup: ShippingSpeedWindowRollup | null
 }
+
+// --- Read-only Strategy destination (GET /api/strategy/*) ---
+
+export type StrategyPreferenceStatus = 'recorded' | 'unknown' | 'not_recorded' | 'unavailable'
+
+export interface StrategyPreference {
+  status: StrategyPreferenceStatus
+  state?: string | null
+  summary?: string | null
+  updated_at?: string | null
+}
+
+export interface StrategyBinding {
+  slot?: string
+  revision?: number | null
+  state?: string | null
+  alias?: string | null
+  role?: string | null
+  agent?: string | null
+  harness?: string | null
+  host?: string | null
+  app?: string | null
+  profile?: string | null
+  scope?: string | null
+  is_fork?: boolean | null
+  at?: string | null
+  stale?: boolean | null
+}
+
+export type StrategyTextItem =
+  | string
+  | { summary?: string; text?: string; title?: string; href?: string; [key: string]: unknown }
+
+export interface StrategyCapture {
+  capture_key?: string
+  role?: string
+  actor?: string
+  model?: string
+  round_key?: string
+  take?: string
+  provenance?: string
+  relayed_from?: string | null
+  position?: string
+  summary?: string
+  created_at?: string | null
+  comment_revision?: number | null
+  binding_revision?: number | null
+  attribution_missing?: boolean
+  attributed?: boolean
+  legacy?: boolean
+  malformed?: boolean
+  evidence?: StrategyTextItem[]
+}
+
+export interface StrategyViewpoint {
+  summary?: string
+  text?: string
+  statement?: string
+  position?: string
+  source?: string
+  updated_at?: string
+  at?: string
+  role?: string
+  model?: string
+  evidence?: StrategyTextItem[]
+  open_question?: StrategyTextItem | StrategyTextItem[]
+  uncertainty?: StrategyTextItem | StrategyTextItem[]
+  [key: string]: unknown
+}
+
+export interface StrategyContribution {
+  summary?: string
+  text?: string
+  at?: string
+  created_at?: string
+  role?: string
+  actor?: string
+  model?: string
+  round_key?: string
+  capture_key?: string
+  position?: string
+  relayed_from?: string
+  take?: string
+  provenance?: string
+  [key: string]: unknown
+}
+
+export interface StrategyOpenRequest {
+  rounds?: Array<Record<string, unknown> | string>
+  invitations?: Array<Record<string, unknown> | string>
+  pending?: string[] | boolean | number
+  missing_first_takes?: string[]
+  summary?: string
+}
+
+export interface StrategyParticipant {
+  role?: string
+  display?: string
+  agent?: string
+  slot?: string
+  harness?: string
+  host?: string
+  apps?: string[]
+  counterpart_role?: string | null
+  eligible?: boolean | null
+  bound?: boolean
+  ambiguous?: boolean
+  binding?: StrategyBinding | null
+  bindings?: StrategyBinding[]
+  membership?: string
+  state?: string
+  stale?: boolean
+  latest_capture?: StrategyCapture | null
+  retained_viewpoint?: StrategyViewpoint | string | null
+  last_contribution?: StrategyContribution | string | null
+  open_request?: StrategyOpenRequest | null
+  preference?: StrategyPreference | string | null
+  [key: string]: unknown
+}
+
+export interface StrategyHomeRef {
+  id?: string
+  title?: string
+  status?: string
+  href?: string
+  [key: string]: unknown
+}
+
+export interface StrategyHome {
+  id?: string
+  slot?: string
+  title?: string
+  status?: string
+  updated_at?: string | null
+  description?: string
+  current_focus?: string
+  direction?: string
+  evidence_backed_direction?: string
+  founder_directions?: StrategyTextItem[]
+  open_questions?: StrategyTextItem[]
+  evidence?: StrategyTextItem[]
+  linked_topics?: Array<StrategyHomeRef | string>
+  related_decisions?: Array<StrategyHomeRef | string>
+  available?: boolean
+  reason?: string | null
+  stale?: boolean
+  state?: string
+  [key: string]: unknown
+}
+
+export interface StrategyOverviewResponse {
+  available: boolean
+  reason?: string | null
+  observed_at?: string | null
+  homes?: StrategyHome[]
+  participants?: StrategyParticipant[]
+  [key: string]: unknown
+}
+
+export interface StrategyTopicResponse {
+  available: boolean
+  reason?: string | null
+  observed_at?: string | null
+  issue_id?: string
+  revision?: number | null
+  since_revision?: number | null
+  [key: string]: unknown
+}
+
+export interface StrategyIndexDomain {
+  domain?: string
+  disposition?: string
+  pinned_evidence?: string
+  owner?: string
+  owner_reference?: string
+  smallest_independent_test?: string
+}
+
+export interface StrategyIndexEntry {
+  id?: string
+  anchor?: string
+  title?: string
+  status?: string
+  source?: string | { label?: string; href?: string; version?: string; reference?: string }
+  source_label?: string
+  source_href?: string
+  source_version?: string
+  source_reference?: string
+  what_it_decides?: string
+  what_it_proposes?: string
+  evidence?: string
+  status_change_rule?: string
+  domains?: StrategyIndexDomain[]
+  [key: string]: unknown
+}
+
+export interface StrategyIndexResponse {
+  available: boolean
+  reason?: string | null
+  observed_at?: string | null
+  entries?: StrategyIndexEntry[]
+  warnings?: string[]
+  [key: string]: unknown
+}

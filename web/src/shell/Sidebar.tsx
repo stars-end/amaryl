@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react'
 import {
   Activity,
+  Compass,
   HelpCircle,
   Home,
   Layers,
@@ -117,6 +118,7 @@ const NAV: { name: RouteName; label: string; short: string; icon: typeof Home; k
   { name: 'session', label: 'Sessions', short: 'Sessions', icon: MessagesSquare, key: 'G S' },
   { name: 'fleet', label: 'Fleet', short: 'Fleet', icon: Activity, key: 'G F' },
   { name: 'issues', label: 'Issues', short: 'Issues', icon: Layers, key: 'G I' },
+  { name: 'strategy', label: 'Strategy', short: 'Strategy', icon: Compass, key: 'G G' },
 ]
 
 function statusDotClass(tone: 'live' | 'attn' | 'risk' | 'unread' | 'agy' | 'idle') {
@@ -289,6 +291,7 @@ export function Sidebar(props: SidebarProps) {
                       active && 'bg-sidebar-accent text-foreground',
                     )}
                     data-selected={active}
+                    aria-current={active ? 'page' : undefined}
                     aria-label={n.label}
                     onClick={() => props.onNavigate({ name: n.name } as Route)}
                   >

@@ -133,11 +133,13 @@ async function openTooltipText(page, prefix) {
 
 /**
  * Focus the first repo dot with the keyboard alone (Tab from the expand control). Resolves to the
- * dot's accessible name, or null when Tab never reaches a dot.
+ * dot's accessible name, or null when Tab never reaches a dot. The collapsed strip lists the
+ * expand control, the search button and five nav items (Home, Sessions, Fleet, Issues, Strategy)
+ * before the repo dots, so the first dot is the 7th tab stop; allow a bounded 12 presses.
  */
 async function focusFirstDotByKeyboard(page) {
   await page.getByRole('button', { name: 'Expand sidebar' }).focus()
-  for (let i = 0; i < 6; i += 1) {
+  for (let i = 0; i < 12; i += 1) {
     await page.keyboard.press('Tab')
     const name = await page.evaluate(() => {
       const el = document.activeElement

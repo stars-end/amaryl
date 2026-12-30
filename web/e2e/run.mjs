@@ -33,7 +33,9 @@
  * index, and click-to-lightbox Mermaid diagrams and inline images in a reply), then read-only
  * strategy homes in Issues (three domain cards with honest desktop resume guidance, retained
  * closed/deferred topics, linked decisions via the existing detail, the Strategy only filter,
- * refresh discovery, and empty/duplicate/ambiguous/unavailable states), against the built
+ * refresh discovery, and empty/duplicate/ambiguous/unavailable states), then the read-only
+ * Strategy destination (#/strategy routes, sidebar/tab-bar/palette/chord navigation, overview
+ * pairing states, read-only checks and screenshots), against the built
  * `amaryl/web_dist`, stop the backend.
  *
  *   env: SHOTS_DIR   write the review PNGs here (CI artifact), default: none
@@ -139,6 +141,7 @@ const SPECS = [
   'strategyHomes.e2e.mjs',
   // Appended last so every earlier spec keeps its CI shard.
   'workObligations.e2e.mjs',
+  'strategyDestination.e2e.mjs',
 ]
 for (const spec of shard(SPECS)) {
   console.log(`\n== ${spec} ==`)

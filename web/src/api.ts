@@ -33,6 +33,9 @@ import type {
   RexPairingInfo,
   ScopesResponse,
   SoftAlert,
+  StrategyIndexResponse,
+  StrategyOverviewResponse,
+  StrategyTopicResponse,
   UsageResponse,
   WorkResponse,
 } from './types'
@@ -340,6 +343,37 @@ export async function getWork(): Promise<WorkResponse> {
 export async function getBoard(): Promise<BoardResponse> {
   const { status, data } = await fetchRetry<BoardResponse & { detail?: string }>('/api/board')
   if (status >= 400) throw failure(status, data.detail, 'Failed to load board')
+  return data
+}
+
+// --- Read-only Strategy destination (GET only; live state is never cached) ---
+
+export async function getStrategyOverview(): Promise<StrategyOverviewResponse> {
+  const { status, data } = await fetchRetry<StrategyOverviewResponse & { detail?: string }>('/api/strategy/overview', {
+    cache: 'no-store',
+  })
+  if (status >= 400) throw failure(status, data.detail, 'Failed to load strategy overview')
+  return data
+}
+
+export async function getStrategyTopic(issueId: string, sinceRevision?: number): Promise<StrategyTopicResponse> {
+  const query = new URLSearchParams()
+  if (typeof sinceRevision === 'number' && Number.isFinite(sinceRevision) && sinceRevision >= 0)
+    query.set('since_revision', String(Math.trunc(sinceRevision)))
+  const qs = query.toString()
+  const { status, data } = await fetchRetry<StrategyTopicResponse & { detail?: string }>(
+    `/api/strategy/topics/${encodeURIComponent(issueId)}${qs ? `?${qs}` : ''}`,
+    { cache: 'no-store' },
+  )
+  if (status >= 400) throw failure(status, data.detail, 'Failed to load strategy topic')
+  return data
+}
+
+export async function getStrategyIndex(): Promise<StrategyIndexResponse> {
+  const { status, data } = await fetchRetry<StrategyIndexResponse & { detail?: string }>('/api/strategy/index', {
+    cache: 'no-store',
+  })
+  if (status >= 400) throw failure(status, data.detail, 'Failed to load strategy decisions index')
   return data
 }
 

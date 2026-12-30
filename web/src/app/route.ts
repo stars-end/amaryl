@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react'
 
 export type FleetTab = 'activity' | 'usage' | 'evals' | 'speed'
 export type IssuesFilter = 'active' | 'focus' | 'triage' | 'all'
+export type StrategySection = 'overview' | 'discussions' | 'decisions' | 'research'
 
 export type Route =
   | { name: 'home' }
@@ -13,6 +14,8 @@ export type Route =
   | { name: 'artifacts'; repo?: string; artifactId?: string }
   /** `artifactId` names one stored `*.review.json` artifact to load (`artifact`). */
   | { name: 'review'; artifactId?: string }
+  /** Read-only Strategy destination; a bare `#/strategy` opens Overview. */
+  | { name: 'strategy'; section?: StrategySection; topicId?: string }
   | { name: 'session'; target?: string }
 
 export type RouteName = Route['name']
@@ -72,6 +75,23 @@ export function parseHash(hash: string): Route {
       const artifactId = (params.get('artifact') || '').trim()
       return { name: 'review', ...(artifactId ? { artifactId } : {}) }
     }
+    case 'strategy': {
+      // A bare #/strategy opens Overview; the explicit section paths stay addressable.
+      switch (parts[1]) {
+        case 'overview':
+          return { name: 'strategy', section: 'overview' }
+        case 'discussions':
+          return parts[2]
+            ? { name: 'strategy', section: 'discussions', topicId: parts[2] }
+            : { name: 'strategy', section: 'discussions' }
+        case 'decisions':
+          return { name: 'strategy', section: 'decisions' }
+        case 'research':
+          return { name: 'strategy', section: 'research' }
+        default:
+          return { name: 'strategy' }
+      }
+    }
     default:
       return { name: 'home' }
   }
@@ -101,6 +121,16 @@ export function routeHash(route: Route): string {
     }
     case 'review':
       return route.artifactId ? `#/review?artifact=${encodeURIComponent(route.artifactId)}` : '#/review'
+    case 'strategy': {
+      if (route.section === 'discussions')
+        return route.topicId
+          ? `#/strategy/discussions/${encodeURIComponent(route.topicId)}`
+          : '#/strategy/discussions'
+      if (route.section === 'decisions') return '#/strategy/decisions'
+      if (route.section === 'research') return '#/strategy/research'
+      if (route.section === 'overview') return '#/strategy/overview'
+      return '#/strategy'
+    }
     case 'home':
       return '#/'
   }

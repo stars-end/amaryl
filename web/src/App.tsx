@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Activity, Columns2, Copy, Home, Inbox, Layers, LayoutGrid, MessagesSquare, Package, Palette as PaletteIcon, Plus, RefreshCw, RotateCcw, Settings, Share2, Sparkles, SquarePen, Terminal, Users, X } from 'lucide-react'
+import { Activity, Columns2, Compass, Copy, Home, Inbox, Layers, LayoutGrid, MessagesSquare, Package, Palette as PaletteIcon, Plus, RefreshCw, RotateCcw, Settings, Share2, Sparkles, SquarePen, Terminal, Users, X } from 'lucide-react'
 import { askQuestion, BUILD_STALE_EVENT, deleteAgySession, deliverAgain, markNotNeeded, fetchAlerts, UNREACHABLE, focusSession, getAgyAccounts, getAgySessions, getBoard, getClientBuildId, getDetail, getEvals, getFleetActivity, getShippingSpeed, getHealth, getQueue, getTelemetryStatus, getScopes, getUsage, getWork, refreshProductScope, resolveAlert, sendAgyPrompt, sendOpenCodePrompt, submitAnswer, submitBeadAction, submitParkOrDefer, switchAgyAccount, triggerRefresh } from './api'
 import { useRoute, parseHash, routeHash, type Route } from './app/route'
 import { useAppearance, type Appearance } from './hooks/appearance'
@@ -61,6 +61,7 @@ import { partitionInbox } from './lib/inboxModel'
 import { buildAwaySnapshot } from './lib/awayDigest'
 import { actionableNeeds, nextIdAfterAnswer, nextNeedsItem, nextNeedsPreview } from './lib/needsNext'
 import { IssuesView } from './views/IssuesView'
+import { StrategyView } from './views/StrategyView'
 import {
   decisionToContextChip,
   dedupeContextChips,
@@ -2996,6 +2997,10 @@ export function App() {
           go({ name: 'issues', filter: 'active' })
           return
         }
+        if (key === 'g') {
+          go({ name: 'strategy' })
+          return
+        }
       }
       if (e.key === 'g') {
         e.preventDefault()
@@ -3069,6 +3074,7 @@ export function App() {
       { id: 'view:session', label: 'Sessions', shortcut: 'G S', icon: <MessagesSquare size={14} />, route: { name: 'session' } },
       { id: 'view:fleet', label: 'Fleet', shortcut: 'G F', icon: <Activity size={14} />, route: { name: 'fleet' } },
       { id: 'view:issues', label: 'Issues', shortcut: 'G I', icon: <Layers size={14} />, route: { name: 'issues', filter: 'active' } },
+      { id: 'view:strategy', label: 'Strategy', shortcut: 'G G', icon: <Compass size={14} />, route: { name: 'strategy' } },
       { id: 'view:artifacts', label: 'Artifacts', icon: <Package size={14} />, route: { name: 'artifacts' } },
       { id: 'view:issues-focus', label: 'Issues · Focus', icon: <Sparkles size={14} />, route: { name: 'issues', filter: 'focus' } },
       { id: 'view:issues-triage', label: 'Issues · Triage', shortcut: 't', icon: <Layers size={14} />, route: { name: 'issues', filter: 'triage' } },
@@ -3688,6 +3694,14 @@ export function App() {
         onSendDraft={onSendReviewDraft}
         onSendVerdict={onSendReviewVerdict}
         onResolveGate={onResolveReviewGate}
+      />
+    )
+  else if (route.name === 'strategy')
+    view = (
+      <StrategyView
+        section={route.section || 'overview'}
+        topicId={route.topicId}
+        onNavigate={navigate}
       />
     )
 

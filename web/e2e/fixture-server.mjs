@@ -47,6 +47,7 @@
  *   POST /__fixture/lead-display[&off=1]        give two board leads a `display_name` (the `[web.leads.<slug>] display_name` fixtures; off through `/__fixture/reset`): the UI then labels them with it while every route, filter and target keeps the canonical slug
  *   POST /__fixture/session-insights[&xray=1&thinking=1&quota=1&widgets=1 | &off=1]  decorate the synthetic lumen-park sessions with upstream OpenCode context stats (plus an agy usage fallback), thinking display titles/updates, an ACP -32003 quota error, and a raw-fence widget turn (off through `/__fixture/reset`)
  *   POST /__fixture/session-media[&mode=<paged|404|503>&kinds=<all|image>|off=1]  switch the Session Media fixtures on (off through `/__fixture/reset`; `kinds=image` is an images-only index): the `sable-ridge` OpenCode lead's reply then carries a Mermaid diagram and an inline image, and its asset index serves two pages (24 + 9 rows) whose bytes the content route answers; `404` / `503` make the index an `available: false` page with that status, as Amaryl's proxy answers an OpenCode server with no media index. GET /__fixture/session-media-hits lists the asset bytes served since the switch.
+ *   POST /__fixture/strategy-destination[&mode=<populated|unknown|mismatch|stale|unbound|unavailable|empty>][&off=1]  switch the read-only Strategy destination fixture on (off through `/__fixture/reset`): `/api/strategy/overview` then serves three synthetic homes (domain-alpha/beta/gamma) and six permanent participants with pairing states, historical authorship and preference caveats; the modes cover unknown, mismatch, stale, unbound, unavailable and empty overviews
  *   POST /__fixture/strategy[&mode=<default|empty|ambiguous|unavailable>][&new=1|&later=1|&mismatch=1|&live=1][&bump=1][&slow=<id>&delay=<ms>][&fail=<id>][&off=1]  switch the synthetic strategy fixture on (off through `/__fixture/reset`): /api/board carries three synthetic strategy homes, retained topics (including closed and deferred records), a shared discussion linked to all three homes, and related decision links are served from /api/detail; `new=1` adds a new deferred contribution for the refresh gate, `later=1` adds a later discussion comment for the in-topic refresh gate, `mismatch=1` adds a synthesis whose THROUGH exceeds the prior comments, `live=1` puts the shared topic in all_issues with a stable revision timestamp and `bump=1` advances it and broadcasts `board_changed`, `slow=<id>&delay=<ms>` delays one detail read, `fail=<id>` makes one detail read answer 500, and the other modes cover empty, duplicate/ambiguous and unavailable states
  */
 import { createHash } from 'node:crypto'
@@ -2608,7 +2609,317 @@ const strategyDetailFor = (id) => {
     blocked_by: related.blocked_by,
     blocks: related.blocks,
   }
-}/** The board as served right now: the base board with any switched-on fixture applied. */
+}/**
+ * Synthetic read-only Strategy destination fixture, off until
+ * `/__fixture/strategy-destination` switches it on and cleared by `/__fixture/reset`.
+ * Generic synthetic domains (alpha/beta/gamma), participants, harnesses and hosts only.
+ * Modes: populated, unknown, mismatch, stale, unbound, unavailable, empty.
+ */
+const STRATEGY_DEST_OBSERVED_AT = '2030-06-01T00:00:00.000Z'
+const strategyDestinationFixture = { on: false, mode: 'populated' }
+const STRATEGY_DEST_MODES = ['populated', 'unknown', 'mismatch', 'stale', 'unbound', 'unavailable', 'empty']
+const strategyDestPreference = (status, summary) => ({
+  status,
+  state: status === 'recorded' ? 'prefers' : 'unknown',
+  summary: status === 'recorded' ? summary || null : null,
+  updated_at: status === 'recorded' ? STRATEGY_DEST_OBSERVED_AT : null,
+})
+const strategyDestEmptyRequest = () => ({ rounds: [], invitations: [], pending: [], missing_first_takes: [] })
+const strategyDestHome = (key, index, extra = {}) => {
+  const title = 'Domain ' + key[0].toUpperCase() + key.slice(1) + ' home'
+  return {
+    id: 'fx-dest-home-' + key,
+    slot: key,
+    title,
+    status: key === 'beta' ? 'deferred' : 'open',
+    updated_at: STRATEGY_DEST_OBSERVED_AT,
+    description: title + ' synthetic read-only home.',
+    current_focus: 'Current focus for domain-' + key + ' (ses_fixture_dest_focus_must_not_render)',
+    direction: 'Evidence-backed direction for domain-' + key,
+    evidence_backed_direction: 'Evidence-backed direction for domain-' + key,
+    founder_directions: ['Founder direction for domain-' + key],
+    open_questions: ['Open question for domain-' + key + '?', { text: 'Evidence gap for domain-' + key }],
+    evidence: [
+      { summary: 'Evidence for domain-' + key, href: 'https://example.com/strategy/domain-' + key },
+      'Second evidence line for domain-' + key,
+    ],
+    linked_topics: [
+      { id: 'fx-dest-topic-' + key, title: 'Discussion topic for domain-' + key, status: 'open' },
+    ],
+    related_decisions: [
+      { id: 'XD-00' + index, title: 'Decision for domain-' + key, status: 'accepted' },
+    ],
+    available: true,
+    reason: null,
+    stale: false,
+    state: 'live',
+    root_ref: 'fixture-dest-root-ref-must-not-render',
+    ...extra,
+  }
+}
+const strategyDestParticipant = (key, counterpart, extra = {}) => {
+  const cap = key[0].toUpperCase() + key.slice(1)
+  const binding = {
+    slot: key + '-slot',
+    revision: 3,
+    state: 'live',
+    alias: 'fixture-dest-binding-alias-must-not-render',
+    role: 'role-' + key,
+    agent: 'agent-' + key,
+    harness: 'harness-' + key,
+    host: 'host-' + key,
+    app: 'app-' + key,
+    is_fork: false,
+    at: STRATEGY_DEST_OBSERVED_AT,
+    stale: false,
+  }
+  return {
+    role: 'role-' + key,
+    display: cap + ' Lead',
+    agent: 'agent-' + key,
+    slot: key + '-slot',
+    harness: 'harness-' + key,
+    host: 'host-' + key,
+    apps: ['app-' + key],
+    counterpart_role: counterpart,
+    bound: true,
+    ambiguous: false,
+    binding,
+    bindings: [binding],
+    membership: 'joined',
+    state: 'live',
+    stale: false,
+    latest_capture: {
+      role: 'role-' + key,
+      model: 'model-' + key,
+      round_key: 'round-' + key + '-1',
+      take: 'first',
+      provenance: 'direct',
+      created_at: STRATEGY_DEST_OBSERVED_AT,
+      summary: cap + ' latest capture',
+    },
+    retained_viewpoint: {
+      summary: cap + ' retained viewpoint',
+      position: 'agree',
+      model: 'model-' + key,
+      role: 'role-' + key,
+      updated_at: STRATEGY_DEST_OBSERVED_AT,
+    },
+    last_contribution: {
+      summary: cap + ' contributed evidence',
+      at: STRATEGY_DEST_OBSERVED_AT,
+      role: 'role-' + key,
+      actor: 'actor-' + key,
+      model: 'model-' + key,
+      round_key: 'round-' + key + '-1',
+      take: 'first',
+      provenance: 'direct',
+    },
+    open_request: strategyDestEmptyRequest(),
+    preference: strategyDestPreference('recorded', 'Option for ' + key),
+    root_ref: 'fixture-dest-root-ref-must-not-render',
+    session_id: 'ses_fixture_dest_participant_must_not_render',
+    ...extra,
+  }
+}
+const strategyDestUnbound = (key, counterpart) =>
+  strategyDestParticipant(key, counterpart, {
+    bound: false,
+    binding: null,
+    bindings: [],
+    membership: 'left',
+    state: 'unbound',
+    stale: false,
+    latest_capture: null,
+    retained_viewpoint: null,
+    last_contribution: null,
+    open_request: strategyDestEmptyRequest(),
+    preference: strategyDestPreference('not_recorded'),
+  })
+const strategyDestUnknown = (key, counterpart) =>
+  strategyDestParticipant(key, counterpart, {
+    bound: false,
+    ambiguous: false,
+    binding: null,
+    bindings: [],
+    membership: 'unknown',
+    state: 'unknown',
+    stale: false,
+    latest_capture: null,
+    retained_viewpoint: null,
+    last_contribution: null,
+    open_request: strategyDestEmptyRequest(),
+    preference: strategyDestPreference('not_recorded'),
+  })
+const strategyDestStale = (key, counterpart) =>
+  strategyDestParticipant(key, counterpart, {
+    binding: { ...strategyDestParticipant(key, counterpart).binding, state: 'stale', stale: true },
+    bindings: [{ ...strategyDestParticipant(key, counterpart).binding, state: 'stale', stale: true }],
+    membership: 'paused',
+    state: 'stale',
+    stale: true,
+  })
+const strategyDestMismatch = (key, counterpart) => {
+  const base = strategyDestParticipant(key, counterpart)
+  const binding = {
+    ...base.binding,
+    harness: 'harness-' + key + '-observed',
+    host: 'host-' + key + '-observed',
+  }
+  return {
+    ...base,
+    binding,
+    bindings: [binding],
+  }
+}
+const strategyDestParticipants = (mode) => {
+  const pairs = [
+    ['alpha', 'role-beta'],
+    ['beta', 'role-alpha'],
+    ['gamma', 'role-delta'],
+    ['delta', 'role-gamma'],
+    ['epsilon', 'role-zeta'],
+    ['zeta', 'role-epsilon'],
+  ]
+  if (mode === 'unknown') return pairs.map(([key, counterpart]) => strategyDestUnknown(key, counterpart))
+  if (mode === 'mismatch') return pairs.map(([key, counterpart]) => strategyDestMismatch(key, counterpart))
+  if (mode === 'stale') return pairs.map(([key, counterpart]) => strategyDestStale(key, counterpart))
+  if (mode === 'unbound') return pairs.map(([key, counterpart]) => strategyDestUnbound(key, counterpart))
+  const participants = pairs.map(([key, counterpart]) => strategyDestParticipant(key, counterpart))
+  const byRole = Object.fromEntries(participants.map((p) => [p.role, p]))
+  const alpha = byRole['role-alpha']
+  alpha.latest_capture = { ...alpha.latest_capture, model: 'model-alpha-current' }
+  alpha.last_contribution = {
+    ...alpha.last_contribution,
+    summary: 'Alpha historical contribution',
+    model: 'model-alpha-history',
+    actor: 'actor-alpha-history',
+  }
+  alpha.retained_viewpoint = {
+    ...alpha.retained_viewpoint,
+    summary: 'Alpha retained viewpoint',
+    model: 'model-alpha-original',
+    position: 'agree',
+  }
+  alpha.open_request = {
+    rounds: [
+      {
+        round_key: 'round-alpha-1',
+        mode: 'first-pass',
+        pending: ['role-beta'],
+        missing_first_takes: ['role-beta'],
+      },
+    ],
+    invitations: [{ role: 'role-beta', state: 'pending' }],
+    pending: ['role-beta'],
+    missing_first_takes: ['role-beta'],
+  }
+  alpha.preference = strategyDestPreference('recorded', 'Option A')
+  const beta = byRole['role-beta']
+  beta.latest_capture = { ...beta.latest_capture, model: 'model-beta-current' }
+  beta.last_contribution = {
+    ...beta.last_contribution,
+    summary: 'Beta relayed follow-up',
+    model: 'model-beta-history',
+    take: 'followup',
+    provenance: 'relayed',
+    relayed_from: 'role-alpha',
+  }
+  beta.retained_viewpoint = {
+    ...beta.retained_viewpoint,
+    summary: 'Beta retained viewpoint',
+    position: 'amend',
+    model: 'model-beta-original',
+  }
+  const betaBinding = {
+    ...beta.binding,
+    harness: 'harness-beta-observed',
+    host: 'host-beta-observed',
+  }
+  beta.binding = betaBinding
+  beta.bindings = [betaBinding]
+  beta.preference = strategyDestPreference('unknown')
+  const gamma = byRole['role-gamma']
+  gamma.latest_capture = { ...gamma.latest_capture, model: 'model-gamma-current' }
+  gamma.last_contribution = {
+    ...gamma.last_contribution,
+    summary: 'Gamma historical note',
+    model: 'model-gamma-history',
+  }
+  gamma.retained_viewpoint = {
+    ...gamma.retained_viewpoint,
+    summary: 'Gamma retained viewpoint',
+    position: 'uncertain',
+    model: 'model-gamma-original',
+  }
+  const gammaBinding = { ...gamma.binding, state: 'stale', stale: true }
+  gamma.binding = gammaBinding
+  gamma.bindings = [gammaBinding]
+  gamma.membership = 'paused'
+  gamma.state = 'stale'
+  gamma.stale = true
+  gamma.preference = strategyDestPreference('recorded', 'Option C')
+  const delta = byRole['role-delta']
+  delta.bound = false
+  delta.binding = null
+  delta.bindings = []
+  delta.membership = 'left'
+  delta.state = 'unbound'
+  delta.latest_capture = null
+  delta.retained_viewpoint = null
+  delta.last_contribution = null
+  delta.preference = strategyDestPreference('not_recorded')
+  const epsilon = byRole['role-epsilon']
+  epsilon.bound = false
+  epsilon.binding = null
+  epsilon.bindings = []
+  epsilon.membership = 'unknown'
+  epsilon.state = 'unknown'
+  epsilon.latest_capture = null
+  epsilon.retained_viewpoint = null
+  epsilon.last_contribution = null
+  epsilon.preference = strategyDestPreference('unknown')
+  const zeta = byRole['role-zeta']
+  const secondBinding = { ...zeta.binding, slot: 'zeta-slot-2', state: 'ambiguous' }
+  zeta.binding = { ...zeta.binding, state: 'ambiguous' }
+  zeta.bindings = [zeta.binding, secondBinding]
+  zeta.ambiguous = true
+  zeta.state = 'ambiguous'
+  zeta.preference = strategyDestPreference('recorded', 'Option D')
+  return participants
+}
+const strategyDestinationOverview = () => {
+  if (!strategyDestinationFixture.on) {
+    return { available: false, reason: 'helper_unconfigured', observed_at: STRATEGY_DEST_OBSERVED_AT }
+  }
+  const mode = strategyDestinationFixture.mode
+  if (mode === 'unavailable') {
+    return { available: false, reason: 'helper_unavailable', observed_at: STRATEGY_DEST_OBSERVED_AT }
+  }
+  if (mode === 'empty') {
+    return { available: true, observed_at: STRATEGY_DEST_OBSERVED_AT, homes: [], participants: [] }
+  }
+  const homeState = mode === 'unknown' ? 'unknown' : mode === 'stale' ? 'stale' : 'live'
+  const homes =
+    mode === 'populated'
+      ? [
+          strategyDestHome('alpha', 1),
+          strategyDestHome('beta', 2),
+          strategyDestHome('gamma', 3, { state: 'stale', stale: true }),
+        ]
+      : [
+          strategyDestHome('alpha', 1, { state: homeState, stale: mode === 'stale' }),
+          strategyDestHome('beta', 2, { state: homeState, stale: mode === 'stale' }),
+          strategyDestHome('gamma', 3, { state: homeState, stale: mode === 'stale' }),
+        ]
+  return {
+    available: true,
+    observed_at: STRATEGY_DEST_OBSERVED_AT,
+    homes,
+    participants: strategyDestParticipants(mode),
+  }
+}
+/** The board as served right now: the base board with any switched-on fixture applied. */
 const boardNow = () => {
   if (!capacityFixture.on) return withStrategyFixture(leadDisplayNames.on ? boardWithLeadDisplayNames() : emptyBoard)
   // The real serializer's shape: the three counts, `active_workers` as coding + PR waits, and
@@ -3192,6 +3503,10 @@ const server = createServer(async (req, res) => {
       })
       return undefined
     }
+    if (p === '/api/strategy/overview') {
+      if (req.method !== 'GET') return json(res, { detail: 'Method Not Allowed' }, 405)
+      return json(res, strategyDestinationOverview())
+    }
     if (p === '/api/board') return json(res, boardNow())
     if (p === '/api/queue') return json(res, liveQueue())
     const detailMatch = /^\/api\/detail\/([^/]+)$/.exec(p)
@@ -3355,7 +3670,9 @@ const server = createServer(async (req, res) => {
     if (p === '/api/ui-telemetry') {
       if (req.method === 'DELETE') return json(res, { ok: true, deleted: 3 })
       return json(res, {
-        enabled: true,
+        // The Strategy destination gate asserts zero non-GET requests, so UI telemetry
+        // stays off while its fixture is on (it is switched off again by reset).
+        enabled: !strategyDestinationFixture.on,
         retention_days: 90,
         route_policy: [],
         overdue: [],
@@ -3709,6 +4026,16 @@ const server = createServer(async (req, res) => {
       }
       return json(res, { ok: true, ...strategyFixture })
     }
+    if (p === '/__fixture/strategy-destination') {
+      if (url.searchParams.get('off') === '1') {
+        Object.assign(strategyDestinationFixture, { on: false, mode: 'populated' })
+      } else {
+        strategyDestinationFixture.on = true
+        const requested = url.searchParams.get('mode') || 'populated'
+        strategyDestinationFixture.mode = STRATEGY_DEST_MODES.includes(requested) ? requested : 'populated'
+      }
+      return json(res, { ok: true, ...strategyDestinationFixture })
+    }
     if (p === '/__fixture/rex-terminal') {
       if (req.method === 'GET') {
         return json(res, {
@@ -3827,6 +4154,7 @@ const server = createServer(async (req, res) => {
         slowDetailMs: 0,
         failDetailId: '',
       })
+      Object.assign(strategyDestinationFixture, { on: false, mode: 'populated' })
       Object.assign(uxFixture, { degradedAlert: false, awayGate: false })
       Object.assign(rexTerminal, { on: false, method: 'submit', fail: false, conflict: false, target: '', state: 'idle', pid: 4242, sends: [] })
       for (const s of streams.values()) for (const c of s.clients) c.end()

@@ -664,7 +664,7 @@ export function EnrollDialog({ open, initialToken, onClose, onEnrolled }: { open
 const SHORTCUTS: [string, string][] = [
   ['⌘K', 'Quick Search (Tab cycles scope: Sessions / Needs / Views / Actions)'],
   ['⌘I  or  d', 'Toggle auto-hiding Right Feedbar (⌘-click rows to batch dismiss)'],
-  ['G H / S / F / I', 'Go to Home, Sessions, Fleet, Issues (legacy: h n w t f a s)'],
+  ['G H / S / F / I / G', 'Go to Home, Sessions, Fleet, Issues, Strategy (legacy: h n w t f a s)'],
   ['J / K  ·  Esc', 'Step tracks (Home) or asks (Needs you) · Close drawer/menu/selection'],
   ['1–5  or  ⌥1–5', 'Jump directly to Lead 1–5 (switches Lead + agy pair)'],
   ['⌘F6  /  ⇧F6', 'Cycle focus: Sidebar ↔ Left Pane ↔ Right Pane ↔ Composer'],

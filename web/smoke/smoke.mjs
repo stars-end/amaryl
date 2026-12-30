@@ -2641,12 +2641,12 @@ async function checkLiveScopesFlow(browser) {
     await page.goto(`${BASE}/#/`)
     await page.waitForLoadState('networkidle')
 
-    // 4-view primary nav check in Sidebar
+    // 5-view primary nav check in Sidebar
     const navLabels = await page.locator('.sb-nav .sb-item').evaluateAll((els) =>
       els.map((el) => el.getAttribute('aria-label') || el.textContent?.trim() || ''),
     )
-    if (navLabels.length !== 4 || !navLabels.every((l, idx) => l.includes(['Home', 'Sessions', 'Fleet', 'Issues'][idx]))) {
-      fail(`home-inbox-desktop: expected 4 nav items [Home, Sessions, Fleet, Issues], got ${JSON.stringify(navLabels)}`)
+    if (navLabels.length !== 5 || !navLabels.every((l, idx) => l.includes(['Home', 'Sessions', 'Fleet', 'Issues', 'Strategy'][idx]))) {
+      fail(`home-inbox-desktop: expected 5 nav items [Home, Sessions, Fleet, Issues, Strategy], got ${JSON.stringify(navLabels)}`)
     }
 
     // Home inbox: list + reading pane, the four sections in order, Feed button present.
@@ -2805,8 +2805,8 @@ async function checkLiveScopesFlow(browser) {
     const tabLabels = await page.locator('.am-tabbar .am-tab').evaluateAll((els) =>
       els.map((el) => el.textContent?.replace(/\d+$/, '').trim() || ''),
     )
-    if (tabLabels.length !== 4 || !tabLabels.every((l, idx) => l.includes(['Home', 'Sessions', 'Fleet', 'Issues'][idx]))) {
-      fail(`home-inbox-mobile: expected 4 bottom tabs [Home, Sessions, Fleet, Issues], got ${JSON.stringify(tabLabels)}`)
+    if (tabLabels.length !== 5 || !tabLabels.every((l, idx) => l.includes(['Home', 'Sessions', 'Fleet', 'Issues', 'Strategy'][idx]))) {
+      fail(`home-inbox-mobile: expected 5 bottom tabs [Home, Sessions, Fleet, Issues, Strategy], got ${JSON.stringify(tabLabels)}`)
     }
 
     const inbox = page.locator('[data-testid="unified-inbox"]')
