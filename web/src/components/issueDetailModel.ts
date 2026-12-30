@@ -1,4 +1,5 @@
 import type { DependencyLink, DetailResponse, PeerReviewItem } from '../types'
+import { isSensitiveMetadataKey, redactSensitiveText } from './issues/strategyHomesModel.ts'
 
 export type ContinuationMode = 'continue' | 'unblock' | 'verify' | 'handoff'
 
@@ -118,27 +119,33 @@ const KIND_PRIORITY: Record<EvidenceKind, number> = {
 export function extractEvidenceLinks(detail: DetailResponse, maxLinks = 8): EvidenceLink[] {
   const issue = (detail.issue || {}) as Record<string, unknown>
   const texts: string[] = []
+  const pushText = (value: unknown) => {
+    if (typeof value !== 'string') return
+    const safe = redactSensitiveText(value)
+    if (safe) texts.push(safe)
+  }
 
-  if (typeof issue.external_ref === 'string') texts.push(issue.external_ref)
-  if (typeof issue.description === 'string') texts.push(issue.description)
-  if (typeof issue.notes === 'string') texts.push(issue.notes)
+  pushText(issue.external_ref)
+  pushText(issue.description)
+  pushText(issue.notes)
 
   if (issue.metadata && typeof issue.metadata === 'object') {
-    for (const val of Object.values(issue.metadata as Record<string, unknown>)) {
-      if (typeof val === 'string') texts.push(val)
+    for (const [key, val] of Object.entries(issue.metadata as Record<string, unknown>)) {
+      if (isSensitiveMetadataKey(key)) continue
+      if (typeof val === 'string') pushText(val)
     }
   }
 
   for (const rev of detail.peer_reviews || []) {
-    if (rev.summary) texts.push(rev.summary)
-    for (const b of rev.blockers || []) texts.push(b)
-    for (const n of rev.notes || []) texts.push(n)
+    pushText(rev.summary)
+    for (const b of rev.blockers || []) pushText(b)
+    for (const n of rev.notes || []) pushText(n)
   }
 
   // Scan newest comments first so fresh PR/run links win when capped.
   const comments = [...(detail.comments || [])].reverse()
   for (const c of comments) {
-    if (c.text) texts.push(c.text)
+    pushText(c.text)
   }
 
   const seen = new Set<string>()
@@ -181,6 +188,19 @@ function isOpenStatus(status?: string): boolean {
   return s !== 'closed' && s !== 'done' && s !== 'tombstone'
 }
 
+const NON_BLOCKING_RELATIONS = new Set(['relates-to', 'related', 'related-to', 'relates'])
+
+/** True unless the link is an explicit non-blocking related link. Missing types stay blocking for compatibility. */
+export function isBlockingDependency(dep: DependencyLink | null | undefined): boolean {
+  if (!dep || typeof dep !== 'object') return false
+  const relation = String(dep.dependency_type ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/_/g, '-')
+  if (!relation) return true
+  return !NON_BLOCKING_RELATIONS.has(relation)
+}
+
 /** Pick ONE dominant attention/status signal for the top of IssueDetailModal. */
 export function resolveDominantSignal(detail: DetailResponse): DominantSignal | null {
   const issue = (detail.issue || {}) as Record<string, unknown>
@@ -204,7 +224,7 @@ export function resolveDominantSignal(detail: DetailResponse): DominantSignal | 
     }
   }
 
-  const openBlockers = blockedBy.filter((dep) => isOpenStatus(dep.status))
+  const openBlockers = blockedBy.filter((dep) => isBlockingDependency(dep) && isOpenStatus(dep.status))
   if (openBlockers.length > 0 && rawStatus !== 'closed') {
     const top = openBlockers[0]
     return {
@@ -315,7 +335,9 @@ export function buildContinuationDraft(
     lines.push('', '## Acceptance criteria', clipText(issue.acceptance_criteria, 400))
   }
 
-  const openBlockers = ((detail.blocked_by || []) as DependencyLink[]).filter((d) => isOpenStatus(d.status))
+  const openBlockers = ((detail.blocked_by || []) as DependencyLink[]).filter(
+    (d) => isBlockingDependency(d) && isOpenStatus(d.status),
+  )
   if (openBlockers.length > 0) {
     lines.push('', '## Open blockers')
     for (const dep of openBlockers.slice(0, 5)) {

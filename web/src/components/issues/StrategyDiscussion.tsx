@@ -10,6 +10,7 @@ import {
   buildStrategyBoard,
   buildStrategyDiscussion,
   capturePositionLabel,
+  formatStrategyRevision,
   resumeGuidance,
   synthesisCoverage,
   type CapturePosition,
@@ -37,7 +38,7 @@ function positionBadgeVariant(position: CapturePosition): BadgeProps['variant'] 
 
 function sourceLabel(kind: 'capture' | 'synthesis', commentIndex: number, actor: string): string {
   const kindLabel = kind === 'synthesis' ? 'Synthesis' : 'Contribution'
-  return `${kindLabel} #${commentIndex}${actor ? ` · ${actor}` : ''}`
+  return `${kindLabel} ${formatStrategyRevision(commentIndex)}${actor ? ` · ${actor}` : ''}`
 }
 
 function EvidenceList({ items, testid }: { items: string[]; testid: string }) {
@@ -73,7 +74,7 @@ function CaptureBlock({ capture, testid, tag }: { capture: StrategyCapture; test
         <span className="font-mono text-[10.5px] text-muted-foreground">
           {capture.model || 'Unknown model'}
         </span>
-        <span className="font-mono text-[10.5px] text-muted-foreground">#{capture.commentIndex}</span>
+        <span className="font-mono text-[10.5px] text-muted-foreground">{formatStrategyRevision(capture.commentIndex)}</span>
         {tag && <span className="text-[10.5px] text-muted-foreground">{tag}</span>}
       </div>
       <p data-testid={`${testid}-summary`} className="mt-1 break-words text-[12px] leading-snug text-foreground">
@@ -136,7 +137,7 @@ function SynthesisBlock({
         <span className="font-mono text-[10.5px] text-muted-foreground">
           {synthesis.model || 'Unknown model'}
         </span>
-        <span className="font-mono text-[10.5px] text-muted-foreground">#{synthesis.commentIndex}</span>
+        <span className="font-mono text-[10.5px] text-muted-foreground">{formatStrategyRevision(synthesis.commentIndex)}</span>
       </div>
       <p data-testid={`${testid}-summary`} className="mt-1 break-words text-[12px] leading-snug text-foreground">
         {synthesis.summary || 'Summary missing.'}
@@ -189,9 +190,30 @@ export function StrategyDiscussion({
   const [refreshing, setRefreshing] = useState(false)
   const [refreshError, setRefreshError] = useState<string | null>(null)
 
+  const topicRef = useRef(topicId)
+  topicRef.current = topicId
+  const mountedRef = useRef(true)
+  const refreshSeqRef = useRef(0)
+  const refreshingRef = useRef(false)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      refreshSeqRef.current += 1
+      refreshingRef.current = false
+    }
+  }, [])
+
   useEffect(() => {
     let cancelled = false
+    refreshSeqRef.current += 1
+    refreshingRef.current = false
+    setRefreshing(false)
+    setRefreshError(null)
+    setBoard(null)
     setBoardLoading(true)
+    setBoardError(false)
     getBoard()
       .then((res) => {
         if (cancelled) return
@@ -223,46 +245,71 @@ export function StrategyDiscussion({
   )
 
   async function handleRefresh() {
-    if (refreshing) return
+    if (refreshingRef.current) return
+    const requestTopic = topicId
+    const requestSeq = ++refreshSeqRef.current
+    refreshingRef.current = true
     setRefreshing(true)
     setRefreshError(null)
+    const current = () =>
+      mountedRef.current &&
+      topicRef.current === requestTopic &&
+      refreshSeqRef.current === requestSeq
     try {
-      await onRefreshDetail()
-    } catch (err) {
-      setRefreshError(err instanceof Error ? err.message : 'Could not refresh the discussion.')
+      let detailError: unknown = null
+      try {
+        await onRefreshDetail()
+      } catch (err) {
+        detailError = err
+      }
+      if (!current()) return
+      if (detailError) {
+        setRefreshError(detailError instanceof Error ? detailError.message : String(detailError))
+      }
+      try {
+        const res = await getBoard()
+        if (!current()) return
+        setBoard(
+          buildStrategyBoard({
+            issues: res.all_issues,
+            closed: res.closed,
+            deferred: res.deferred,
+            strategy: res.strategy,
+          }),
+        )
+        setBoardError(false)
+      } catch {
+        if (!current()) return
+        setBoardError(true)
+      }
+    } finally {
+      if (current()) {
+        refreshingRef.current = false
+        setRefreshing(false)
+      }
     }
-    try {
-      const res = await getBoard()
-      setBoard(
-        buildStrategyBoard({
-          issues: res.all_issues,
-          closed: res.closed,
-          deferred: res.deferred,
-          strategy: res.strategy,
-        }),
-      )
-      setBoardError(false)
-    } catch {
-      setBoardError(true)
-    }
-    setRefreshing(false)
   }
 
   const liveKey = liveRevision?.updatedAt || ''
+  const detailUpdatedAt =
+    typeof detail?.issue?.updated_at === 'string' ? detail.issue.updated_at.trim() : ''
   const lastLiveKey = useRef(liveKey)
+  const liveTopicRef = useRef(topicId)
   const liveMounted = useRef(false)
   useEffect(() => {
-    if (!liveMounted.current) {
+    if (!liveMounted.current || liveTopicRef.current !== topicId) {
       liveMounted.current = true
+      liveTopicRef.current = topicId
       lastLiveKey.current = liveKey
       return
     }
-    if (liveKey && liveKey !== lastLiveKey.current) {
-      lastLiveKey.current = liveKey
-      void handleRefresh()
-    }
+    if (!liveKey || liveKey === lastLiveKey.current) return
+    lastLiveKey.current = liveKey
+    // A step or our own refresh may already have loaded this revision; never re-fetch redundantly.
+    if (detailUpdatedAt && detailUpdatedAt === liveKey) return
+    void handleRefresh()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [liveKey])
+  }, [topicId, liveKey, detailUpdatedAt])
 
   const latest = discussion.latestSynthesis
   const latestCoverage = discussion.latestCoverage

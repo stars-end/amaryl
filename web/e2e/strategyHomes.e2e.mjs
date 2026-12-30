@@ -66,7 +66,7 @@ const settle = async (page) => {
 const writeRequests = []
 const browser = await chromium.launch()
 
-async function newPage(width, height, { allowNotFound = false } = {}) {
+async function newPage(width, height, { allowNotFound = false, allowServerErrors = false } = {}) {
   const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1 })
   const page = await ctx.newPage()
   const errors = []
@@ -83,7 +83,11 @@ async function newPage(width, height, { allowNotFound = false } = {}) {
     writeRequests.push(`${method} ${url.pathname}`)
   })
   const report = (tag) => {
-    const real = errors.filter((e) => !(allowNotFound && /404|Failed to load resource/.test(e)))
+    const real = errors.filter((e) => {
+      if (allowNotFound && /404|Failed to load resource/.test(e)) return false
+      if (allowServerErrors && /500|Failed to load resource/.test(e)) return false
+      return true
+    })
     if (real.length) fail(`${tag}: browser errors:\n  ${real.slice(0, 8).join('\n  ')}`)
     else log(`${tag}: no browser errors`)
   }
@@ -199,6 +203,7 @@ const discussionFacts = (page) =>
     const controls = all('button, a, input, select, textarea')
     return {
       present: Boolean(root),
+      topicId: root?.getAttribute('data-topic-id') || '',
       shared: root?.getAttribute('data-shared') || '',
       boardState: root?.getAttribute('data-board-state') || '',
       homes: all('[data-testid="strategy-discussion-home"]').map((el) => ({
@@ -253,6 +258,21 @@ const discussionFacts = (page) =>
       })),
       beadControls: document.querySelectorAll('[role="dialog"] [aria-label="Bead controls"]').length,
       reviewRequest: dialogText.includes('Request a peer review'),
+      reviewPrompt: Boolean(dialog?.querySelector('[aria-label="Copy review prompt"]')),
+      draftCard: Boolean(dialog?.querySelector('[data-testid="issue-draft-card"]')),
+      evidenceLinks: Boolean(dialog?.querySelector('[data-testid="issue-evidence-links"]')),
+      dominantSignal: Boolean(dialog?.querySelector('[data-testid="issue-dominant-signal"]')),
+      peerReviewsSection: Boolean(dialog?.querySelector('[data-testid="issue-peer-reviews"]')),
+      peerReviewCount: document.querySelectorAll('[role="dialog"] [data-testid="issue-peer-review"]').length,
+      blockedByLabel: dialogText.includes('Blocked by ('),
+      blocksLabel: dialogText.includes('Blocks ('),
+      description: text('[data-testid="issue-description"]', dialog),
+      metadata: Object.fromEntries(
+        all('[data-testid="issue-metadata"] [data-metadata-key]', dialog).map((row) => [
+          row.getAttribute('data-metadata-key'),
+          norm(row.querySelector('[data-testid="issue-metadata-value"]')?.textContent),
+        ]),
+      ),
       rawCommentSanitized: dialogText.includes('Strategy binding details are not displayed.'),
       structuredCommentSanitized: dialogText.includes('Structured strategy comment — parsed in the shared discussion.'),
       rawLeaks: [
@@ -263,10 +283,33 @@ const discussionFacts = (page) =>
         'SYNTHESIS_KEY',
         'ses_fixture_capture_session',
         'ses_fixture_shared_binding',
+        'ses_fixture_author_session',
+        'ses_fixture_owner_session',
         'op://fixture/shared/binding',
+        'fixture-meta-session',
+        'fixture-meta-binding',
+        'fixture-meta-locator',
+        'fixture-meta-root-ref',
+        'fixture-meta-token',
+        'fixture-meta-secret',
+        'fixture-meta-ref',
+        'fixture-nested-session',
+        'fixture-nested-token',
+        'fixture-nested-root',
+        'fixture-note-session',
+        'fixture-note-token',
+        'fixture-desc-session',
+        'fixture-desc-token',
+        '/private/fixture/notes.txt',
+        'fixture-peer-review-raw-summary',
+        'fixture-peer-token',
+        'fixture-peer-blocker',
+        'fixture-peer-note',
+        'Peer reviews (',
+        'fixture-related-token',
+        'fx-strategy-related-sensitive',
       ].filter((token) => dialogText.includes(token)),
-      dialogOpen: Boolean(dialog),
-    }
+      dialogOpen: Boolean(dialog),    }
   })
 const EXPECTED_HOMES = {
   'domain-alpha': {
@@ -815,6 +858,7 @@ const sameMap = (a, b) => {
 
         const latestOk =
           facts.latestSummary === 'Shared synthesis: adopt a reversible staged rollout with a checkpoint.' &&
+          facts.latestBlock.includes('#7') &&
           facts.latestBlock.includes('fixture-synthesizer') &&
           facts.latestBlock.includes('model-fixture-synth') &&
           facts.latestBlock.includes('Synthesis evidence: staged rollout keeps rollback available.') &&
@@ -831,6 +875,8 @@ const sameMap = (a, b) => {
           contributionKeys.join(',') !== 'cap-alpha-post,cap-malformed' ||
           facts.contributions.map((item) => item.position).join(',') !== 'agree,unknown' ||
           !facts.contributions.some((item) => item.summary.includes('Domain alpha confirms the checkpoint proposal.')) ||
+          !facts.contributions[0]?.text.includes('#8') ||
+          !facts.contributions[1]?.text.includes('#9') ||
           facts.malformedCaptures < 1 ||
           !facts.malformedCount.includes('1 structured entry is malformed')
         ) {
@@ -862,9 +908,9 @@ const sameMap = (a, b) => {
         if (
           facts.questions.length !== 4 ||
           expectedQuestions.some((needle) => !questionText.includes(needle)) ||
-          !facts.questions[0].includes('Contribution #1') ||
+          !facts.questions[0].includes('Contribution #2') ||
           !facts.questions[0].includes('fixture-alpha') ||
-          !facts.questions[3].includes('Synthesis #6') ||
+          !facts.questions[3].includes('Synthesis #7') ||
           !facts.questions[3].includes('fixture-synthesizer')
         ) {
           fail(`shared-detail: aggregated open questions read ${JSON.stringify(facts.questions)}`)
@@ -933,6 +979,56 @@ const sameMap = (a, b) => {
           )
         } else {
           log('shared-detail: reader has only Refresh and strategy modal hides Bead controls and review request')
+        }
+
+        const meta = facts.metadata
+        const metadataSensitiveOk =
+          meta.session_id === '[redacted]' &&
+          meta.binding === '[redacted]' &&
+          meta.locator === '[redacted]' &&
+          meta.root_ref === '[redacted]' &&
+          meta.token === '[redacted]' &&
+          meta.secret === '[redacted]' &&
+          meta.ref === '[redacted]' &&
+          meta.safe === 'fixture-safe-value' &&
+          meta.repo === 'fixture-repo-safe' &&
+          typeof meta.nested === 'string' &&
+          meta.nested.includes('[redacted]') &&
+          meta.nested.includes('fixture-nested-safe') &&
+          typeof meta.note === 'string' &&
+          meta.note.includes('[redacted]')
+        const boundaryOk =
+          !facts.draftCard &&
+          !facts.reviewPrompt &&
+          !facts.evidenceLinks &&
+          !facts.dominantSignal &&
+          !facts.peerReviewsSection &&
+          facts.peerReviewCount === 0 &&
+          !facts.blockedByLabel &&
+          !facts.blocksLabel &&
+          facts.description.includes('Safe description note.') &&
+          facts.description.includes('https://github.com/example/fixture/pull/12') &&
+          facts.description.includes('[redacted]') &&
+          metadataSensitiveOk
+        if (!boundaryOk) {
+          fail(
+            `shared-boundary: read-only redaction state is wrong (${JSON.stringify({
+              draftCard: facts.draftCard,
+              reviewPrompt: facts.reviewPrompt,
+              evidenceLinks: facts.evidenceLinks,
+              dominantSignal: facts.dominantSignal,
+              peerReviewsSection: facts.peerReviewsSection,
+              peerReviewCount: facts.peerReviewCount,
+              blockedByLabel: facts.blockedByLabel,
+              blocksLabel: facts.blocksLabel,
+              description: facts.description,
+              metadata: meta,
+            })})`,
+          )
+        } else {
+          log(
+            'shared-boundary: strategy modal hides review prompt, draft card, evidence, signal, peer reviews and related blockers, and redacts metadata/description/owner/author',
+          )
         }
 
         const detailBefore = detailRequests.length
@@ -1046,8 +1142,23 @@ const sameMap = (a, b) => {
           facts.reviewRequest
         ) {
           fail('legacy-discussion: legacy strategy modal exposes write controls')
+        } else if (
+          facts.rawLeaks.length > 0 ||
+          facts.draftCard ||
+          facts.reviewPrompt ||
+          facts.evidenceLinks ||
+          facts.dominantSignal ||
+          facts.peerReviewsSection ||
+          facts.blockedByLabel ||
+          !facts.blocksLabel
+        ) {
+          fail(
+            `legacy-discussion: strategy read-only boundary reads wrong (leaks=${JSON.stringify(facts.rawLeaks)}, blockedBy=${facts.blockedByLabel}, blocks=${facts.blocksLabel})`,
+          )
         } else {
-          log('legacy: unlinked single topic stays readable with explicit no-synthesis/no-captures/no-homes states')
+          log(
+            'legacy: unlinked single topic stays readable with explicit no-synthesis/no-captures/no-homes states and related links stay non-blocking',
+          )
         }
       }
       await closeDetail(page, 'legacy-discussion')
@@ -1094,6 +1205,56 @@ const sameMap = (a, b) => {
       await closeDetail(page, 'unbound-discussion')
     }
     report('discussion-legacy-run')
+  } finally {
+    await ctx.close()
+    await reset()
+  }
+}
+
+// ---- 4c2. A strategy home is never a discussion reader, even with capture markers ----
+{
+  await reset()
+  await strategy('?mode=default')
+  const { ctx, page, report } = await newPage(1440, 900)
+  try {
+    await openIssues(page, 'gamma-home')
+    const opened = await openDetail(
+      page,
+      page.locator('[data-testid="strategy-home-open"][data-home-id="fx-strategy-home-gamma"]'),
+      'Strategy home — domain gamma',
+      'gamma-home',
+    )
+    if (opened) {
+      await settle(page)
+      const facts = await page.evaluate(() => {
+        const dialog = document.querySelector('[role="dialog"]')
+        const dialogText = dialog?.textContent || ''
+        return {
+          hasDiscussion: Boolean(document.querySelector('[data-testid="strategy-discussion"]')),
+          noHomes: dialogText.includes('No linked homes'),
+          noSynthesis: dialogText.includes('No synthesis yet'),
+          structuredSanitized: dialogText.includes('Structured strategy comment — parsed in the shared discussion.'),
+          draftCard: Boolean(dialog?.querySelector('[data-testid="issue-draft-card"]')),
+          reviewPrompt: Boolean(dialog?.querySelector('[aria-label="Copy review prompt"]')),
+          rawLeaks: ['STRATEGY_CAPTURE', 'CAPTURE_KEY', 'cap-home-gamma', 'fixture-gamma-home', 'model-fixture-home'].filter(
+            (token) => dialogText.includes(token),
+          ),
+        }
+      })
+      if (facts.hasDiscussion) {
+        fail('gamma-home: a strategy home opened a strategy discussion reader')
+      } else if (facts.noHomes || facts.noSynthesis) {
+        fail(
+          `gamma-home: home detail shows discussion missing states (noHomes=${facts.noHomes}, noSynthesis=${facts.noSynthesis})`,
+        )
+      } else if (!facts.structuredSanitized || facts.rawLeaks.length > 0 || facts.draftCard || facts.reviewPrompt) {
+        fail(`gamma-home: home detail is not read-only/sanitized (${JSON.stringify(facts)})`)
+      } else {
+        log('gamma-home: strategy home carries capture markers without opening a discussion reader and stays read-only')
+      }
+      await closeDetail(page, 'gamma-home')
+    }
+    report('gamma-home-run')
   } finally {
     await ctx.close()
     await reset()
@@ -1151,6 +1312,286 @@ const sameMap = (a, b) => {
       await closeDetail(page, 'mismatch-discussion')
     }
     report('discussion-mismatch-run')
+  } finally {
+    await ctx.close()
+    await reset()
+  }
+}
+// ---- 4e. Stepping topics cancels in-flight refresh and clears stale errors ----
+{
+  await reset()
+  await strategy('?mode=default')
+  const { ctx, page, report } = await newPage(1440, 900, { allowServerErrors: true })
+  try {
+    await openIssues(page, 'stepping')
+    const opened = await openDetail(
+      page,
+      page.locator('[data-testid="strategy-topic"][data-topic-id="fx-strategy-topic-shared"]'),
+      'Shared strategy discussion — alpha beta gamma',
+      'stepping-shared',
+    )
+    if (opened) {
+      const ready = await page
+        .waitForFunction(
+          () => document.querySelector('[data-testid="strategy-discussion"]')?.getAttribute('data-board-state') === 'ready',
+          null,
+          { timeout: 10000 },
+        )
+        .then(() => true)
+        .catch(() => false)
+      if (!ready) fail('stepping: shared reader did not become ready')
+      else {
+        await strategy('?mode=default&fail=fx-strategy-topic-shared')
+        await page.locator('[data-testid="strategy-discussion-refresh"]').click()
+        const errored = await page
+          .waitForFunction(
+            () => {
+              const el = document.querySelector('[data-testid="strategy-discussion-refresh-error"]')
+              return Boolean(el && (el.textContent || '').includes('Fixture: detail read failed'))
+            },
+            null,
+            { timeout: 8000 },
+          )
+          .then(() => true)
+          .catch(() => false)
+        if (!errored) {
+          fail('stepping: failed refresh did not surface the refresh error')
+        } else {
+          await page.getByRole('button', { name: 'Next issue (Alt+Down)' }).click()
+          const stepped = await page
+            .waitForFunction(
+              () => {
+                const root = document.querySelector('[data-testid="strategy-discussion"]')
+                return (
+                  root?.getAttribute('data-topic-id') === 'fx-strategy-topic-unbound' &&
+                  root?.getAttribute('data-board-state') === 'ready' &&
+                  Boolean(root.querySelector('[data-testid="strategy-discussion-resume-missing"]'))
+                )
+              },
+              null,
+              { timeout: 10000 },
+            )
+            .then(() => true)
+            .catch(() => false)
+          if (!stepped) {
+            fail('stepping: next-issue did not open the unbound strategy topic')
+          } else {
+            const stale = await page.evaluate(() => {
+              const dialogText = document.querySelector('[role="dialog"]')?.textContent || ''
+              return {
+                error: document.querySelector('[data-testid="strategy-discussion-refresh-error"]')?.textContent || '',
+                sharedSummary: dialogText.includes(
+                  'Shared synthesis: adopt a reversible staged rollout with a checkpoint.',
+                ),
+                sharedTitle: dialogText.includes('Shared strategy discussion — alpha beta gamma'),
+              }
+            })
+            if (stale.error || stale.sharedSummary || stale.sharedTitle) {
+              fail(`stepping: stale refresh error/content survived the step (${JSON.stringify(stale)})`)
+            } else {
+              log('stepping: a failed refresh error is cleared and replaced by the next topic without stale content')
+            }
+          }
+        }
+
+        // Slow in-flight refresh from shared must not overwrite the next topic.
+        await strategy('?mode=default')
+        await page.getByRole('button', { name: 'Previous issue (Alt+Up)' }).click()
+        const backToShared = await page
+          .waitForFunction(
+            () => {
+              const root = document.querySelector('[data-testid="strategy-discussion"]')
+              return (
+                root?.getAttribute('data-topic-id') === 'fx-strategy-topic-shared' &&
+                root?.getAttribute('data-board-state') === 'ready' &&
+                Boolean(root.querySelector('[data-testid="strategy-latest-synthesis"]'))
+              )
+            },
+            null,
+            { timeout: 10000 },
+          )
+          .then(() => true)
+          .catch(() => false)
+        if (!backToShared) {
+          fail('stepping: could not step back to the shared topic')
+        } else {
+          await strategy('?mode=default&slow=fx-strategy-topic-shared&delay=1500')
+          const slowRequest = page.waitForRequest(
+            (req) =>
+              req.method() === 'GET' && new URL(req.url()).pathname === '/api/detail/fx-strategy-topic-shared',
+            { timeout: 5000 },
+          )
+          await page.locator('[data-testid="strategy-discussion-refresh"]').click()
+          const slowStarted = await slowRequest.then(() => true).catch(() => false)
+          if (!slowStarted) {
+            fail('stepping: slow refresh request never started')
+          } else {
+            await page.getByRole('button', { name: 'Next issue (Alt+Down)' }).click()
+            const nextReady = await page
+              .waitForFunction(
+                () => {
+                  const root = document.querySelector('[data-testid="strategy-discussion"]')
+                  return (
+                    root?.getAttribute('data-topic-id') === 'fx-strategy-topic-unbound' &&
+                    root?.getAttribute('data-board-state') === 'ready' &&
+                    Boolean(root.querySelector('[data-testid="strategy-discussion-resume-missing"]'))
+                  )
+                },
+                null,
+                { timeout: 10000 },
+              )
+              .then(() => true)
+              .catch(() => false)
+            if (!nextReady) {
+              fail('stepping: next topic did not load while a slow refresh was in flight')
+            } else {
+              await page.waitForTimeout(1800)
+              const afterSlow = await page.evaluate(() => {
+                const root = document.querySelector('[data-testid="strategy-discussion"]')
+                const dialogText = document.querySelector('[role="dialog"]')?.textContent || ''
+                return {
+                  topicId: root?.getAttribute('data-topic-id') || '',
+                  resumeMissing: Boolean(
+                    root.querySelector('[data-testid="strategy-discussion-resume-missing"]'),
+                  ),
+                  sharedSummary: dialogText.includes(
+                    'Shared synthesis: adopt a reversible staged rollout with a checkpoint.',
+                  ),
+                  sharedTitle: dialogText.includes('Shared strategy discussion — alpha beta gamma'),
+                  error: document.querySelector('[data-testid="strategy-discussion-refresh-error"]')?.textContent || '',
+                }
+              })
+              if (
+                afterSlow.topicId !== 'fx-strategy-topic-unbound' ||
+                !afterSlow.resumeMissing ||
+                afterSlow.sharedSummary ||
+                afterSlow.sharedTitle ||
+                afterSlow.error
+              ) {
+                fail(`stepping: slow shared refresh overwrote the next topic (${JSON.stringify(afterSlow)})`)
+              } else {
+                log('stepping: in-flight refresh from the previous topic is discarded after stepping')
+              }
+            }
+          }
+        }
+      }
+      await closeDetail(page, 'stepping-detail')
+    }
+    report('stepping-run')
+  } finally {
+    await ctx.close()
+    await reset()
+  }
+}
+
+// ---- 4f. Live revision refresh only advances the same open topic ----
+{
+  await reset()
+  await strategy('?mode=default&live=1')
+  const { ctx, page, report } = await newPage(1440, 900)
+  try {
+    await openIssues(page, 'live-revision')
+    const sharedRequests = []
+    page.on('request', (req) => {
+      if (req.method() === 'GET' && new URL(req.url()).pathname === '/api/detail/fx-strategy-topic-shared') {
+        sharedRequests.push(Date.now())
+      }
+    })
+    const openedUnbound = await openDetail(
+      page,
+      page.locator(
+        '[data-testid="strategy-unbound-topics"] [data-testid="strategy-topic"][data-topic-id="fx-strategy-topic-unbound"]',
+      ),
+      'Unbound retained topic',
+      'live-unbound',
+    )
+    if (openedUnbound) {
+      const ready = await page
+        .waitForFunction(
+          () => {
+            const root = document.querySelector('[data-testid="strategy-discussion"]')
+            return (
+              root?.getAttribute('data-topic-id') === 'fx-strategy-topic-unbound' &&
+              root?.getAttribute('data-board-state') === 'ready' &&
+              Boolean(root.querySelector('[data-testid="strategy-discussion-resume-missing"]'))
+            )
+          },
+          null,
+          { timeout: 10000 },
+        )
+        .then(() => true)
+        .catch(() => false)
+      if (!ready) {
+        fail('live: unbound reader did not become ready')
+      } else {
+        await page.waitForTimeout(300)
+        const baseline = sharedRequests.length
+        await page.getByRole('button', { name: 'Previous issue (Alt+Up)' }).click()
+        const stepped = await page
+          .waitForFunction(
+            () => {
+              const root = document.querySelector('[data-testid="strategy-discussion"]')
+              return (
+                root?.getAttribute('data-topic-id') === 'fx-strategy-topic-shared' &&
+                root?.getAttribute('data-board-state') === 'ready' &&
+                Boolean(root.querySelector('[data-testid="strategy-latest-synthesis"]'))
+              )
+            },
+            null,
+            { timeout: 10000 },
+          )
+          .then(() => true)
+          .catch(() => false)
+        if (!stepped) {
+          fail('live: stepping to the shared topic did not load its discussion')
+        } else {
+          await page.waitForTimeout(600)
+          const stepRequests = sharedRequests.length - baseline
+          if (stepRequests !== 1) {
+            fail(`live: stepping to a topic with a live revision issued ${stepRequests} detail requests, expected 1`)
+          } else {
+            log('live: stepping to a topic with a live revision fetches detail once with no redundant refresh')
+          }
+          const beforeBump = sharedRequests.length
+          const bumped = await strategy('?mode=default&live=1&later=1&bump=1')
+          if (!bumped.ok) fail('live: bump fixture request failed')
+          const surfaced = await page
+            .waitForFunction(
+              () =>
+                Boolean(
+                  document.querySelector(
+                    '[data-testid="strategy-discussion"] [data-testid="strategy-contribution"][data-capture-key="cap-refresh-later"]',
+                  ),
+                ),
+              null,
+              { timeout: 10000 },
+            )
+            .then(() => true)
+            .catch(() => false)
+          if (!surfaced) {
+            fail('live: advancing the live revision did not refresh the same open topic')
+          } else {
+            const after = await discussionFacts(page)
+            if (
+              after.topicId !== 'fx-strategy-topic-shared' ||
+              !after.contributions.some((item) => item.key === 'cap-refresh-later') ||
+              after.historyCaptures !== 7 ||
+              after.boardState !== 'ready' ||
+              sharedRequests.length <= beforeBump
+            ) {
+              fail(
+                `live: same-topic refresh state is wrong (topic=${after.topicId}, keys=${after.contributions.map((item) => item.key).join(',')}, history=${after.historyCaptures}, requests=${sharedRequests.length - beforeBump})`,
+              )
+            } else {
+              log('live: advancing the revision on the same open topic refreshes detail in place and surfaces the later contribution')
+            }
+          }
+        }
+      }
+      await closeDetail(page, 'live-detail')
+    }
+    report('live-revision-run')
   } finally {
     await ctx.close()
     await reset()

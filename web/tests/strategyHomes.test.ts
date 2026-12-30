@@ -19,7 +19,10 @@ import {
   buildStrategyTopics,
   capturePositionLabel,
   collectStrategyRecords,
+  decisionLinksForTopic,
+  formatStrategyRevision,
   homeStateLabel,
+  isSensitiveMetadataKey,
   isStrategyDiscussionRecord,
   isStrategyMarkerComment,
   isStrategyRecord,
@@ -29,9 +32,16 @@ import {
   redactSensitiveText,
   resumeGuidance,
   sanitizeStrategyCommentText,
+  sanitizeStrategyMetadataValue,
   synthesisCoverage,
   topicStateLabel,
 } from '../src/components/issues/strategyHomesModel.ts'
+import {
+  buildContinuationDraft,
+  extractEvidenceLinks,
+  isBlockingDependency,
+  resolveDominantSignal,
+} from '../src/components/issueDetailModel.ts'
 
 const NOW = Date.parse('2026-12-27T12:00:00Z')
 const FRESH = '2026-12-26T12:00:00Z'
@@ -839,5 +849,231 @@ describe('shared strategy discussion: participating homes and shared discovery',
     })
     assert.deepEqual(domainless.participatingHomes, [])
     assert.deepEqual(domainless.resumeDomains, [])
+  })
+})
+describe('shared strategy discussion: review boundary hardening', () => {
+  it('redacts quoted JSON and unquoted sensitive keys while keeping safe text', () => {
+    const json = redactSensitiveText(
+      '{"session_id":"fixture-json-session","root_ref":"fixture-root-ref","binding":"op://fixture/shared/binding","safe":"fixture-safe-value"}',
+    )
+    assert.equal(json.includes('fixture-json-session'), false)
+    assert.equal(json.includes('fixture-root-ref'), false)
+    assert.equal(json.includes('op://'), false)
+    assert.match(json, /fixture-safe-value/)
+    assert.match(json, /\[redacted\]/)
+
+    const single = redactSensitiveText("'session_id': 'fixture-single-session', token: 'fixture-single-token'")
+    assert.equal(single.includes('fixture-single-session'), false)
+    assert.equal(single.includes('fixture-single-token'), false)
+    assert.match(single, /\[redacted\]/)
+
+    const nested = redactSensitiveText('{"nested":{"locator":"op://fixture/nested","ref":"fixture-ref-value"},"ok":true}')
+    assert.equal(nested.includes('op://'), false)
+    assert.equal(nested.includes('fixture-ref-value'), false)
+    assert.match(nested, /"ok":true/)
+
+    const title = sanitizeStrategyCommentText('Title {"session_id":"fixture-title-session"} token=fixture-title-token')
+    assert.equal(title.includes('fixture-title-session'), false)
+    assert.equal(title.includes('fixture-title-token'), false)
+    assert.match(title, /[redacted]/)
+  })
+
+  it('redacts sensitive metadata keys and nested objects directly', () => {
+    for (const key of [
+      'session_id',
+      'binding',
+      'locator',
+      'token',
+      'secret',
+      'ref',
+      'root_ref',
+      'owner_session',
+      'authorization',
+      'api_key',
+      'clientSecret',
+      'credentials',
+      'nested_token',
+    ]) {
+      assert.equal(isSensitiveMetadataKey(key), true, `${key} should be sensitive`)
+    }
+    for (const key of ['repo', 'note', 'title', 'domain']) {
+      assert.equal(isSensitiveMetadataKey(key), false, `${key} should be safe`)
+    }
+    assert.equal(sanitizeStrategyMetadataValue('session_id', 'fixture-direct-session'), '[redacted]')
+    assert.equal(sanitizeStrategyMetadataValue('root_ref', { ref: 'fixture-direct-ref' }), '[redacted]')
+    const nested = sanitizeStrategyMetadataValue('details', {
+      session_id: 'fixture-nested-session',
+      binding: 'op://fixture/shared/binding',
+      nested: { token: 'fixture-nested-token', root_ref: 'fixture-nested-root' },
+      safe: 'fixture-safe-value',
+    })
+    for (const forbidden of [
+      'fixture-nested-session',
+      'op://',
+      'fixture-nested-token',
+      'fixture-nested-root',
+    ]) {
+      assert.equal(nested.includes(forbidden), false, `metadata must not include ${forbidden}`)
+    }
+    assert.match(nested, /fixture-safe-value/)
+    assert.match(nested, /\[redacted\]/)
+    const note = sanitizeStrategyMetadataValue(
+      'note',
+      '{"session_id":"fixture-note-session"} token=fixture-note-token',
+    )
+    assert.equal(note.includes('fixture-note-session'), false)
+    assert.equal(note.includes('fixture-note-token'), false)
+  })
+
+  it('never treats a strategy home as a discussion topic even when it carries capture markers', () => {
+    const capture = comment(marker(STRATEGY_CAPTURE_MARKER, [['CAPTURE_KEY', 'cap-home']]))
+    assert.equal(isStrategyDiscussionRecord([STRATEGY_HOME_LABEL], [capture]), false)
+    assert.equal(isStrategyDiscussionRecord([STRATEGY_HOME_LABEL, STRATEGY_TOPIC_LABEL], [capture]), true)
+    assert.equal(isStrategyRecord([STRATEGY_HOME_LABEL], [capture]), true)
+  })
+
+  it('formats 1-based human revision labels from zero-based comment indexes', () => {
+    assert.equal(formatStrategyRevision(0), '#1')
+    assert.equal(formatStrategyRevision(1), '#2')
+    assert.equal(formatStrategyRevision(5), '#6')
+    assert.equal(formatStrategyRevision(6), '#7')
+  })
+
+  it('excludes a topic’s own strategy-home link from decision chips', () => {
+    const board = buildStrategyBoard(
+      {
+        strategy: [
+          issue('fx-home-alpha', 'Strategy home — domain alpha', [STRATEGY_HOME_LABEL, 'domain-alpha'], {
+            status: 'closed',
+          }),
+          issue('fx-home-beta', 'Strategy home — domain beta', [STRATEGY_HOME_LABEL, 'domain-beta'], {
+            status: 'closed',
+          }),
+        ],
+      },
+      NOW,
+    )
+    const detail: DetailResponse = {
+      issue: { id: 'fx-topic-shared', labels: [STRATEGY_TOPIC_LABEL, 'domain-alpha'] },
+      comments: [],
+      blocked_by: [],
+      blocks: [
+        {
+          id: 'fx-home-alpha',
+          title: 'Strategy home — domain alpha',
+          status: 'closed',
+          dependency_type: 'relates-to',
+        },
+        {
+          id: 'fx-home-beta',
+          title: 'Strategy home — domain beta',
+          status: 'closed',
+          dependency_type: 'related',
+        },
+        { id: 'fx-decision-one', title: 'Decision one', status: 'open', dependency_type: 'related' },
+      ],
+    }
+    assert.deepEqual(decisionLinksForTopic(detail, 'fx-topic-shared', board).map((link) => link.id), [
+      'fx-decision-one',
+    ])
+    const noBoard = decisionLinksForTopic(detail, 'fx-topic-shared', null).map((link) => link.id)
+    assert.equal(noBoard.includes('fx-home-alpha'), true)
+    assert.equal(noBoard.includes('fx-decision-one'), true)
+  })
+})
+
+describe('strategy read-only boundaries in issue detail model', () => {
+  it('treats related links as non-blocking and keeps missing dependency types blocking', () => {
+    assert.equal(isBlockingDependency({ id: 'a', title: 'A', dependency_type: 'relates-to' }), false)
+    assert.equal(isBlockingDependency({ id: 'a', title: 'A', dependency_type: 'relates_to' }), false)
+    assert.equal(isBlockingDependency({ id: 'a', title: 'A', dependency_type: 'related' }), false)
+    assert.equal(isBlockingDependency({ id: 'a', title: 'A', dependency_type: 'related-to' }), false)
+    assert.equal(isBlockingDependency({ id: 'a', title: 'A', dependency_type: 'relates' }), false)
+    assert.equal(isBlockingDependency({ id: 'a', title: 'A', dependency_type: 'blocks' }), true)
+    assert.equal(isBlockingDependency({ id: 'a', title: 'A', status: 'open' }), true)
+  })
+
+  it('does not feed related links into the dominant signal or continuation draft', () => {
+    const detail: DetailResponse = {
+      issue: {
+        id: 'fx-topic-shared',
+        title: 'Shared topic',
+        status: 'open',
+        labels: [STRATEGY_TOPIC_LABEL, 'domain-alpha'],
+      },
+      comments: [],
+      peer_reviews: [],
+      blocked_by: [
+        {
+          id: 'fx-related-open',
+          title: 'Related open decision',
+          status: 'open',
+          dependency_type: 'relates-to',
+        },
+        {
+          id: 'fx-related-underscore',
+          title: 'Related underscore',
+          status: 'open',
+          dependency_type: 'relates_to',
+        },
+      ],
+      blocks: [
+        { id: 'fx-related-block', title: 'Related block', status: 'open', dependency_type: 'related' },
+      ],
+    }
+    assert.equal(resolveDominantSignal(detail), null)
+    for (const mode of ['continue', 'unblock', 'verify', 'handoff'] as const) {
+      const draft = buildContinuationDraft(detail, mode)
+      assert.equal(draft.includes('fx-related-open'), false)
+      assert.equal(draft.includes('fx-related-underscore'), false)
+      assert.equal(draft.includes('fx-related-block'), false)
+      assert.equal(draft.includes('## Open blockers'), false)
+    }
+
+    const blocking: DetailResponse = {
+      ...detail,
+      blocked_by: [
+        { id: 'fx-blocker-open', title: 'Real blocker', status: 'open', dependency_type: 'blocks' },
+        ...(detail.blocked_by || []),
+      ],
+    }
+    const signal = resolveDominantSignal(blocking)
+    assert.equal(signal?.badge, 'Blocked by 1 dep')
+    assert.match(signal?.headline || '', /fx-blocker-open/)
+    const draft = buildContinuationDraft(blocking, 'unblock')
+    assert.match(draft, /fx-blocker-open/)
+    assert.equal(draft.includes('fx-related-open'), false)
+  })
+
+  it('skips sensitive metadata keys and redacts evidence text before extracting links', () => {
+    const detail: DetailResponse = {
+      issue: {
+        id: 'fx-topic-shared',
+        labels: [STRATEGY_TOPIC_LABEL, 'domain-alpha'],
+        description: 'Visible https://example.com/visible-pr/1 and {"session_id":"fixture-session-id"}',
+        metadata: {
+          binding: 'https://example.com/binding-leak',
+          locator: 'https://example.com/locator-leak',
+          root_ref: 'https://example.com/root-ref-leak',
+          token: 'https://example.com/token-leak',
+          note: 'https://example.com/note-safe',
+        },
+      },
+      comments: [],
+      peer_reviews: [],
+      blocked_by: [],
+      blocks: [],
+    }
+    const urls = extractEvidenceLinks(detail).map((link) => link.url)
+    assert.equal(urls.includes('https://example.com/visible-pr/1'), true)
+    assert.equal(urls.includes('https://example.com/note-safe'), true)
+    for (const forbidden of [
+      'https://example.com/binding-leak',
+      'https://example.com/locator-leak',
+      'https://example.com/root-ref-leak',
+      'https://example.com/token-leak',
+    ]) {
+      assert.equal(urls.includes(forbidden), false, `evidence must not include ${forbidden}`)
+    }
   })
 })

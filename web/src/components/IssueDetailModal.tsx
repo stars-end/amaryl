@@ -53,6 +53,7 @@ import {
   computeStepNeighbors,
   CONTINUATION_MODES,
   extractEvidenceLinks,
+  isBlockingDependency,
   resolveDominantSignal,
   resolveIssueRepoHint,
   type ContinuationMode,
@@ -65,6 +66,7 @@ import {
   isStrategyDiscussionRecord,
   isStrategyRecord,
   sanitizeStrategyCommentText,
+  sanitizeStrategyMetadataValue,
 } from './issues/strategyHomesModel'
 
 export interface DraftComposerRequest {
@@ -154,6 +156,8 @@ export function IssueDetailModal({
   const [reloadingLatest, setReloadingLatest] = useState(false)
   const leadsRef = useRef(leads)
   leadsRef.current = leads
+  const activeIssueIdRef = useRef(activeIssueId)
+  activeIssueIdRef.current = activeIssueId
 
   const titleId = useId()
 
@@ -293,7 +297,7 @@ export function IssueDetailModal({
   }
 
   async function handleRequestReview() {
-    if (!activeIssueId || !reviewTarget || reviewBusy) return
+    if (strategyReadOnly || !activeIssueId || !reviewTarget || reviewBusy) return
     setReviewBusy(true)
     setReviewFeedback(null)
     try {
@@ -309,8 +313,12 @@ export function IssueDetailModal({
       if (ok) {
         setReviewPrompt('')
         setReviewForce(false)
-        getDetail(activeIssueId)
-          .then((next) => setDetail(next))
+        const requestedId = activeIssueId
+        getDetail(requestedId)
+          .then((next) => {
+            if (activeIssueIdRef.current !== requestedId) return
+            setDetail(next)
+          })
           .catch(() => {})
       }
     } catch (err) {
@@ -336,10 +344,12 @@ export function IssueDetailModal({
 
   async function refreshDiscussionDetail() {
     if (!activeIssueId) return
-    const next = await getDetail(activeIssueId)
+    const requestedId = activeIssueId
+    const next = await getDetail(requestedId)
+    if (activeIssueIdRef.current !== requestedId) return
     setDetail(next)
     setCapturedRev({
-      issueId: activeIssueId,
+      issueId: requestedId,
       updatedAt: typeof next.issue?.updated_at === 'string' ? next.issue.updated_at.trim() : '',
       status: typeof next.issue?.status === 'string' ? next.issue.status.trim().toLowerCase() : '',
       assignee: typeof next.issue?.assignee === 'string' ? next.issue.assignee.trim() : '',
@@ -348,12 +358,14 @@ export function IssueDetailModal({
 
   async function reloadLatestDetail() {
     if (!activeIssueId || reloadingLatest) return
+    const requestedId = activeIssueId
     setReloadingLatest(true)
     try {
-      const next = await getDetail(activeIssueId)
+      const next = await getDetail(requestedId)
+      if (activeIssueIdRef.current !== requestedId) return
       setDetail(next)
       setCapturedRev({
-        issueId: activeIssueId,
+        issueId: requestedId,
         updatedAt: typeof next.issue?.updated_at === 'string' ? next.issue.updated_at.trim() : '',
         status: typeof next.issue?.status === 'string' ? next.issue.status.trim().toLowerCase() : '',
         assignee: typeof next.issue?.assignee === 'string' ? next.issue.assignee.trim() : '',
@@ -362,6 +374,7 @@ export function IssueDetailModal({
       setActionFeedback(null)
       onActionComplete?.()
     } catch (err) {
+      if (activeIssueIdRef.current !== requestedId) return
       setActionFeedback({ ok: false, text: err instanceof Error ? err.message : String(err) })
     } finally {
       setReloadingLatest(false)
@@ -417,11 +430,13 @@ export function IssueDetailModal({
         setStaleConflict(null)
         if (params.action === 'comment') setCommentDraft('')
         else if (params.action !== 'set_priority') setActionNote('')
-        getDetail(activeIssueId)
+        const requestedId = activeIssueId
+        getDetail(requestedId)
           .then((next) => {
+            if (activeIssueIdRef.current !== requestedId) return
             setDetail(next)
             setCapturedRev({
-              issueId: activeIssueId,
+              issueId: requestedId,
               updatedAt: typeof next.issue?.updated_at === 'string' ? next.issue.updated_at.trim() : '',
               status: typeof next.issue?.status === 'string' ? next.issue.status.trim().toLowerCase() : '',
               assignee: typeof next.issue?.assignee === 'string' ? next.issue.assignee.trim() : '',
@@ -440,32 +455,41 @@ export function IssueDetailModal({
   const issue = (detail?.issue || {}) as Record<string, unknown>
   const comments = [...(detail?.comments || [])].reverse()
   const { visible: visibleComments, hiddenCount } = sliceIssueComments(comments, showAllComments, 25)
-  const peerReviews = detail?.peer_reviews || []
-  const blockedBy = (detail?.blocked_by || []) as DependencyLink[]
-  const blocks = (detail?.blocks || []) as DependencyLink[]
   const labels = Array.isArray(issue.labels) ? (issue.labels as string[]) : []
   const strategyReadOnly = isStrategyRecord(labels, detail?.comments)
   const strategyDiscussion = isStrategyDiscussionRecord(labels, detail?.comments)
+  // Strategy records never render raw peer reviews, related-link blockers, signals, evidence or drafts.
+  const peerReviews = strategyReadOnly ? [] : detail?.peer_reviews || []
+  const blockedBy = ((detail?.blocked_by || []) as DependencyLink[]).filter(isBlockingDependency)
+  const blocks = ((detail?.blocks || []) as DependencyLink[]).filter(isBlockingDependency)
   const metadata =
     issue.metadata && typeof issue.metadata === 'object'
       ? (issue.metadata as Record<string, unknown>)
       : {}
   const metaEntries = Object.entries(metadata).sort(([a], [b]) => a.localeCompare(b))
-  const issueTitle = typeof issue.title === 'string' ? issue.title : ''
+  const rawIssueTitle = typeof issue.title === 'string' ? issue.title : ''
+  const issueTitle = strategyReadOnly ? sanitizeStrategyCommentText(rawIssueTitle) : rawIssueTitle
   const rawStatus = typeof issue.status === 'string' ? issue.status.toLowerCase() : 'open'
   const issueStatus = typeof issue.status === 'string' ? statusLabel(issue.status) : ''
   const rawPriority = typeof issue.priority === 'number' ? issue.priority : null
   const issuePriority = rawPriority === null ? '' : `P${rawPriority}`
   const rawAssignee = typeof issue.assignee === 'string' ? issue.assignee.trim() : ''
-  const issueOwner = rawAssignee ? actorLabel(rawAssignee) : ''
+  const rawOwner = rawAssignee ? actorLabel(rawAssignee) : ''
+  const issueOwner = strategyReadOnly ? sanitizeStrategyCommentText(rawOwner) : rawOwner
   const issueUpdated = typeof issue.updated_at === 'string' ? when(issue.updated_at) : ''
   const canUnclaim = Boolean(rawAssignee) || rawStatus === 'in_progress'
   const isClosed = rawStatus === 'closed'
   const leadOptions = leads
     .map((l) => ({ value: (l.lead || l.slug || '').trim(), label: l.lead || l.slug }))
     .filter((opt) => Boolean(opt.value))
-  const dominantSignal = useMemo(() => (detail ? resolveDominantSignal(detail) : null), [detail])
-  const evidenceLinks = useMemo(() => (detail ? extractEvidenceLinks(detail) : []), [detail])
+  const dominantSignal = useMemo(
+    () => (detail && !strategyReadOnly ? resolveDominantSignal(detail) : null),
+    [detail, strategyReadOnly],
+  )
+  const evidenceLinks = useMemo(
+    () => (detail && !strategyReadOnly ? extractEvidenceLinks(detail) : []),
+    [detail, strategyReadOnly],
+  )
   const knownRepos = useMemo(
     () =>
       leads
@@ -477,7 +501,7 @@ export function IssueDetailModal({
   const repoHint = useMemo(() => (detail ? resolveIssueRepoHint(detail, knownRepos) : ''), [detail, knownRepos])
 
   function handleDraftMode(mode: ContinuationMode) {
-    if (!detail) return
+    if (!detail || strategyReadOnly) return
     const text = buildContinuationDraft(detail, mode, 2800, knownRepos)
     const modeLabel = CONTINUATION_MODES.find((m) => m.id === mode)?.label || mode
     if (onDraftInComposer) {
@@ -583,30 +607,32 @@ export function IssueDetailModal({
                   <ArrowRight className="size-3.5" />
                 </Button>
               )}
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                aria-label="Copy review prompt"
-                title="Copy review prompt"
-                onClick={() => {
-                  if (onCopyReviewPrompt) {
-                    onCopyReviewPrompt(activeIssueId, issueTitle)
-                  } else {
-                    const text = `Review ${activeIssueId}${issueTitle ? ` (${issueTitle})` : ''}: run bd show ${activeIssueId} && bd comments ${activeIssueId}, inspect the worktree/diff, and post a compact peer review verdict.`
-                    navigator.clipboard?.writeText(text).catch(() => {})
-                  }
-                  setCopiedPrompt(true)
-                  setTimeout(() => setCopiedPrompt(false), 1800)
-                }}
-              >
-                {copiedPrompt ? (
-                  <Check className="size-3.5 text-[var(--color-live)]" />
-                ) : (
-                  <Sparkles className="size-3.5 text-muted-foreground" />
-                )}
-                <span className="hidden sm:inline">{copiedPrompt ? 'Copied' : 'Review prompt'}</span>
-              </Button>
+              {!strategyReadOnly && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  aria-label="Copy review prompt"
+                  title="Copy review prompt"
+                  onClick={() => {
+                    if (onCopyReviewPrompt) {
+                      onCopyReviewPrompt(activeIssueId, issueTitle)
+                    } else {
+                      const text = `Review ${activeIssueId}${issueTitle ? ` (${issueTitle})` : ''}: run bd show ${activeIssueId} && bd comments ${activeIssueId}, inspect the worktree/diff, and post a compact peer review verdict.`
+                      navigator.clipboard?.writeText(text).catch(() => {})
+                    }
+                    setCopiedPrompt(true)
+                    setTimeout(() => setCopiedPrompt(false), 1800)
+                  }}
+                >
+                  {copiedPrompt ? (
+                    <Check className="size-3.5 text-[var(--color-live)]" />
+                  ) : (
+                    <Sparkles className="size-3.5 text-muted-foreground" />
+                  )}
+                  <span className="hidden sm:inline">{copiedPrompt ? 'Copied' : 'Review prompt'}</span>
+                </Button>
+              )}
               <Button
                 type="button"
                 variant="secondary"
@@ -735,7 +761,7 @@ export function IssueDetailModal({
                   {labels.map((label) => (
                     <Badge key={label} variant="outline" className="gap-1">
                       <Tag className="size-2.5" />
-                      {label}
+                      {strategyReadOnly ? sanitizeStrategyCommentText(label) : label}
                     </Badge>
                   ))}
                 </div>
@@ -818,7 +844,12 @@ export function IssueDetailModal({
                 )}
 
                 {/* 4-mode Draft in composer (never auto-sends) */}
-                <Card className="space-y-2 bg-muted/30 p-2.5" aria-label="Draft continuation in composer">
+                {!strategyReadOnly && (
+                <Card
+                  data-testid="issue-draft-card"
+                  className="space-y-2 bg-muted/30 p-2.5"
+                  aria-label="Draft continuation in composer"
+                >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[11px] font-medium text-foreground">
                       Draft in composer <span className="font-normal text-muted-foreground">· edit before sending</span>
@@ -866,6 +897,7 @@ export function IssueDetailModal({
                     ))}
                   </div>
                 </Card>
+                )}
 
                 {/* Dependencies */}
                 {(blockedBy.length > 0 || blocks.length > 0) && (
@@ -882,11 +914,15 @@ export function IssueDetailModal({
                               key={`by-${dep.id}`}
                               type="button"
                               onClick={() => navigateToIssue(dep.id)}
-                              title={dep.title || dep.id}
+                              title={strategyReadOnly ? sanitizeStrategyCommentText(dep.title || dep.id) : dep.title || dep.id}
                               className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-sm border border-border bg-card px-2 py-1 text-[11px] text-foreground transition-colors hover:border-[var(--color-accent-border)] hover:bg-[var(--accent-bg)]"
                             >
                               <span className="font-mono text-muted-foreground">{dep.id}</span>
-                              {dep.title && <span className="max-w-52 truncate">{dep.title}</span>}
+                              {dep.title && (
+                                <span className="max-w-52 truncate">
+                                  {strategyReadOnly ? sanitizeStrategyCommentText(dep.title) : dep.title}
+                                </span>
+                              )}
                               {dep.status && (
                                 <span className="text-muted-foreground">· {statusLabel(dep.status)}</span>
                               )}
@@ -908,11 +944,15 @@ export function IssueDetailModal({
                               key={`blk-${dep.id}`}
                               type="button"
                               onClick={() => navigateToIssue(dep.id)}
-                              title={dep.title || dep.id}
+                              title={strategyReadOnly ? sanitizeStrategyCommentText(dep.title || dep.id) : dep.title || dep.id}
                               className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-sm border border-border bg-card px-2 py-1 text-[11px] text-foreground transition-colors hover:border-[var(--color-accent-border)] hover:bg-[var(--accent-bg)]"
                             >
                               <span className="font-mono text-muted-foreground">{dep.id}</span>
-                              {dep.title && <span className="max-w-52 truncate">{dep.title}</span>}
+                              {dep.title && (
+                                <span className="max-w-52 truncate">
+                                  {strategyReadOnly ? sanitizeStrategyCommentText(dep.title) : dep.title}
+                                </span>
+                              )}
                               {dep.status && (
                                 <span className="text-muted-foreground">· {statusLabel(dep.status)}</span>
                               )}
@@ -928,7 +968,10 @@ export function IssueDetailModal({
                 {typeof issue.description === 'string' && issue.description.trim() && (
                   <div className="space-y-1.5">
                     <div className="text-[11px] font-medium text-muted-foreground">Description</div>
-                    <Card className="whitespace-pre-wrap bg-muted/40 p-3 text-[13px] leading-relaxed text-foreground">
+                    <Card
+                      data-testid="issue-description"
+                      className="whitespace-pre-wrap bg-muted/40 p-3 text-[13px] leading-relaxed text-foreground"
+                    >
                       {strategyReadOnly ? sanitizeStrategyCommentText(issue.description.trim()) : issue.description.trim()}
                     </Card>
                   </div>
@@ -1189,7 +1232,7 @@ export function IssueDetailModal({
 
                 {/* Peer reviews */}
                 {peerReviews.length > 0 && (
-                  <div className="space-y-2">
+                  <div className="space-y-2" data-testid="issue-peer-reviews">
                     <div className="flex items-center justify-between text-[11px] text-muted-foreground">
                       <span>Peer reviews ({peerReviews.length})</span>
                       <span>Parsed from Beads</span>
@@ -1200,6 +1243,7 @@ export function IssueDetailModal({
                         return (
                           <Card
                             key={`${review.created_at || index}-${index}`}
+                            data-testid="issue-peer-review"
                             className={cn(
                               'p-3',
                               isHold
@@ -1269,6 +1313,7 @@ export function IssueDetailModal({
 
                 {strategyDiscussion && activeIssueId && (
                   <StrategyDiscussion
+                    key={activeIssueId}
                     detail={detail}
                     topicId={activeIssueId}
                     labels={labels}
@@ -1279,15 +1324,19 @@ export function IssueDetailModal({
 
                 {/* Metadata */}
                 {metaEntries.length > 0 && (
-                  <div className="space-y-1.5">
+                  <div className="space-y-1.5" data-testid="issue-metadata">
                     <div className="text-[11px] font-medium text-muted-foreground">Metadata</div>
                     <Card className="divide-y divide-border bg-muted/40">
                       {metaEntries.map(([key, value]) => (
-                        <div key={key} className="grid grid-cols-[140px_1fr] gap-3 px-3 py-1.5 text-xs">
+                        <div
+                          key={key}
+                          data-metadata-key={key}
+                          className="grid grid-cols-[140px_1fr] gap-3 px-3 py-1.5 text-xs"
+                        >
                           <span className="truncate font-mono text-muted-foreground">{key}</span>
-                          <span className="break-words text-foreground">
+                          <span data-testid="issue-metadata-value" className="break-words text-foreground">
                             {strategyReadOnly
-                              ? sanitizeStrategyCommentText(typeof value === 'string' ? value : JSON.stringify(value))
+                              ? sanitizeStrategyMetadataValue(key, value)
                               : typeof value === 'string'
                                 ? value
                                 : JSON.stringify(value)}
@@ -1326,7 +1375,11 @@ export function IssueDetailModal({
                         >
                           <div className="flex items-center justify-between gap-2 text-[11px]">
                             <span className="font-medium text-foreground">
-                              {readableName(comment.author_label || comment.author) || 'Unknown'}
+                              {strategyReadOnly
+                                ? sanitizeStrategyCommentText(
+                                    readableName(comment.author_label || comment.author) || 'Unknown',
+                                  )
+                                : readableName(comment.author_label || comment.author) || 'Unknown'}
                             </span>
                             {comment.created_at && (
                               <span

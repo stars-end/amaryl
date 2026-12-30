@@ -425,6 +425,22 @@ export function linkedDecisionsFromDetail(
   return out
 }
 
+/** Decision chips for a topic exclude strategy-home records: homes are shown as homes, not decisions. */
+export function decisionLinksForTopic(
+  detail: DetailResponse | null | undefined,
+  sourceTopicId: string,
+  board?: StrategyBoard | null,
+): LinkedDecision[] {
+  const homeIds = new Set((board?.homes || []).map((home) => home.id))
+  return linkedDecisionsFromDetail(detail, sourceTopicId).filter((link) => !homeIds.has(link.id))
+}
+
+/** 1-based human revision label for a chronological comment index (display only; coverage stays index-based). */
+export function formatStrategyRevision(commentIndex: number): string {
+  const index = Number.isFinite(commentIndex) && commentIndex >= 0 ? Math.floor(commentIndex) : 0
+  return `#${index + 1}`
+}
+
 /** Human labels for truthful state display. */
 export function homeStateLabel(state: HomeState | 'none'): string {
   switch (state) {
@@ -674,25 +690,140 @@ function stripBindingBlocks(text: string): string {
   return out.join('\n')
 }
 
-/** Redact session-like tokens, binding locators and credential-shaped values from display text. */
-export function redactSensitiveText(value: unknown): string {
-  let text = stripBindingBlocks(String(value ?? ''))
-  text = text.replace(/\b(?:op|vault|secret|keychain):\/\/[^\s,;)]+/gi, '[redacted-locator]')
-  text = text.replace(/\b([a-z][a-z0-9+.-]*:\/\/)([^/\s:@]+):([^/\s@]+)@/gi, '$1[redacted]@')
-  text = text.replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [redacted]')
-  text = text.replace(/\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{8,}\b/gi, '[redacted-token]')
-  text = text.replace(/\bsk-[A-Za-z0-9_-]{8,}\b/gi, '[redacted-token]')
-  text = text.replace(/\bAKIA[0-9A-Z]{12,}\b/g, '[redacted-token]')
-  text = text.replace(/\bxox[baprs]-[A-Za-z0-9-]{8,}\b/gi, '[redacted-token]')
-  text = text.replace(
-    /\b((?:api[_-]?key|token|secret|password|passwd|credential|auth|session|session_id|binding|locator)\s*[:=]\s*)[^\s,;]+/gi,
-    '$1[redacted]',
+/** Key names that must never have their values displayed on a strategy record. */
+const SENSITIVE_KEY_SOURCE = String.raw`(?:api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|refresh[_-]?token|access[_-]?token|id[_-]?token|session_id|session|binding|locator|root_ref|owner_session|authorization|cookie|password|passwd|credential|secret|token|auth|ref)`
+
+const SENSITIVE_METADATA_KEY_TOKENS = new Set([
+  'session',
+  'sessions',
+  'binding',
+  'bindings',
+  'locator',
+  'locators',
+  'token',
+  'tokens',
+  'secret',
+  'secrets',
+  'password',
+  'passwd',
+  'credential',
+  'credentials',
+  'auth',
+  'authorization',
+  'cookie',
+  'cookies',
+  'ref',
+  'refs',
+  'apikey',
+  'accesskey',
+  'privatekey',
+  'rootref',
+])
+
+const REDACTED_METADATA_VALUE = '[redacted]'
+
+/** True when a metadata key names a credential, session, binding, locator or ref-like value. */
+export function isSensitiveMetadataKey(key: unknown): boolean {
+  const raw = String(key ?? '').trim()
+  if (!raw) return false
+  const tokens = raw
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean)
+  if (tokens.some((token) => SENSITIVE_METADATA_KEY_TOKENS.has(token))) return true
+  const compact = tokens.join('')
+  return /(?:session|binding|locator|token|secret|password|passwd|credential|authorization|rootref|apikey|accesskey|privatekey)/.test(
+    compact,
   )
-  text = text.replace(/(^|[\s(])(?:\/(?:home|Users|content|private|var|root)\/)[^\s)]+/g, '$1[redacted-path]')
-  text = text.replace(/\b[a-z]:\\users\\[^\s)]+/gi, '[redacted-path]')
-  text = text.replace(/\bses_[A-Za-z0-9_-]+/gi, '[redacted-session]')
-  text = text.replace(/\bSTRATEGY_BINDING\b/gi, '[redacted]')
-  return text.trim()
+}
+
+const QUOTED_KEY_QUOTED_VALUE_RE = new RegExp(
+  String.raw`(["'])(${SENSITIVE_KEY_SOURCE})\1(\s*[:=]\s*)((?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'))`,
+  'gi',
+)
+const QUOTED_KEY_BARE_VALUE_RE = new RegExp(
+  String.raw`(["'])(${SENSITIVE_KEY_SOURCE})\1(\s*[:=]\s*)(?!["'])([^\s,;"'}\]]+)`,
+  'gi',
+)
+const BARE_KEY_QUOTED_VALUE_RE = new RegExp(
+  String.raw`\b(${SENSITIVE_KEY_SOURCE})(\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')`,
+  'gi',
+)
+const BARE_KEY_BARE_VALUE_RE = new RegExp(
+  String.raw`\b(${SENSITIVE_KEY_SOURCE})(\s*[:=]\s*)(?!["'])([^\s,;"'}\]]+)`,
+  'gi',
+)
+
+function quotedValueQuote(value: string): string {
+  return value.startsWith("'") ? "'" : '"'
+}
+
+function redactSensitiveTextOnce(text: string): string {
+  let out = stripBindingBlocks(text)
+  out = out.replace(/\b(?:op|vault|secret|keychain):\/\/[^\s,;)"']+/gi, '[redacted-locator]')
+  out = out.replace(/\b([a-z][a-z0-9+.-]*:\/\/)([^/\s:@]+):([^/\s@]+)@/gi, '$1[redacted]@')
+  out = out.replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [redacted]')
+  out = out.replace(/\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{8,}\b/gi, '[redacted-token]')
+  out = out.replace(/\bsk-[A-Za-z0-9_-]{8,}\b/gi, '[redacted-token]')
+  out = out.replace(/\bAKIA[0-9A-Z]{12,}\b/g, '[redacted-token]')
+  out = out.replace(/\bxox[baprs]-[A-Za-z0-9-]{8,}\b/gi, '[redacted-token]')
+  // Quoted JSON/JS-style keys with quoted values, e.g. "session_id":"..." or 'root_ref': '...'.
+  out = out.replace(QUOTED_KEY_QUOTED_VALUE_RE, (_match, quote, key, sep, value) => {
+    const valueQuote = quotedValueQuote(value)
+    return `${quote}${key}${quote}${sep}${valueQuote}[redacted]${valueQuote}`
+  })
+  // Quoted keys with an unquoted value, e.g. {"session_id": abc123}.
+  out = out.replace(
+    QUOTED_KEY_BARE_VALUE_RE,
+    (_match, quote, key, sep) => `${quote}${key}${quote}${sep}[redacted]`,
+  )
+  // Unquoted keys with a quoted value, e.g. root_ref: "..." or token: '...'.
+  out = out.replace(BARE_KEY_QUOTED_VALUE_RE, (_match, key, sep, value) => {
+    const valueQuote = quotedValueQuote(value)
+    return `${key}${sep}${valueQuote}[redacted]${valueQuote}`
+  })
+  // Bare key/value pairs, e.g. token=... or session_id: ....
+  out = out.replace(BARE_KEY_BARE_VALUE_RE, (_match, key, sep) => `${key}${sep}[redacted]`)
+  out = out.replace(/(^|[\s(])(?:\/(?:home|Users|content|private|var|root)\/)[^\s)]+/g, '$1[redacted-path]')
+  out = out.replace(/\b[a-z]:\\users\\[^\s)]+/gi, '[redacted-path]')
+  out = out.replace(/\bses_[A-Za-z0-9_-]+/gi, '[redacted-session]')
+  out = out.replace(/\bSTRATEGY_BINDING\b/gi, '[redacted]')
+  return out.trim()
+}
+/** Redact session-like tokens, binding locators, sensitive keys and credential-shaped values from display text. */
+export function redactSensitiveText(value: unknown): string {
+  let text = String(value ?? '')
+  for (let pass = 0; pass < 3; pass += 1) {
+    const next = redactSensitiveTextOnce(text)
+    if (next === text) break
+    text = next
+  }
+  return text
+}
+
+function redactMetadataNode(value: unknown, depth: number): unknown {
+  if (depth > 8) return REDACTED_METADATA_VALUE
+  if (typeof value === 'string') return redactSensitiveText(value)
+  if (value === null || typeof value !== 'object') return value
+  if (Array.isArray(value)) return value.map((item) => redactMetadataNode(item, depth + 1))
+  const out: Record<string, unknown> = {}
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    out[key] = isSensitiveMetadataKey(key) ? REDACTED_METADATA_VALUE : redactMetadataNode(item, depth + 1)
+  }
+  return out
+}
+
+/** Safe display string for strategy metadata: sensitive keys (including nested objects) never render values. */
+export function sanitizeStrategyMetadataValue(key: unknown, value: unknown): string {
+  if (isSensitiveMetadataKey(key)) return REDACTED_METADATA_VALUE
+  if (typeof value === 'string') return sanitizeStrategyCommentText(value)
+  if (value === null || value === undefined) return ''
+  try {
+    return redactSensitiveText(JSON.stringify(redactMetadataNode(value, 0)))
+  } catch {
+    return REDACTED_METADATA_VALUE
+  }
 }
 
 /** Safe text for the generic comments list on strategy records: never expose binding or raw marker blocks. */
@@ -724,6 +855,8 @@ export function isStrategyDiscussionRecord(
 ): boolean {
   const normalized = normalizeLabels(labels)
   if (normalized.includes(STRATEGY_TOPIC_LABEL)) return true
+  // Live strategy-home records carry STRATEGY_CAPTURE comments, but a home is not a discussion topic.
+  if (normalized.includes(STRATEGY_HOME_LABEL)) return false
   return (comments || []).some((comment) => {
     const first = firstNonEmptyLine(comment?.text)
     return first === STRATEGY_CAPTURE_MARKER || first === STRATEGY_SYNTHESIS_MARKER

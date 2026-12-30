@@ -8,13 +8,13 @@ import {
   MAX_DETAIL_FETCHES,
   buildStrategyBoard,
   buildStrategyDiscussion,
+  decisionLinksForTopic,
   homeStateLabel,
-  linkedDecisionsFromDetail,
   participatingHomesFromDetail,
   resumeGuidance,
+  sanitizeStrategyCommentText,
   topicStateLabel,
   type HomeState,
-  type LinkedDecision,
   type ParticipatingHome,
   type StrategyDiscussionModel,
   type StrategyTopic,
@@ -24,7 +24,6 @@ import {
 interface DetailLinksState {
   loading: boolean
   unavailable: boolean
-  links: LinkedDecision[]
   detail: DetailResponse | null
 }
 
@@ -62,8 +61,8 @@ function detailStateFor(states: Record<string, DetailLinksState>, topicId: strin
   const existing = states[topicId]
   if (existing) return existing
   return capped
-    ? { loading: false, unavailable: true, links: [], detail: null }
-    : { loading: true, unavailable: false, links: [], detail: null }
+    ? { loading: false, unavailable: true, detail: null }
+    : { loading: true, unavailable: false, detail: null }
 }
 
 /**
@@ -97,7 +96,7 @@ export function StrategyHomes({
     let cancelled = false
     const ids = topicIdsKey ? topicIdsKey.split('|') : []
     const initial: Record<string, DetailLinksState> = {}
-    for (const id of ids) initial[id] = { loading: true, unavailable: false, links: [], detail: null }
+    for (const id of ids) initial[id] = { loading: true, unavailable: false, detail: null }
     setDetailStates(initial)
     for (const id of ids) {
       getDetail(id)
@@ -108,7 +107,6 @@ export function StrategyHomes({
             [id]: {
               loading: false,
               unavailable: false,
-              links: linkedDecisionsFromDetail(detail, id),
               detail,
             },
           }))
@@ -117,7 +115,7 @@ export function StrategyHomes({
           if (cancelled) return
           setDetailStates((prev) => ({
             ...prev,
-            [id]: { loading: false, unavailable: true, links: [], detail: null },
+            [id]: { loading: false, unavailable: true, detail: null },
           }))
         })
     }
@@ -164,12 +162,15 @@ export function StrategyHomes({
   const allTopicIds = board.topics.map((topic) => topic.id)
   const allLinkedIds = Array.from(
     new Set(
-      Object.values(detailStates).flatMap((state) => state.links.map((link) => link.id)),
+      Object.entries(detailStates).flatMap(([topicId, state]) =>
+        state.detail ? decisionLinksForTopic(state.detail, topicId, board).map((link) => link.id) : [],
+      ),
     ),
   )
 
   const renderTopic = (topic: StrategyTopic) => {
     const linkState = detailStateFor(detailStates, topic.id, capped && !topicIds.includes(topic.id))
+    const links = linkState.detail ? decisionLinksForTopic(linkState.detail, topic.id, board) : []
     return (
       <li
         key={topic.id}
@@ -184,8 +185,11 @@ export function StrategyHomes({
           onClick={() => onOpenDetail(topic.id, allTopicIds)}
           className="flex w-full min-w-0 cursor-pointer flex-wrap items-center gap-2 text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
         >
-          <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground" title={topic.title}>
-            {topic.title || 'Untitled retained topic'}
+          <span
+            className="min-w-0 flex-1 truncate text-xs font-medium text-foreground"
+            title={sanitizeStrategyCommentText(topic.title)}
+          >
+            {sanitizeStrategyCommentText(topic.title) || 'Untitled retained topic'}
           </span>
           <Badge variant={topicBadgeVariant(topic.state)} data-testid="strategy-topic-state">
             {topicStateLabel(topic.state)}
@@ -209,12 +213,12 @@ export function StrategyHomes({
               Linked decisions unavailable.
             </span>
           )}
-          {!linkState.loading && !linkState.unavailable && linkState.links.length === 0 && (
+          {!linkState.loading && !linkState.unavailable && links.length === 0 && (
             <span className="text-[11px] text-muted-foreground" data-testid="strategy-links-empty">
               No linked decisions.
             </span>
           )}
-          {linkState.links.map((link) => (
+          {links.map((link) => (
             <button
               key={link.id}
               type="button"
@@ -224,8 +228,8 @@ export function StrategyHomes({
               onClick={() => onOpenDetail(link.id, allLinkedIds.length ? allLinkedIds : [link.id])}
               className="inline-flex max-w-full cursor-pointer items-center gap-1.5 rounded-sm border border-border bg-secondary px-2 py-0.5 text-[11px] text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
             >
-              <span className="min-w-0 max-w-[18rem] truncate" title={link.title}>
-                {link.title}
+              <span className="min-w-0 max-w-[18rem] truncate" title={sanitizeStrategyCommentText(link.title)}>
+                {sanitizeStrategyCommentText(link.title)}
               </span>
               <span className="font-mono text-[10px] text-muted-foreground">
                 {statusLabel(link.status) || 'linked'}
@@ -266,8 +270,11 @@ export function StrategyHomes({
           onClick={() => onOpenDetail(topic.id, allTopicIds)}
           className="flex w-full min-w-0 cursor-pointer flex-wrap items-center gap-2 text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
         >
-          <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground" title={topic.title}>
-            {topic.title || 'Untitled shared topic'}
+          <span
+            className="min-w-0 flex-1 truncate text-xs font-medium text-foreground"
+            title={sanitizeStrategyCommentText(topic.title)}
+          >
+            {sanitizeStrategyCommentText(topic.title) || 'Untitled shared topic'}
           </span>
           <Badge variant={topicBadgeVariant(topic.state)} data-testid="strategy-topic-state">
             {topicStateLabel(topic.state)}
@@ -404,8 +411,11 @@ export function StrategyHomes({
                           onClick={() => onOpenDetail(home.id, group.homes.map((h) => h.id))}
                           className="flex w-full min-w-0 cursor-pointer flex-wrap items-center gap-2 text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                         >
-                          <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground" title={home.title}>
-                            {home.title || 'Untitled strategy home'}
+                          <span
+                            className="min-w-0 flex-1 truncate text-xs font-medium text-foreground"
+                            title={sanitizeStrategyCommentText(home.title)}
+                          >
+                            {sanitizeStrategyCommentText(home.title) || 'Untitled strategy home'}
                           </span>
                           <span className="font-mono text-[10.5px] text-muted-foreground">
                             {statusLabel(home.status) || 'open'}
@@ -468,8 +478,11 @@ export function StrategyHomes({
                       onClick={() => onOpenDetail(home.id, board.unclassifiedHomes.map((h) => h.id))}
                       className="flex w-full min-w-0 cursor-pointer flex-wrap items-center gap-2 text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                     >
-                      <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground" title={home.title}>
-                        {home.title || 'Untitled strategy home'}
+                      <span
+                        className="min-w-0 flex-1 truncate text-xs font-medium text-foreground"
+                        title={sanitizeStrategyCommentText(home.title)}
+                      >
+                        {sanitizeStrategyCommentText(home.title) || 'Untitled strategy home'}
                       </span>
                       <Badge variant={homeBadgeVariant(home.state)} data-testid="strategy-home-state">
                         {homeStateLabel(home.state)}

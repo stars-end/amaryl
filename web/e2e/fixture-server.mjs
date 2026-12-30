@@ -47,7 +47,7 @@
  *   POST /__fixture/lead-display[&off=1]        give two board leads a `display_name` (the `[web.leads.<slug>] display_name` fixtures; off through `/__fixture/reset`): the UI then labels them with it while every route, filter and target keeps the canonical slug
  *   POST /__fixture/session-insights[&xray=1&thinking=1&quota=1&widgets=1 | &off=1]  decorate the synthetic lumen-park sessions with upstream OpenCode context stats (plus an agy usage fallback), thinking display titles/updates, an ACP -32003 quota error, and a raw-fence widget turn (off through `/__fixture/reset`)
  *   POST /__fixture/session-media[&mode=<paged|404|503>&kinds=<all|image>|off=1]  switch the Session Media fixtures on (off through `/__fixture/reset`; `kinds=image` is an images-only index): the `sable-ridge` OpenCode lead's reply then carries a Mermaid diagram and an inline image, and its asset index serves two pages (24 + 9 rows) whose bytes the content route answers; `404` / `503` make the index an `available: false` page with that status, as Amaryl's proxy answers an OpenCode server with no media index. GET /__fixture/session-media-hits lists the asset bytes served since the switch.
- *   POST /__fixture/strategy[&mode=<default|empty|ambiguous|unavailable>][&new=1|&later=1|&mismatch=1|&off=1]  switch the synthetic strategy fixture on (off through `/__fixture/reset`): /api/board carries three synthetic strategy homes, retained topics (including closed and deferred records), a shared discussion linked to all three homes, and related decision links are served from /api/detail; `new=1` adds a new deferred contribution for the refresh gate, `later=1` adds a later discussion comment for the in-topic refresh gate, `mismatch=1` adds a synthesis whose THROUGH exceeds the prior comments, and the other modes cover empty, duplicate/ambiguous and unavailable states
+ *   POST /__fixture/strategy[&mode=<default|empty|ambiguous|unavailable>][&new=1|&later=1|&mismatch=1|&live=1][&bump=1][&slow=<id>&delay=<ms>][&fail=<id>][&off=1]  switch the synthetic strategy fixture on (off through `/__fixture/reset`): /api/board carries three synthetic strategy homes, retained topics (including closed and deferred records), a shared discussion linked to all three homes, and related decision links are served from /api/detail; `new=1` adds a new deferred contribution for the refresh gate, `later=1` adds a later discussion comment for the in-topic refresh gate, `mismatch=1` adds a synthesis whose THROUGH exceeds the prior comments, `live=1` puts the shared topic in all_issues with a stable revision timestamp and `bump=1` advances it and broadcasts `board_changed`, `slow=<id>&delay=<ms>` delays one detail read, `fail=<id>` makes one detail read answer 500, and the other modes cover empty, duplicate/ambiguous and unavailable states
  */
 import { createHash } from 'node:crypto'
 import { deflateSync } from 'node:zlib'
@@ -2142,7 +2142,39 @@ const capacityFixture = { on: false }
  * Synthetic strategy discovery fixture, off until `/__fixture/strategy` switches it on and
  * cleared by `/__fixture/reset`. All ids, titles and domains are made up.
  */
-const strategyFixture = { on: false, mode: 'default', newContribution: false, laterContribution: false, mismatchSynthesis: false }
+const STRATEGY_SHARED_BASE_AT = '2030-06-01T00:00:00.000Z'
+const STRATEGY_SHARED_BUMP_AT = '2030-06-01T00:05:00.000Z'
+const strategySharedUpdatedAt = () => (strategyFixture.bumped ? STRATEGY_SHARED_BUMP_AT : STRATEGY_SHARED_BASE_AT)
+const strategyFixture = {
+  on: false,
+  mode: 'default',
+  newContribution: false,
+  laterContribution: false,
+  mismatchSynthesis: false,
+  live: false,
+  bumped: false,
+  slowDetailId: '',
+  slowDetailMs: 0,
+  failDetailId: '',
+}
+const STRATEGY_BOUNDARY_METADATA = {
+  session_id: 'fixture-meta-session',
+  binding: 'op://fixture/shared/meta-binding',
+  locator: 'op://fixture/shared/meta-locator',
+  root_ref: 'fixture-meta-root-ref',
+  token: 'fixture-meta-token',
+  secret: 'fixture-meta-secret',
+  ref: 'fixture-meta-ref',
+  nested: {
+    session_id: 'fixture-nested-session',
+    token: 'fixture-nested-token',
+    root_ref: 'fixture-nested-root',
+    safe: 'fixture-nested-safe',
+  },
+  note: '{"session_id":"fixture-note-session"} token=fixture-note-token',
+  safe: 'fixture-safe-value',
+  repo: 'fixture-repo-safe',
+}
 const STRATEGY_DECISION_CLOSED = { id: 'fx-strategy-decision-closed', title: 'Decision — domain alpha rollout', status: 'closed' }
 const STRATEGY_DECISION_OPEN = { id: 'fx-strategy-decision-open', title: 'Decision — domain alpha budget', status: 'open' }
 /**
@@ -2246,7 +2278,7 @@ const strategyBoardExtra = () => {
     strategyClosedRow('fx-strategy-topic-alpha-closed', 'Closed retained topic — domain alpha', ['strategy-topic', 'domain-alpha']),
     strategyClosedRow('fx-strategy-topic-gamma-archived', 'Archived retained topic — domain gamma', ['strategy-topic', 'strategy-archived', 'domain-gamma']),
     strategyIssueRow('fx-strategy-topic-beta-deferred', 'Deferred retained topic — domain beta', 'deferred', ['strategy-topic', 'domain-beta']),
-    strategyIssueRow('fx-strategy-topic-shared', 'Shared strategy discussion — alpha beta gamma', 'open', ['strategy-topic', 'domain-alpha']),
+    strategyIssueRow('fx-strategy-topic-shared', 'Shared strategy discussion — alpha beta gamma', 'open', ['strategy-topic', 'domain-alpha'], strategyFixture.live ? { updated_at: strategySharedUpdatedAt() } : {}),
   ]
   if (strategyFixture.newContribution) {
     strategy.push(
@@ -2257,6 +2289,18 @@ const strategyBoardExtra = () => {
   const allIssues = [
     strategyIssueRow('fx-strategy-topic-alpha-open', 'Retained topic — domain alpha', 'open', ['strategy-topic', 'domain-alpha']),
   ]
+  // Live revision fixture: the shared topic is also in all_issues so the board carries its updated_at.
+  if (strategyFixture.live) {
+    allIssues.push(
+      strategyIssueRow(
+        'fx-strategy-topic-shared',
+        'Shared strategy discussion — alpha beta gamma',
+        'open',
+        ['strategy-topic', 'domain-alpha'],
+        { updated_at: strategySharedUpdatedAt() },
+      ),
+    )
+  }
   return { allIssues, closed: [], deferred: [], strategy }
 }
 
@@ -2278,7 +2322,7 @@ const strategySharedComments = () => {
     {
       id: 'fx-shared-comment-0',
       author: 'fixture',
-      author_label: 'Fixture participant',
+      author_label: 'Fixture participant ses_fixture_author_session',
       created_at: agoMin(90),
       text: 'Invitation: please join the shared strategy chat when convenient.',
     },
@@ -2469,31 +2513,91 @@ const strategyDetailFor = (id) => {
       blocks: [],
       blocked_by: [{ ...STRATEGY_DECISION_OPEN, dependency_type: 'related' }],
     },
+    'fx-strategy-topic-gamma-open': {
+      blocks: [
+        {
+          id: 'fx-strategy-home-gamma',
+          title: 'Strategy home — domain gamma',
+          status: 'closed',
+          dependency_type: 'relates-to',
+        },
+      ],
+      blocked_by: [],
+    },
     'fx-strategy-topic-shared': {
       blocks: [
         { id: 'fx-strategy-home-alpha', title: 'Strategy home — domain alpha', status: 'closed', dependency_type: 'relates-to' },
         { id: 'fx-strategy-home-beta', title: 'Strategy home — domain beta', status: 'closed', dependency_type: 'related' },
         { id: 'fx-strategy-home-gamma', title: 'Strategy home — domain gamma', status: 'closed', dependency_type: 'relates-to' },
       ],
-      blocked_by: [],
+      blocked_by: [
+        {
+          id: 'fx-strategy-related-sensitive',
+          title: 'Related decision token=fixture-related-token',
+          status: 'open',
+          dependency_type: 'related',
+        },
+      ],
     },
   }[id] || { blocks: [], blocked_by: [] }
+  const comments =
+    id === 'fx-strategy-topic-shared'
+      ? strategySharedComments()
+      : id === 'fx-strategy-home-gamma'
+        ? [
+            {
+              id: 'fx-gamma-home-capture',
+              author: 'fixture',
+              author_label: 'Fixture gamma home',
+              created_at: agoMin(45),
+              text: [
+                'STRATEGY_CAPTURE',
+                'CAPTURE_KEY: cap-home-gamma',
+                'ACTOR: fixture-gamma-home',
+                'MODEL: model-fixture-home',
+                'POSITION: agree',
+                'SUMMARY: Strategy home capture must not open a discussion reader.',
+              ].join('\n'),
+            },
+          ]
+        : []
+  const sharedBoundary = id === 'fx-strategy-topic-shared'
   return {
     issue: {
       id: row.id,
       title: row.title,
       status: row.status,
-      updated_at: row.updated_at || now(),
+      updated_at:
+        sharedBoundary && strategyFixture.live ? strategySharedUpdatedAt() : row.updated_at || now(),
       labels: row.labels || [],
+      ...(sharedBoundary
+        ? {
+            assignee: 'fixture-owner ses_fixture_owner_session',
+            description:
+              'Shared topic notes {"session_id":"fixture-desc-session"} token=fixture-desc-token see https://github.com/example/fixture/pull/12 and /private/fixture/notes.txt Safe description note.',
+            metadata: STRATEGY_BOUNDARY_METADATA,
+          }
+        : {}),
     },
-    comments: id === 'fx-strategy-topic-shared' ? strategySharedComments() : [],
-    peer_reviews: [],
+    comments,
+    peer_reviews: sharedBoundary
+      ? [
+          {
+            reviewer: 'fixture-reviewer',
+            verdict: 'HOLD',
+            sha: 'fixture-sha',
+            summary: 'fixture-peer-review-raw-summary token=fixture-peer-token',
+            blockers: ['fixture-peer-blocker'],
+            notes: ['fixture-peer-note'],
+            blocker_count: 1,
+            created_at: agoMin(30),
+          },
+        ]
+      : [],
     blocked_by: related.blocked_by,
     blocks: related.blocks,
   }
-}
-
-/** The board as served right now: the base board with any switched-on fixture applied. */
+}/** The board as served right now: the base board with any switched-on fixture applied. */
 const boardNow = () => {
   if (!capacityFixture.on) return withStrategyFixture(leadDisplayNames.on ? boardWithLeadDisplayNames() : emptyBoard)
   // The real serializer's shape: the three counts, `active_workers` as coding + PR waits, and
@@ -2506,6 +2610,12 @@ const boardNow = () => {
       return counts ? { ...row, ...counts, active_workers: counts.coding_workers + counts.pr_pending, paused: false } : { ...row, paused: false }
     }),
   })
+}
+
+/** Push the current board over SSE the way the real server does after a write. */
+function broadcastBoard() {
+  const payload = `event: board_changed\ndata: ${JSON.stringify(boardNow())}\n\n`
+  for (const res of sseClients) res.write(payload)
 }
 
 /** `/api/usage` with the capacity fixture's pool swapped in, when it is on. */
@@ -2961,6 +3071,18 @@ const server = createServer(async (req, res) => {
     const detailMatch = /^\/api\/detail\/([^/]+)$/.exec(p)
     if (detailMatch) {
       const id = decodeURIComponent(detailMatch[1])
+      if (strategyFixture.on && strategyFixture.failDetailId && id === strategyFixture.failDetailId) {
+        return json(res, { detail: 'Fixture: detail read failed' }, 500)
+      }
+      if (
+        strategyFixture.on &&
+        strategyFixture.slowDetailId &&
+        id === strategyFixture.slowDetailId &&
+        strategyFixture.slowDetailMs > 0
+      ) {
+        const delayMs = strategyFixture.slowDetailMs
+        await new Promise((resolve) => setTimeout(resolve, delayMs))
+      }
       const strategyDetail = strategyDetailFor(id)
       if (strategyDetail?.unavailable) return json(res, { detail: 'Fixture: issue detail unavailable' }, 404)
       if (strategyDetail) return json(res, strategyDetail)
@@ -3436,6 +3558,11 @@ const server = createServer(async (req, res) => {
           newContribution: false,
           laterContribution: false,
           mismatchSynthesis: false,
+          live: false,
+          bumped: false,
+          slowDetailId: '',
+          slowDetailMs: 0,
+          failDetailId: '',
         })
       } else {
         strategyFixture.on = true
@@ -3444,6 +3571,13 @@ const server = createServer(async (req, res) => {
         strategyFixture.newContribution = url.searchParams.get('new') === '1'
         strategyFixture.laterContribution = url.searchParams.get('later') === '1'
         strategyFixture.mismatchSynthesis = url.searchParams.get('mismatch') === '1'
+        strategyFixture.live = url.searchParams.get('live') === '1'
+        strategyFixture.bumped = url.searchParams.get('bump') === '1'
+        strategyFixture.slowDetailId = url.searchParams.get('slow') || ''
+        const delay = Number(url.searchParams.get('delay'))
+        strategyFixture.slowDetailMs = Number.isFinite(delay) && delay > 0 ? Math.min(delay, 10000) : 0
+        strategyFixture.failDetailId = url.searchParams.get('fail') || ''
+        if (strategyFixture.live && strategyFixture.bumped) broadcastBoard()
       }
       return json(res, { ok: true, ...strategyFixture })
     }
@@ -3559,6 +3693,11 @@ const server = createServer(async (req, res) => {
         newContribution: false,
         laterContribution: false,
         mismatchSynthesis: false,
+        live: false,
+        bumped: false,
+        slowDetailId: '',
+        slowDetailMs: 0,
+        failDetailId: '',
       })
       Object.assign(uxFixture, { degradedAlert: false, awayGate: false })
       Object.assign(rexTerminal, { on: false, method: 'submit', fail: false, conflict: false, target: '', state: 'idle', pid: 4242, sends: [] })
