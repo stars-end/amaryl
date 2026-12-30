@@ -110,6 +110,11 @@ from .alerts import AlertStore, extract_closed_bead_ids, safe_alert_key, sync_de
 from .poller import BoardPoller
 from .push import WebPushBridge
 from .session_events import SessionEventMonitor
+from .strategy import (
+    build_index as strategy_index,
+    build_overview as strategy_overview,
+    build_topic as strategy_topic,
+)
 from ..ui_telemetry import (
     MAX_BODY_BYTES,
     RETENTION_DAYS,
@@ -964,6 +969,29 @@ def create_app(
         if poller.last_work_at is None:
             await poller.refresh_work(force_broadcast=False, if_empty=True)
         return poller.board_snapshot
+
+    @app.get("/api/strategy/overview")
+    async def api_strategy_overview(_: CallerIdentity = Depends(require_caller)) -> JSONResponse:
+        payload = await strategy_overview(cfg)
+        return JSONResponse(payload, headers={"Cache-Control": "private, no-store"})
+
+    @app.get("/api/strategy/topics/{issue_id}")
+    async def api_strategy_topic(
+        issue_id: str,
+        since_revision: int | None = Query(default=None, ge=0),
+        _: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        try:
+            safe_id = validate_bead_id(issue_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        payload = await strategy_topic(cfg, safe_id, since_revision=since_revision)
+        return JSONResponse(payload, headers={"Cache-Control": "private, no-store"})
+
+    @app.get("/api/strategy/index")
+    async def api_strategy_index(_: CallerIdentity = Depends(require_caller)) -> JSONResponse:
+        payload = await strategy_index(cfg)
+        return JSONResponse(payload, headers={"Cache-Control": "private, no-store"})
 
     @app.post("/api/refresh")
     async def api_refresh(_: CallerIdentity = Depends(require_caller)) -> dict[str, Any]:

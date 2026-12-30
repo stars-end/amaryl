@@ -302,6 +302,17 @@ push_enabled = true
 # timeout_seconds = 2
 # question_set_version = "alert_priority_v1"
 
+[strategy]
+# Read-only Strategy destination (docs/strategy-destination.md).
+# Both locations are unset by default: with no helper or index configured the
+# API returns available=false instead of guessing. The helper is invoked only
+# with the read-only subcommands voices, list, resume and participants.
+# Env overrides: AMARYL_STRATEGY_HELPER_CMD, AMARYL_STRATEGY_DECISIONS_INDEX,
+# AMARYL_STRATEGY_TIMEOUT_SECONDS.
+# helper_cmd = ["your-strategy-helper"]
+# decisions_index = "~/.local/state/amaryl/strategy-decisions.md"
+timeout_seconds = 20
+
 [evals]
 # Optional read-only Model Evals sources (Fleet -> Model Evals tab).
 # There is no default routing directory: set magpie_routing_dir or AMARYL_MAGPIE_ROUTING_DIR explicitly.

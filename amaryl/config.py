@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import secrets
 import string
@@ -351,6 +352,13 @@ class BoardConfig:
     workers_colab_token_file: Path | None = None
     workers_colab_token_env: str = "AMARYL_COLAB_TOKEN"
     workers_colab_max_parallel: int = 2
+
+    # Read-only Strategy destination ([strategy] in config.toml).
+    # Empty helper_cmd / decisions_index mean "unconfigured": the API returns
+    # available=false instead of guessing a helper or index location.
+    strategy_helper_cmd: list[str] = field(default_factory=list)
+    strategy_decisions_index: Path | None = None
+    strategy_timeout_seconds: int = 20
 
     demo: bool = False
     cwd: str | None = None
@@ -812,6 +820,7 @@ def load_config(config_path: str | Path | None = None, *, demo: bool = False, cw
     evals = data.get("evals") or {}
     scopes = data.get("scopes") or {}
     workers = data.get("workers") or {}
+    strategy = data.get("strategy") or {}
     shipping_speed = data.get("shipping_speed") or {}
 
     for key in ("title", "owner_name", "actor", "timezone"):
@@ -1199,6 +1208,20 @@ def load_config(config_path: str | Path | None = None, *, demo: bool = False, cw
             if "max_parallel" in w_colab:
                 cfg.workers_colab_max_parallel = max(1, min(16, int(w_colab["max_parallel"])))
 
+    if isinstance(strategy, dict):
+        raw_helper = strategy.get("helper_cmd")
+        if isinstance(raw_helper, list):
+            cfg.strategy_helper_cmd = [str(x) for x in raw_helper if str(x).strip()]
+        elif isinstance(raw_helper, str) and raw_helper.strip():
+            try:
+                cfg.strategy_helper_cmd = shlex.split(raw_helper)
+            except ValueError as exc:
+                raise ValueError("strategy.helper_cmd: invalid quoting") from exc
+        if strategy.get("decisions_index"):
+            cfg.strategy_decisions_index = _expand(str(strategy["decisions_index"]))
+        if "timeout_seconds" in strategy:
+            cfg.strategy_timeout_seconds = max(1, min(120, int(strategy["timeout_seconds"])))
+
     env_map = {
         "AMARYL_TITLE": "title",
         "AMARYL_OWNER_NAME": "owner_name",
@@ -1448,6 +1471,15 @@ def load_config(config_path: str | Path | None = None, *, demo: bool = False, cw
         cfg.workers_colab_token_file = _expand(os.environ["AMARYL_WORKERS_COLAB_TOKEN_FILE"])
     if os.environ.get("AMARYL_ACP_TRUSTED_ROOTS"):
         cfg.acp_trusted_roots = [_expand(p) for p in _parse_list(os.environ["AMARYL_ACP_TRUSTED_ROOTS"])]
+    if os.environ.get("AMARYL_STRATEGY_HELPER_CMD"):
+        try:
+            cfg.strategy_helper_cmd = shlex.split(os.environ["AMARYL_STRATEGY_HELPER_CMD"])
+        except ValueError as exc:
+            raise ValueError("AMARYL_STRATEGY_HELPER_CMD: invalid quoting") from exc
+    if os.environ.get("AMARYL_STRATEGY_DECISIONS_INDEX"):
+        cfg.strategy_decisions_index = _expand(os.environ["AMARYL_STRATEGY_DECISIONS_INDEX"])
+    if os.environ.get("AMARYL_STRATEGY_TIMEOUT_SECONDS"):
+        cfg.strategy_timeout_seconds = max(1, min(120, int(os.environ["AMARYL_STRATEGY_TIMEOUT_SECONDS"])))
     return cfg
 
 
