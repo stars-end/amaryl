@@ -234,6 +234,14 @@ const FORBIDDEN = [
   '/home/',
   '/Users/',
   'STRATEGY_BINDING',
+  'ses_fixture_collab_must_not_render',
+  'fixture-collab-root-ref-must-not-render',
+  'transcript-fixture-collab-must-not-render',
+  '/var/fixture/collab-secret',
+  'ses_fixture_forum_must_not_render',
+  'fixture-forum-root-ref-must-not-render',
+  'transcript-fixture-forum-must-not-render',
+  '/var/fixture/forum-private',
 ]
 
 async function assertNoSensitiveText(page, tag) {
@@ -899,6 +907,63 @@ try {
         fail(`overview-populated: preference statuses not covered (${statuses.join(',')})`)
       else log('overview-populated: preference covers recorded, unknown and not-recorded states')
 
+      const collaboratorFacts = await page.evaluate(() => {
+        const clean = (value) => (value || '').replace(/\s+/g, ' ').trim()
+        return {
+          section: !!document.querySelector('[data-testid="strategy-collaborators"]'),
+          cards: [...document.querySelectorAll('[data-testid="strategy-collaborator"]')].map((card) => ({
+            role: card.getAttribute('data-role'),
+            capability: card.getAttribute('data-capability'),
+            available: card.getAttribute('data-available'),
+            liveChat: card.getAttribute('data-live-chat'),
+            state: card.getAttribute('data-state'),
+            capabilityText: clean(card.querySelector('[data-testid="strategy-collaborator-capability"]')?.textContent),
+            reason: clean(card.querySelector('[data-testid="strategy-collaborator-capability-reason"]')?.textContent),
+            handoffLabel: clean(card.querySelector('[data-testid="strategy-collaborator-handoff-label"]')?.textContent),
+            handoffText: clean(card.querySelector('[data-testid="strategy-collaborator-handoff-instructions"]')?.textContent),
+            liveChatText: clean(card.querySelector('[data-testid="strategy-collaborator-live-chat"]')?.textContent),
+            current: clean(card.querySelector('[data-testid="strategy-collaborator-current-conversation"]')?.textContent),
+            history: [...card.querySelectorAll('[data-testid="strategy-collaborator-history-item"]')].map((el) => clean(el.textContent)),
+            positions: [...card.querySelectorAll('[data-testid="strategy-collaborator-position"]')].map((el) => clean(el.textContent)),
+            obligations: [...card.querySelectorAll('[data-testid="strategy-collaborator-obligation"]')].map((el) => clean(el.textContent)),
+            buttons: card.querySelectorAll('button').length,
+            anchors: card.querySelectorAll('a').length,
+          })),
+          buttons: document.querySelectorAll('[data-testid="strategy-collaborators"] button').length,
+          anchors: document.querySelectorAll('[data-testid="strategy-collaborators"] a').length,
+        }
+      })
+      const collabByRole = Object.fromEntries(collaboratorFacts.cards.map((card) => [card.role, card]))
+      if (!collaboratorFacts.section || collaboratorFacts.cards.length !== 3)
+        fail(`overview-populated: collaborator section missing or wrong count (${collaboratorFacts.cards.length})`)
+      else if (
+        collabByRole['role-alpha']?.capability !== 'board-only' ||
+        collabByRole['role-beta']?.capability !== 'board-only' ||
+        collabByRole['role-gamma']?.capability !== 'unavailable' ||
+        collabByRole['role-gamma']?.available !== 'false' ||
+        collaboratorFacts.cards.some((card) => card.liveChat !== 'false' || card.buttons > 0 || card.anchors > 0)
+      )
+        fail(`overview-populated: collaborator capability/live-chat/control facts wrong (${JSON.stringify(collaboratorFacts)})`)
+      else if (
+        !/native Desktop/i.test(collabByRole['role-alpha'].handoffLabel) ||
+        !/Continue this strategy conversation/i.test(collabByRole['role-alpha'].handoffText) ||
+        !/not hosted in Amaryl/i.test(collabByRole['role-alpha'].liveChatText) ||
+        !/Desktop · profile-alpha · alias-alpha/.test(collabByRole['role-alpha'].current) ||
+        collabByRole['role-alpha'].history.length !== 1 ||
+        !collabByRole['role-alpha'].positions.some((item) => item.includes('Alpha collaborator position')) ||
+        !collabByRole['role-alpha'].obligations.some((item) => item.includes('Beta still owes a reply')) ||
+        !/Unavailable/i.test(collabByRole['role-gamma'].capabilityText) ||
+        !/Capability unavailable/i.test(collabByRole['role-gamma'].handoffLabel) ||
+        !/helper_failed/i.test(collabByRole['role-gamma'].reason)
+      )
+        fail(`overview-populated: collaborator handoff/history facts wrong (${JSON.stringify(collabByRole)})`)
+      else if (collaboratorFacts.buttons !== 0 || collaboratorFacts.anchors !== 0)
+        fail(`overview-populated: collaborators added ${collaboratorFacts.buttons} buttons/${collaboratorFacts.anchors} links`)
+      else
+        log(
+          'overview-populated: collaborators show board-only/unavailable capability, native handoff, history and zero controls',
+        )
+
       await assertNoSensitiveText(page, 'overview-populated')
       await assertReadOnly(page, 'overview-populated')
       await assertNoOverflow(page, 'overview-populated')
@@ -1186,6 +1251,8 @@ try {
         return {
           header: clean('[data-testid="strategy-topic-reader"] header p'),
           changesText: clean('[data-testid="strategy-topic-checkpoint-changes"]'),
+          forumChanges: clean('[data-testid="strategy-topic-forum-changes"]'),
+          forumText: clean('[data-testid="strategy-topic-forum"]'),
           body: clean('[data-testid="strategy-view"]'),
         }
       })
@@ -1193,7 +1260,10 @@ try {
         !deltaReady ||
         !delta.header.includes('revision 4') ||
         !/1 new contribution/i.test(delta.changesText) ||
-        !delta.changesText.includes('Alpha follow-up after checkpoint')
+        !delta.changesText.includes('Alpha follow-up after checkpoint') ||
+        !delta.forumChanges.includes('Changes since checkpoint 3') ||
+        !delta.forumText.includes('Alpha follow-up after checkpoint') ||
+        !delta.forumText.includes('Late correction on rollback cost')
       )
         fail(`reader-refresh-delta: refresh delta missing revision 4 / new contribution (${JSON.stringify(delta)})`)
       else if (/\b(settled|decided|unanimous|consensus)\b/i.test(delta.body))
@@ -1465,6 +1535,53 @@ try {
       if (/\b(settled|decided|unanimous|consensus)\b/i.test(summary.text))
         fail('reader-summary: summary claims settled/decided/unanimous/consensus')
       else log('reader-summary: summary never claims settled, decided, unanimous or consensus')
+
+      const forum = await page.evaluate(() => {
+        const clean = (value) => (value || '').replace(/\s+/g, ' ').trim()
+        const section = document.querySelector('[data-testid="strategy-topic-forum"]')
+        return {
+          available: section?.getAttribute('data-available') || '',
+          synthesis: clean(document.querySelector('[data-testid="strategy-topic-forum-synthesis"]')?.textContent),
+          question: clean(document.querySelector('[data-testid="strategy-topic-forum-question"]')?.textContent),
+          dissent: clean(document.querySelector('[data-testid="strategy-topic-forum-dissent"]')?.textContent),
+          calls: clean(document.querySelector('[data-testid="strategy-topic-forum-evidence-calls"]')?.textContent),
+          obligations: [...document.querySelectorAll('[data-testid="strategy-topic-forum-obligation"]')].map((el) =>
+            clean(el.textContent),
+          ),
+          authority: [...document.querySelectorAll('[data-testid="strategy-topic-forum-authority-item"]')].map((el) => ({
+            text: clean(el.textContent),
+            href: el.querySelector('a')?.getAttribute('href') || '',
+          })),
+          outcomes: [...document.querySelectorAll('[data-testid="strategy-topic-forum-outcome"]')].map((el) => clean(el.textContent)),
+          cursor: clean(document.querySelector('[data-testid="strategy-topic-forum-cursor"]')?.textContent),
+          readonly: clean(document.querySelector('[data-testid="strategy-topic-forum-readonly"]')?.textContent),
+          buttons: section ? section.querySelectorAll('button').length : 0,
+          anchors: [...(section?.querySelectorAll('a') || [])].map((a) => a.getAttribute('href') || ''),
+          slice: section ? section.outerHTML : '',
+        }
+      })
+      if (
+        forum.available !== 'true' ||
+        !forum.synthesis.includes('Updated alpha synthesis') ||
+        !forum.question.includes('Should domain alpha roll out first?') ||
+        !forum.dissent.includes('Object') ||
+        !forum.calls.includes('Which alpha constraint matters most?') ||
+        !forum.obligations.some((item) => item.includes('role-beta') && item.includes('still owes a reply')) ||
+        !forum.authority.some(
+          (item) => item.text.includes('Alpha rollout authority record') && item.href === 'https://example.com/decisions/XD-101',
+        ) ||
+        !forum.outcomes.some((item) => item.includes('Alpha rollout outcome')) ||
+        !forum.cursor.includes('State hash: hash-fx-dest-topic-alpha') ||
+        !/Read-only projection/.test(forum.readonly) ||
+        forum.buttons !== 0 ||
+        forum.anchors.some((href) => !/^https?:\/\//i.test(href)) ||
+        /href="#\/strategy\//.test(forum.slice)
+      )
+        fail(`reader-summary: forum readback missing or unsafe (${JSON.stringify({ ...forum, slice: undefined })})`)
+      else
+        log(
+          'reader-summary: forum readback shows synthesis, question, dissent, calls, obligations, authority refs, outcomes and safe links only',
+        )
 
       await page.locator('[data-testid="strategy-reader-tab-discussion"]').click()
       await page.waitForTimeout(150)
@@ -2568,6 +2685,64 @@ try {
   await phone.ctx.close()
   phone = null
 
+  // ---- 8b. Config-driven workspace panels share one overview readback ----
+  {
+    const view = await newPage(1440, 900)
+    try {
+      const configured = await fetch(`${BASE}/__fixture/workspaces?action=configure`, { method: 'POST' })
+        .then((res) => res.ok)
+        .catch(() => false)
+      if (!configured) fail('workspace-panels: could not configure workspace fixture')
+      else {
+        await setStrategyDest('populated', { topicMode: 'populated', delta: false })
+        const before = view.requests.overview
+        await view.page.goto(`${BASE}/?e2e=${++loads}#/w/ops-desk`)
+        const ready = await view.page
+          .waitForFunction(
+            () =>
+              document.querySelectorAll('[data-testid="workspace-panels"] [data-testid="strategy-view"]').length === 2 &&
+              document.querySelectorAll('[data-testid="strategy-collaborator"]').length >= 3 &&
+              document.querySelectorAll('[data-testid="strategy-discussions"] [data-testid="strategy-discussion-entry"]').length === 4,
+            null,
+            { timeout: 12000 },
+          )
+          .then(() => true)
+          .catch(() => false)
+        await settle(view.page)
+        const facts = await view.page.evaluate(() => ({
+          workspace: document.querySelector('[data-testid="workspace-panels"]')?.getAttribute('data-workspace-id'),
+          views: document.querySelectorAll('[data-testid="workspace-panels"] [data-testid="strategy-view"]').length,
+          sections: [...document.querySelectorAll('[data-testid="workspace-panels"] [data-testid="strategy-panel"]')].map(
+            (el) => el.getAttribute('data-section'),
+          ),
+          collaborators: document.querySelectorAll('[data-testid="strategy-collaborator"]').length,
+          entries: document.querySelectorAll('[data-testid="strategy-discussion-entry"]').length,
+        }))
+        const overviewRequests = view.requests.overview - before
+        if (
+          !ready ||
+          facts.workspace !== 'ops-desk' ||
+          facts.views !== 2 ||
+          !facts.sections.includes('overview') ||
+          !facts.sections.includes('discussions') ||
+          facts.collaborators < 3 ||
+          facts.entries !== 4
+        )
+          fail(`workspace-panels: config-driven strategy panels did not render (${JSON.stringify({ ...facts, overviewRequests })})`)
+        else if (overviewRequests !== 1)
+          fail(`workspace-panels: two strategy panels issued ${overviewRequests} overview GETs instead of one shared readback`)
+        else
+          log(
+            'workspace-panels: config-driven overview + discussions panels render through WorkspacePanels with one shared overview GET',
+          )
+        await assertReadOnly(view.page, 'workspace-panels')
+        await assertNoSensitiveText(view.page, 'workspace-panels')
+        await assertNoOverflow(view.page, 'workspace-panels')
+      }
+    } finally {
+      await view.ctx.close()
+    }
+  }
   // ---- 9. Review PNGs at 3440x1440, 1440x900 and 390x844 ----
   await setStrategyDest('populated', { topicMode: 'populated', delta: false })
   for (const [width, height] of [

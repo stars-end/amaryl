@@ -2915,6 +2915,186 @@ const strategyDestParticipants = (mode) => {
   zeta.preference = strategyDestPreference('recorded', 'Option D')
   return participants
 }
+const strategyDestCollaborators = () => [
+  {
+    role: 'role-alpha',
+    display: 'Alpha Lead',
+    slot: 'alpha',
+    agent: 'agent-alpha',
+    harness: 'harness-alpha',
+    available: true,
+    capability: 'board-only',
+    capability_reason: 'Harness supports board readback only; continue in the native Desktop app.',
+    state: 'bound',
+    handoff: {
+      label: 'Continue in native Desktop app',
+      instructions:
+        'Read-only here. Continue this strategy conversation in your native Desktop app through the Beads strategy forum; Amaryl does not host a live strategy chat for this harness.',
+    },
+    current_conversation: {
+      conversation_key: 'fx-dest-conv-alpha-current',
+      app: 'Desktop',
+      profile: 'profile-alpha',
+      alias: 'alias-alpha',
+      state: 'active',
+      status: 'open',
+      actor: 'actor-alpha',
+      created_at: STRATEGY_DEST_TOPIC_AT,
+      binding_revision: 2,
+      comment_revision: 3,
+      is_current: true,
+    },
+    conversation_history: [
+      {
+        conversation_key: 'fx-dest-conv-alpha-old',
+        app: 'Desktop',
+        profile: 'profile-alpha',
+        alias: 'alias-alpha-old',
+        state: 'replaced',
+        status: 'closed',
+        is_fork: true,
+        replaced_by: { app: 'Desktop', profile: 'profile-alpha', alias: 'alias-alpha' },
+      },
+    ],
+    replaced_conversations: [
+      {
+        conversation_key: 'fx-dest-conv-alpha-old',
+        app: 'Desktop',
+        profile: 'profile-alpha',
+        alias: 'alias-alpha-old',
+        state: 'replaced',
+        status: 'closed',
+        is_fork: true,
+      },
+    ],
+    positions: [
+      {
+        target: 'fx-dest-topic-alpha',
+        target_title: 'Discussion topic for domain-alpha',
+        role: 'role-alpha',
+        summary: 'Alpha collaborator position: test the rollback path before rollout.',
+        open_question: 'Which alpha constraint matters most?',
+        call_for_evidence: 'Rollback test evidence',
+        uncertainty: 'Cost range unverified',
+        position: 'agree',
+        take: 'first',
+        provenance: 'direct',
+        round_key: 'round-alpha-1',
+        created_at: STRATEGY_DEST_TOPIC_AT,
+        evidence: ['Alpha evidence one'],
+        authority_references: ['XD-101'],
+      },
+    ],
+    evidence: ['Alpha evidence one'],
+    open_obligations: [
+      {
+        role: 'role-beta',
+        topic: 'fx-dest-topic-alpha',
+        kind: 'reply',
+        summary: 'Beta still owes a reply on rollback cost.',
+        outstanding: true,
+        deadline: '2030-06-05',
+      },
+    ],
+    open_questions: ['Should the rollback path be tested?'],
+    history_count: 1,
+    replaced_count: 1,
+    live_chat_enabled: true,
+    session_id: 'ses_fixture_collab_must_not_render',
+    root_ref: 'fixture-collab-root-ref-must-not-render',
+    transcript: 'transcript-fixture-collab-must-not-render',
+    locator: '/var/fixture/collab-secret',
+  },
+  {
+    role: 'role-beta',
+    display: 'Beta Lead',
+    slot: 'beta',
+    agent: 'agent-beta',
+    harness: 'harness-beta',
+    available: true,
+    capability: 'board-only',
+    capability_reason: 'Harness supports board readback only; continue in the native Desktop app.',
+    state: 'bound',
+    handoff: {
+      label: 'Continue in native Desktop app',
+      instructions:
+        'Read-only here. Continue this strategy conversation in your native Desktop app through the Beads strategy forum; Amaryl does not host a live strategy chat for this harness.',
+    },
+    current_conversation: {
+      conversation_key: 'fx-dest-conv-beta-current',
+      app: 'Desktop',
+      profile: 'profile-beta',
+      alias: 'alias-beta',
+      state: 'active',
+      status: 'open',
+      actor: 'actor-beta',
+      created_at: STRATEGY_DEST_TOPIC_AT,
+      binding_revision: 2,
+      comment_revision: 2,
+      is_current: true,
+    },
+    conversation_history: [],
+    replaced_conversations: [],
+    positions: [
+      {
+        target: 'fx-dest-topic-alpha',
+        target_title: 'Discussion topic for domain-alpha',
+        role: 'role-beta',
+        summary: 'Beta collaborator position: object on cost grounds pending rollback test.',
+        open_question: 'Should the rollback path be tested?',
+        position: 'object',
+        take: 'first',
+        provenance: 'guest',
+        guest: true,
+        round_key: 'round-alpha-1',
+        created_at: STRATEGY_DEST_TOPIC_AT,
+        evidence: ['Beta evidence one'],
+        authority_references: [],
+      },
+    ],
+    evidence: ['Beta evidence one'],
+    open_obligations: [],
+    open_questions: ['Should the rollback path be tested?'],
+    history_count: 0,
+    replaced_count: 0,
+    live_chat_enabled: true,
+    session_id: 'ses_fixture_collab_must_not_render',
+    root_ref: 'fixture-collab-root-ref-must-not-render',
+    transcript: 'transcript-fixture-collab-must-not-render',
+    locator: '/var/fixture/collab-secret',
+  },
+  {
+    role: 'role-gamma',
+    display: 'Gamma Lead',
+    slot: 'gamma',
+    agent: 'agent-gamma',
+    harness: 'harness-gamma',
+    available: false,
+    capability: 'unavailable',
+    capability_reason: 'helper_failed',
+    reason: 'helper_failed',
+    state: 'unavailable',
+    handoff: {
+      label: 'Capability unavailable',
+      instructions:
+        'Collaborator capability is unavailable because the strategy helper did not return a collaborator projection.',
+    },
+    current_conversation: null,
+    conversation_history: [],
+    replaced_conversations: [],
+    positions: [],
+    evidence: [],
+    open_obligations: [],
+    open_questions: [],
+    history_count: 0,
+    replaced_count: 0,
+    live_chat_enabled: true,
+    session_id: 'ses_fixture_collab_must_not_render',
+    root_ref: 'fixture-collab-root-ref-must-not-render',
+    transcript: 'transcript-fixture-collab-must-not-render',
+    locator: '/var/fixture/collab-secret',
+  },
+]
 const strategyDestinationOverview = () => {
   if (!strategyDestinationFixture.on) {
     return { available: false, reason: 'helper_unconfigured', observed_at: STRATEGY_DEST_OBSERVED_AT }
@@ -2944,6 +3124,7 @@ const strategyDestinationOverview = () => {
     observed_at: STRATEGY_DEST_OBSERVED_AT,
     homes,
     participants: strategyDestParticipants(mode),
+    collaborators: mode === 'populated' ? strategyDestCollaborators() : [],
   }
 }
 const STRATEGY_DEST_TOPIC_AT = STRATEGY_DEST_OBSERVED_AT
@@ -3668,6 +3849,142 @@ const strategyDestinationIndex = () => {
     entries: strategyDestinationIndexEntries(),
   }
 }
+const strategyDestForumFor = (payload, since) => {
+  const isClosed = payload.status === 'closed'
+  const captures = payload.captures || []
+  const openQuestions = payload.open_questions || []
+  const rounds = payload.rounds || []
+  const missingFirstTakes = rounds.flatMap((round) =>
+    (round.missing_first_takes || []).map((role) => ({
+      role,
+      topic: payload.issue_id,
+      kind: 'first take',
+      summary: `${role} still owes a first take: ${round.question || round.summary}`,
+      outstanding: true,
+      deadline: null,
+    })),
+  )
+  const obligations = [...missingFirstTakes]
+  if (!isClosed) {
+    const roles = (payload.participants || []).map((participant) => participant.role).filter(Boolean)
+    const owedRole = roles.find((role) => role !== 'role-alpha') || roles[0] || 'role-beta'
+    obligations.unshift({
+      role: owedRole,
+      topic: payload.issue_id,
+      kind: 'reply',
+      summary: `${owedRole} still owes a reply on the open question.`,
+      question: openQuestions[0] || 'What remains open?',
+      outstanding: true,
+      deadline: '2030-06-05',
+    })
+  }
+  const currentSynthesis = payload.current_synthesis || payload.synthesis || null
+  const deltaCaptures = payload.new_captures || []
+  const deltaSyntheses = payload.new_syntheses || []
+  const hasDelta = typeof since === 'number' && (deltaCaptures.length > 0 || deltaSyntheses.length > 0)
+  const lateCorrections =
+    payload.issue_id === 'fx-dest-topic-alpha' && typeof payload.revision === 'number' && payload.revision >= 4
+      ? [
+          {
+            key: 'fx-dest-late-alpha-1',
+            source: 'comment',
+            role: 'role-beta',
+            summary: 'Late correction on rollback cost arrived after synthesis.',
+            reason: 'arrived after synthesis',
+            position: 'amend',
+            revision: 4,
+          },
+        ]
+      : []
+  const roleStates = (payload.participants || []).map((participant) => ({
+    role: participant.role,
+    display: participant.display,
+    slot: participant.slot || '',
+    agent: participant.agent || '',
+    harness: participant.harness || '',
+    state: participant.state || '',
+    joined: true,
+    has_reply: participant.role !== obligations[0]?.role,
+    owed_reply: participant.role === obligations[0]?.role,
+    outstanding: participant.role === obligations[0]?.role,
+    membership: {
+      state: 'joined',
+      role: participant.role,
+      topic: payload.issue_id,
+      checkpoint: participant.checkpoint ?? null,
+      revision: participant.revision ?? null,
+    },
+  }))
+  return {
+    available: true,
+    observed_at: payload.observed_at || STRATEGY_DEST_TOPIC_AT,
+    schema: 'strategy-forum-projection-v1',
+    checkpoint: typeof since === 'number' ? since : null,
+    explicit_checkpoint: typeof since === 'number' ? since : null,
+    original_question: rounds[0]?.question || payload.title,
+    current_synthesis: currentSynthesis,
+    synthesis: currentSynthesis,
+    through_revision: currentSynthesis?.through ?? null,
+    revisions_since_checkpoint:
+      typeof since === 'number' ? [`Revision ${payload.revision} recorded after checkpoint ${since}.`] : [],
+    captures_since_checkpoint: deltaCaptures,
+    syntheses_since_checkpoint: deltaSyntheses,
+    dissent: payload.dissent || [],
+    calls_for_evidence: captures.map((capture) => capture.open_question).filter(Boolean),
+    unanswered_obligations: obligations,
+    missing_roles: [],
+    missing_slots: [],
+    role_states: roleStates,
+    authoritative_decisions: [
+      {
+        id: 'XD-101',
+        title: 'Alpha rollout authority record',
+        status: 'accepted',
+        href: 'https://example.com/decisions/XD-101',
+        reference: 'fixture-ref-101',
+      },
+    ],
+    linked_outcomes: [
+      {
+        id: 'OUT-101',
+        title: 'Alpha rollout outcome',
+        status: 'tracking',
+        category: 'Implementation outcome',
+        href: 'https://example.com/outcomes/OUT-101',
+      },
+    ],
+    implementation_outcomes: [
+      {
+        id: 'OUT-102',
+        title: 'Rollback test experiment',
+        status: 'planned',
+        category: 'Experiment outcome',
+      },
+    ],
+    experiment_outcomes: [],
+    post_synthesis_changes: hasDelta,
+    late_corrections: lateCorrections,
+    cursor: {
+      status: typeof since === 'number' ? 'caught-up' : 'current',
+      action: typeof since === 'number' ? 'catchup' : 'refresh',
+      requested_checkpoint: typeof since === 'number' ? since : null,
+      effective_checkpoint: typeof since === 'number' ? since : null,
+      revision: payload.revision ?? null,
+      stale: false,
+      recovered: false,
+    },
+    cursor_status: typeof since === 'number' ? 'caught-up' : 'current',
+    state_hash: `hash-${payload.issue_id}`,
+    zero_inference: true,
+    read_only: false,
+    live_chat_enabled: true,
+    session_id: 'ses_fixture_forum_must_not_render',
+    root_ref: 'fixture-forum-root-ref-must-not-render',
+    transcript: 'transcript-fixture-forum-must-not-render',
+    locator: '/var/fixture/forum-private',
+    ...(isClosed ? { decision_status: 'settled', claim: 'decided unanimous consensus' } : {}),
+  }
+}
 const strategyDestinationTopic = (id, since) => {
   if (!strategyDestinationFixture.on || strategyDestinationFixture.topicMode === 'unavailable') {
     return { available: false, reason: 'helper_unavailable', observed_at: STRATEGY_DEST_OBSERVED_AT }
@@ -3742,6 +4059,7 @@ const strategyDestinationTopic = (id, since) => {
     payload.new_captures = []
     payload.new_syntheses = []
   }
+  payload.forum = strategyDestForumFor(payload, since)
   return payload
 }
 /** The board as served right now: the base board with any switched-on fixture applied. */
@@ -4255,7 +4573,10 @@ function configureWorkspaceFixture() {
       shortcut: 'g 8',
       order: 3,
       groups: [],
-      panels: [{ id: 'ops-overview', kind: 'strategy-overview', title: 'Ops Overview', target: '', group: '', order: 0 }],
+      panels: [
+        { id: 'ops-overview', kind: 'strategy-overview', title: 'Ops Overview', target: '', group: '', order: 0 },
+        { id: 'ops-discussions', kind: 'strategy-discussions', title: 'Ops Discussions', target: '', group: '', order: 1 },
+      ],
     },
     'research-lab': {
       id: 'research-lab',
