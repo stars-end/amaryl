@@ -1,8 +1,12 @@
 import type { StrategyOverviewResponse } from '../../types'
 import {
   buildStrategyOverview,
+  type StrategyCollaboratorView,
+  type StrategyConversationView,
+  type StrategyObligationView,
   type StrategyObservedFieldName,
   type StrategyParticipantView,
+  type StrategyPositionView,
 } from './strategyModel'
 
 const OBSERVED_FIELDS: StrategyObservedFieldName[] = ['harness', 'model', 'version', 'binding']
@@ -114,6 +118,236 @@ function ParticipantCard({ participant }: { participant: StrategyParticipantView
   )
 }
 
+function conversationLine(conversation: StrategyConversationView): string {
+  const parts = [
+    conversation.label,
+    conversation.state || conversation.status,
+    conversation.actor ? `actor ${conversation.actor}` : '',
+    conversation.at || '',
+    conversation.isCurrent ? 'current' : '',
+    conversation.isFork ? 'fork' : '',
+    conversation.replacedBy ? `replaced by ${conversation.replacedBy}` : '',
+    conversation.closedByLeft ? `closed by left ${conversation.closedByLeft}` : '',
+    conversation.successor ? `successor ${conversation.successor}` : '',
+  ].filter(Boolean)
+  return parts.join(' · ') || 'Conversation recorded'
+}
+
+function positionLine(position: StrategyPositionView): string {
+  const parts = [
+    position.positionLabel,
+    position.takeLabel,
+    position.role ? `role ${position.role}` : '',
+    position.targetTitle || position.target || '',
+    position.summary,
+    position.openQuestion ? `open question: ${position.openQuestion}` : '',
+    position.callForEvidence ? `call for evidence: ${position.callForEvidence}` : '',
+    position.uncertainty ? `uncertainty: ${position.uncertainty}` : '',
+    position.founderDirection ? `founder direction: ${position.founderDirection}` : '',
+    position.provenance.label,
+    position.roundKey ? `round ${position.roundKey}` : '',
+    position.at || '',
+  ].filter(Boolean)
+  return parts.join(' · ') || 'Position recorded'
+}
+
+function obligationLine(obligation: StrategyObligationView): string {
+  const owner = [obligation.owner, obligation.role, obligation.participant, obligation.slot, obligation.agent]
+    .filter((value, index, list) => !!value && list.indexOf(value) === index)
+    .join(' / ')
+  const parts = [
+    owner || 'Unassigned role',
+    obligation.topic || obligation.topicAlias,
+    obligation.kind || obligation.state || obligation.status,
+    obligation.text || obligation.summary || obligation.question,
+    obligation.responseStatus ? `response ${obligation.responseStatus}` : '',
+    obligation.deadline ? `due ${obligation.deadline}` : '',
+    obligation.lateResponse ? `late response: ${obligation.lateResponse}` : '',
+    obligation.outstanding || obligation.missing ? 'reply outstanding' : '',
+    obligation.answered ? 'answered' : '',
+    obligation.late ? 'late' : '',
+    obligation.cancelled ? 'cancelled' : '',
+    obligation.expired ? 'expired' : '',
+    obligation.declined ? 'declined' : '',
+    obligation.partial ? 'partial' : '',
+  ].filter(Boolean)
+  return parts.join(' · ')
+}
+
+function CollaboratorCard({ collaborator }: { collaborator: StrategyCollaboratorView }) {
+  const history = collaborator.replacedConversations.length
+    ? collaborator.replacedConversations
+    : collaborator.conversationHistory
+  return (
+    <article
+      data-testid="strategy-collaborator"
+      data-role={collaborator.role}
+      data-capability={collaborator.capability}
+      data-available={collaborator.available ? 'true' : 'false'}
+      data-state={collaborator.state}
+      data-live-chat="false"
+      className="flex min-w-0 flex-col gap-2.5 rounded-lg border border-border bg-card p-3"
+    >
+      <header className="flex flex-wrap items-start justify-between gap-2">
+        <div className="min-w-0">
+          <h3 data-testid="strategy-collaborator-display" className="truncate text-[13px] font-semibold text-foreground">
+            {collaborator.display}
+          </h3>
+          <p data-testid="strategy-collaborator-role" className="truncate font-mono text-[11px] text-muted-foreground">
+            {collaborator.role || 'Unknown role'}
+            {collaborator.slot ? ` · slot ${collaborator.slot}` : ''}
+            {collaborator.agent ? ` · agent ${collaborator.agent}` : ''}
+            {collaborator.harness ? ` · harness ${collaborator.harness}` : ''}
+          </p>
+        </div>
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+          <StateChip state={collaborator.state} label={collaborator.stateLabel} testId="strategy-collaborator-state" />
+          <span
+            data-testid="strategy-collaborator-capability"
+            data-capability={collaborator.capability}
+            className="inline-flex shrink-0 items-center rounded-sm border border-border bg-background px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-foreground"
+          >
+            {collaborator.capabilityLabel}
+          </span>
+        </div>
+      </header>
+
+      <p data-testid="strategy-collaborator-live-chat" className="text-[11px] text-muted-foreground">
+        Live chat: not hosted in Amaryl · read-only collaborator history.
+      </p>
+      {collaborator.capabilityReason ? (
+        <p data-testid="strategy-collaborator-capability-reason" className="break-words text-[11px] text-muted-foreground">
+          {collaborator.capabilityReason}
+        </p>
+      ) : null}
+
+      <section
+        data-testid="strategy-collaborator-handoff"
+        data-capability={collaborator.capability}
+        className="min-w-0 rounded-md border border-border bg-background p-2.5 text-[11px]"
+      >
+        <h4 className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+          Native handoff
+        </h4>
+        <p data-testid="strategy-collaborator-handoff-label" className="text-foreground">
+          {collaborator.handoff.label}
+        </p>
+        <p data-testid="strategy-collaborator-handoff-instructions" className="mt-0.5 break-words text-muted-foreground">
+          {collaborator.handoff.instructions}
+        </p>
+      </section>
+
+      <section className="min-w-0 rounded-md border border-border bg-background p-2.5 text-[11px]">
+        <h4 className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+          Current conversation
+        </h4>
+        {collaborator.currentConversation ? (
+          <p data-testid="strategy-collaborator-current-conversation" className="break-words text-foreground">
+            {conversationLine(collaborator.currentConversation)}
+          </p>
+        ) : (
+          <p data-testid="strategy-collaborator-current-conversation" className="text-muted-foreground">
+            No current conversation recorded.
+          </p>
+        )}
+        <h4 className="mb-1 mt-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+          Conversation history
+        </h4>
+        {history.length ? (
+          <ul data-testid="strategy-collaborator-history" className="flex flex-col gap-1">
+            {history.map((conversation, index) => (
+              <li
+                key={`${conversation.key || conversation.label}-${index}`}
+                data-testid="strategy-collaborator-history-item"
+                className="break-words text-foreground"
+              >
+                {conversationLine(conversation)}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p data-testid="strategy-collaborator-history" className="text-muted-foreground">
+            No replaced conversations recorded.
+          </p>
+        )}
+        {collaborator.historyCount || collaborator.replacedCount ? (
+          <p data-testid="strategy-collaborator-history-count" className="mt-1 text-muted-foreground">
+            {collaborator.historyCount} conversation(s) recorded · {collaborator.replacedCount} replaced
+          </p>
+        ) : null}
+      </section>
+
+      <div className="grid min-w-0 gap-2 sm:grid-cols-2">
+        <section className="min-w-0 rounded-md border border-border bg-background p-2.5 text-[11px]">
+          <h4 className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Positions</h4>
+          {collaborator.positions.length ? (
+            <ul data-testid="strategy-collaborator-positions" className="flex flex-col gap-1">
+              {collaborator.positions.map((position, index) => (
+                <li
+                  key={`${position.roundKey}-${position.at}-${index}`}
+                  data-testid="strategy-collaborator-position"
+                  data-position={position.position}
+                  className="break-words text-foreground"
+                >
+                  {positionLine(position)}
+                  {position.evidence.length ? (
+                    <span className="text-muted-foreground"> · evidence: {position.evidence.join('; ')}</span>
+                  ) : null}
+                  {position.authorityReferences.length ? (
+                    <span className="text-muted-foreground">
+                      {' '}
+                      · authority: {position.authorityReferences.join('; ')}
+                    </span>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p data-testid="strategy-collaborator-positions" className="text-muted-foreground">
+              No positions recorded.
+            </p>
+          )}
+        </section>
+        <section className="min-w-0 rounded-md border border-border bg-background p-2.5 text-[11px]">
+          <h4 className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+            Open obligations and questions
+          </h4>
+          {collaborator.openObligations.length ? (
+            <ul data-testid="strategy-collaborator-obligations" className="flex flex-col gap-1">
+              {collaborator.openObligations.map((obligation, index) => (
+                <li
+                  key={`${obligation.owner}-${obligation.topic}-${index}`}
+                  data-testid="strategy-collaborator-obligation"
+                  className="break-words text-foreground"
+                >
+                  {obligationLine(obligation)}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p data-testid="strategy-collaborator-obligations" className="text-muted-foreground">
+              No open obligations recorded.
+            </p>
+          )}
+          {collaborator.openQuestions.length ? (
+            <ul data-testid="strategy-collaborator-questions" className="mt-1.5 list-disc space-y-0.5 pl-4 text-foreground">
+              {collaborator.openQuestions.map((question, index) => (
+                <li key={`${question}-${index}`} className="break-words">
+                  {question}
+                </li>
+              ))}
+            </ul>
+          ) : null}
+          {collaborator.evidence.length ? (
+            <p data-testid="strategy-collaborator-evidence" className="mt-1.5 break-words text-muted-foreground">
+              Evidence: {collaborator.evidence.join('; ')}
+            </p>
+          ) : null}
+        </section>
+      </div>
+    </article>
+  )
+}
 export function StrategyOverview({ data }: { data: StrategyOverviewResponse }) {
   const view = buildStrategyOverview(data)
   return (
@@ -228,6 +462,22 @@ export function StrategyOverview({ data }: { data: StrategyOverviewResponse }) {
           ))}
         </div>
       </section>
+
+      {view.collaborators.length ? (
+        <section data-testid="strategy-collaborators" aria-label="Collaborators" className="flex min-w-0 flex-col gap-2.5">
+          <header className="flex flex-wrap items-baseline justify-between gap-2">
+            <h2 className="text-[13px] font-semibold tracking-tight text-foreground">Collaborators</h2>
+            <p className="text-[11px] text-muted-foreground">
+              Read-only collaborator history and explicit capability. No managed live chat; continue in the native app.
+            </p>
+          </header>
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2 min-wide:grid-cols-3">
+            {view.collaborators.map((collaborator) => (
+              <CollaboratorCard key={collaborator.role || collaborator.display} collaborator={collaborator} />
+            ))}
+          </div>
+        </section>
+      ) : null}
     </div>
   )
 }

@@ -1,12 +1,16 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import type { Route, StrategySection } from '../app/route'
-import { getStrategyOverview } from '../api'
 import { StrategyOverview } from '../components/strategy/StrategyOverview'
 import { StrategyDiscussions } from '../components/strategy/StrategyDiscussions'
 import { StrategyTopicReader } from '../components/strategy/StrategyTopicReader'
 import { StrategyDecisions } from '../components/strategy/StrategyDecisions'
 import { StrategyResearch } from '../components/strategy/StrategyResearch'
 import { parseStrategyHashQuery, resolveStrategyCheckpoint } from '../components/strategy/strategyModel'
+import {
+  STRATEGY_OVERVIEW_KEY,
+  useStrategyResource,
+} from '../components/strategy/strategyReadCache'
+import { getStrategyOverview } from '../api'
 import type { StrategyOverviewResponse } from '../types'
 
 const SECTIONS: Array<{ id: StrategySection; label: string }> = [
@@ -51,15 +55,20 @@ function updateStrategyHash(mutate: (params: URLSearchParams) => void, mode: 'pu
 
 export function StrategyView({ section, topicId, onNavigate }: Props) {
   const activeSection: StrategySection = section || 'overview'
-  const [data, setData] = useState<StrategyOverviewResponse | null>(null)
-  const [loading, setLoading] = useState(activeSection === 'overview' || activeSection === 'discussions')
-  const [error, setError] = useState<string | null>(null)
   const [tick, setTick] = useState(0)
   const [checkpoints, setCheckpoints] = useState<Record<string, number | null>>({})
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([])
   const [hash, setHash] = useState(() => (typeof window !== 'undefined' ? window.location.hash : ''))
   const hashQuery = parseStrategyHashQuery(hash)
   const needsOverview = activeSection === 'overview' || (activeSection === 'discussions' && !topicId)
+  const overviewResource = useStrategyResource<StrategyOverviewResponse>(
+    needsOverview ? STRATEGY_OVERVIEW_KEY : null,
+    getStrategyOverview,
+    `${activeSection}:${topicId ?? ''}:${tick}`,
+  )
+  const data = overviewResource.data
+  const error = overviewResource.error
+  const loading = overviewResource.loading
 
   const setCheckpoint = (targetTopicId: string, revision: number | null) => {
     if (revision == null) {
@@ -99,33 +108,6 @@ export function StrategyView({ section, topicId, onNavigate }: Props) {
   useEffect(() => {
     setHash(window.location.hash)
   }, [activeSection, topicId])
-
-  useEffect(() => {
-    if (!needsOverview) {
-      setData(null)
-      setError(null)
-      setLoading(false)
-      return
-    }
-    let cancelled = false
-    setData(null)
-    setError(null)
-    setLoading(true)
-    getStrategyOverview()
-      .then((response) => {
-        if (cancelled) return
-        setData(response)
-        setLoading(false)
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return
-        setError(err instanceof Error && err.message ? err.message : 'Could not load strategy overview.')
-        setLoading(false)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [needsOverview, activeSection, topicId, tick])
 
   const goSection = (next: StrategySection) => {
     if (next === activeSection) return

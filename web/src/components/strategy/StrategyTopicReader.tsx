@@ -1,12 +1,14 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
-import { getStrategyIndex, getStrategyTopic } from '../../api'
-import type { StrategyIndexResponse, StrategyTopicResponse } from '../../types'
+import { getStrategyIndex } from '../../api'
+import type { StrategyIndexResponse } from '../../types'
+import { useStrategyTopicResource } from './strategyReadCache'
 import {
   buildStrategyDecisions,
   buildStrategyTopic,
   captureIdentityLabel,
   strategyTakeLabel,
   type StrategyCaptureView,
+  type StrategyForumView,
   type StrategySynthesisView,
   type StrategyTopicView,
 } from './strategyModel'
@@ -248,6 +250,330 @@ function uniqueCaptures(topic: StrategyTopicView): StrategyCaptureView[] {
   })
 }
 
+function ForumReadback({ forum }: { forum: StrategyForumView }) {
+  if (!forum.available) {
+    return (
+      <section
+        data-testid="strategy-topic-forum"
+        data-available="false"
+        aria-label="Forum readback"
+        className="min-w-0 rounded-lg border border-border bg-card p-3"
+      >
+        <h3 className="mb-1 text-[12px] font-semibold tracking-tight text-foreground">Forum readback</h3>
+        <p data-testid="strategy-topic-forum-unavailable" className="text-[11px] text-muted-foreground">
+          Forum readback is unavailable right now. Nothing is synthesized to fill the space.
+        </p>
+        {forum.reason ? (
+          <p data-testid="strategy-topic-forum-reason" className="mt-0.5 text-[11px] text-muted-foreground">
+            {unavailableCopy(forum.reason)}
+          </p>
+        ) : null}
+      </section>
+    )
+  }
+  const checkpoint = forum.explicitCheckpoint
+  const changesHeading = checkpoint != null ? `Changes since checkpoint ${checkpoint}` : 'Recent changes'
+  const showChanges = forum.hasChangesSinceCheckpoint || checkpoint != null
+  return (
+    <section
+      data-testid="strategy-topic-forum"
+      data-available="true"
+      data-read-only="true"
+      data-checkpoint={forum.checkpoint != null ? String(forum.checkpoint) : ''}
+      aria-label="Forum readback"
+      className="flex min-w-0 flex-col gap-2.5 rounded-lg border border-border bg-card p-3"
+    >
+      <header className="flex flex-wrap items-baseline justify-between gap-2">
+        <h3 className="text-[12px] font-semibold tracking-tight text-foreground">Forum readback</h3>
+        <p data-testid="strategy-topic-forum-readonly" className="text-[11px] text-muted-foreground">
+          Read-only projection · no live chat · no dispatch
+        </p>
+      </header>
+
+      {forum.originalQuestion ? (
+        <div className="min-w-0">
+          <h4 className="mb-0.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+            Original question
+          </h4>
+          <p data-testid="strategy-topic-forum-question" className="break-words text-[11px] text-foreground">
+            {forum.originalQuestion}
+          </p>
+        </div>
+      ) : null}
+
+      {forum.currentSynthesis ? (
+        <div data-testid="strategy-topic-forum-synthesis-wrap" className="min-w-0">
+          <SynthesisCard synthesis={forum.currentSynthesis} title="Forum synthesis" testId="strategy-topic-forum-synthesis" />
+          {forum.throughRevision != null ? (
+            <p data-testid="strategy-topic-forum-through" className="mt-1 text-[11px] text-muted-foreground">
+              Through revision {forum.throughRevision}
+            </p>
+          ) : null}
+        </div>
+      ) : (
+        <p data-testid="strategy-topic-forum-synthesis" className="text-[11px] text-muted-foreground">
+          No forum synthesis recorded.
+        </p>
+      )}
+
+      {showChanges ? (
+        <div
+          data-testid="strategy-topic-forum-changes"
+          data-has-changes={forum.hasChangesSinceCheckpoint ? 'true' : 'false'}
+          className="rounded-md border border-border bg-background p-2.5"
+        >
+          <h4 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{changesHeading}</h4>
+          {forum.hasChangesSinceCheckpoint ? (
+            <>
+              {forum.revisionsSinceCheckpoint.length ? (
+                <ul data-testid="strategy-topic-forum-changed-revisions" className="mt-1 list-disc space-y-0.5 pl-4 text-[11px] text-foreground">
+                  {forum.revisionsSinceCheckpoint.map((item, index) => (
+                    <li key={`fr-${index}`} className="break-words">
+                      {item}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+              {forum.capturesSinceCheckpoint.length ? (
+                <ul data-testid="strategy-topic-forum-changed-captures" className="mt-1.5 flex flex-col gap-1">
+                  {forum.capturesSinceCheckpoint.map((capture, index) => (
+                    <li key={`fc-${capture.key || index}`} className="break-words text-[11px] text-foreground">
+                      <span className="font-medium">{captureIdentityLabel(capture)}</span>
+                      {` · ${capture.takeLabel} · ${capture.provenance.label} · ${capture.positionLabel}: ${capture.summary}`}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+              {forum.synthesesSinceCheckpoint.length ? (
+                <ul data-testid="strategy-topic-forum-changed-syntheses" className="mt-1.5 flex flex-col gap-1">
+                  {forum.synthesesSinceCheckpoint.map((entry, index) => (
+                    <li key={`fs-${entry.key || index}`} className="break-words text-[11px] text-foreground">
+                      Synthesis updated: {entry.summary || entry.warning}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+              {forum.postSynthesisChanges ? (
+                <p data-testid="strategy-topic-forum-post-synthesis" className="mt-1.5 text-[11px] text-foreground">
+                  Post-synthesis changes recorded after the current synthesis.
+                </p>
+              ) : null}
+              {forum.lateCorrections.length ? (
+                <ul data-testid="strategy-topic-forum-late-corrections" className="mt-1.5 flex flex-col gap-1">
+                  {forum.lateCorrections.map((item, index) => (
+                    <li
+                      key={`fl-${item.key || index}`}
+                      data-testid="strategy-topic-forum-late-correction"
+                      className="break-words text-[11px] text-foreground"
+                    >
+                      Late correction
+                      {item.source ? ` · ${item.source}` : ''}
+                      {item.role ? ` · role ${item.role}` : ''}
+                      {`: ${item.text}`}
+                      {item.reason ? ` (${item.reason})` : ''}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </>
+          ) : (
+            <p className="mt-0.5 text-[11px] text-muted-foreground">No changes recorded since the checkpoint.</p>
+          )}
+        </div>
+      ) : null}
+
+      <div className="grid min-w-0 gap-2.5 sm:grid-cols-2">
+        <section className="min-w-0 rounded-md border border-border bg-background p-2.5">
+          <h4 className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+            Dissent and negative observations
+          </h4>
+          {forum.dissent.length ? (
+            <ul data-testid="strategy-topic-forum-dissent" className="flex flex-col gap-1">
+              {forum.dissent.map((item, index) => (
+                <li key={`fd-${index}`} className="break-words text-[11px] text-foreground">
+                  <span className="font-medium">{item.positionLabel}</span>
+                  {[item.display, item.role, item.actor].filter(Boolean).length
+                    ? ` · ${[item.display, item.role, item.actor].filter(Boolean).join(' / ')}`
+                    : ''}
+                  {item.takeLabel ? ` · ${item.takeLabel}` : ''}
+                  {`: ${item.text}`}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p data-testid="strategy-topic-forum-dissent" className="text-[11px] text-muted-foreground">
+              No dissent recorded.
+            </p>
+          )}
+        </section>
+
+        <section className="min-w-0 rounded-md border border-border bg-background p-2.5">
+          <h4 className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+            Calls for evidence
+          </h4>
+          {forum.callsForEvidence.length ? (
+            <ul data-testid="strategy-topic-forum-evidence-calls" className="list-disc space-y-0.5 pl-4 text-[11px] text-foreground">
+              {forum.callsForEvidence.map((item, index) => (
+                <li key={`fe-${index}`} className="break-words">
+                  {item}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p data-testid="strategy-topic-forum-evidence-calls" className="text-[11px] text-muted-foreground">
+              No calls for evidence recorded.
+            </p>
+          )}
+        </section>
+      </div>
+
+      <section className="min-w-0 rounded-md border border-border bg-background p-2.5">
+        <h4 className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+          Who still owes a reply
+        </h4>
+        {forum.unansweredObligations.length ? (
+          <ul data-testid="strategy-topic-forum-obligations" className="flex flex-col gap-1">
+            {forum.unansweredObligations.map((obligation, index) => (
+              <li
+                key={`fo-${obligation.owner}-${obligation.topic}-${index}`}
+                data-testid="strategy-topic-forum-obligation"
+                className="break-words text-[11px] text-foreground"
+              >
+                <span className="font-medium">
+                  {obligation.owner || obligation.role || obligation.participant || obligation.slot || 'Unassigned role'}
+                </span>
+                {obligation.topic || obligation.topicAlias ? ` · ${obligation.topic || obligation.topicAlias}` : ''}
+                {obligation.kind || obligation.state || obligation.status
+                  ? ` · ${obligation.kind || obligation.state || obligation.status}`
+                  : ''}
+                {`: ${obligation.text || obligation.summary || obligation.question || 'Reply outstanding'}`}
+                {obligation.deadline ? ` · due ${obligation.deadline}` : ''}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p data-testid="strategy-topic-forum-obligations" className="text-[11px] text-muted-foreground">
+            No outstanding replies recorded.
+          </p>
+        )}
+        {forum.missingRoles.length || forum.missingSlots.length ? (
+          <p data-testid="strategy-topic-forum-missing" className="mt-1.5 break-words text-[11px] text-muted-foreground">
+            {joinParts([
+              forum.missingRoles.length ? `Missing roles: ${forum.missingRoles.join(', ')}` : '',
+              forum.missingSlots.length ? `Missing slots: ${forum.missingSlots.join(', ')}` : '',
+            ])}
+          </p>
+        ) : null}
+        {forum.roleStates.length ? (
+          <ul data-testid="strategy-topic-forum-roles" className="mt-1.5 flex flex-col gap-1">
+            {forum.roleStates.map((role, index) => (
+              <li
+                key={`frl-${role.role || role.identity}-${index}`}
+                data-testid="strategy-topic-forum-role"
+                data-role={role.role || role.identity}
+                className="break-words text-[11px] text-foreground"
+              >
+                {joinParts([
+                  role.identity,
+                  role.state,
+                  role.owedReply || role.outstanding ? 'reply owed' : '',
+                  role.joinedNoAnswer ? 'joined without a reply' : '',
+                  role.membershipText,
+                ])}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+      </section>
+
+      <div className="grid min-w-0 gap-2.5 sm:grid-cols-2">
+        <section className="min-w-0 rounded-md border border-border bg-background p-2.5">
+          <h4 className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+            Authority references
+          </h4>
+          {forum.authorityRefs.length ? (
+            <ul data-testid="strategy-topic-forum-authority" className="flex flex-col gap-1">
+              {forum.authorityRefs.map((ref, index) => (
+                <li
+                  key={`fa-${ref.id || ref.text}-${index}`}
+                  data-testid="strategy-topic-forum-authority-item"
+                  className="break-words text-[11px] text-foreground"
+                >
+                  {ref.href ? (
+                    <a
+                      href={ref.href}
+                      target="_blank"
+                      rel="noreferrer noopener"
+                      className="underline underline-offset-2 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                    >
+                      {ref.text}
+                    </a>
+                  ) : (
+                    <span>{ref.text}</span>
+                  )}
+                  {ref.reference && ref.reference !== ref.text ? (
+                    <span className="text-muted-foreground"> · {ref.reference}</span>
+                  ) : null}
+                  {ref.status ? <span className="text-muted-foreground"> · {ref.status}</span> : null}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p data-testid="strategy-topic-forum-authority" className="text-[11px] text-muted-foreground">
+              No authority references recorded.
+            </p>
+          )}
+        </section>
+
+        <section className="min-w-0 rounded-md border border-border bg-background p-2.5">
+          <h4 className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Outcomes</h4>
+          {forum.outcomes.length ? (
+            <ul data-testid="strategy-topic-forum-outcomes" className="flex flex-col gap-1">
+              {forum.outcomes.map((outcome, index) => (
+                <li
+                  key={`fout-${outcome.id || outcome.text}-${index}`}
+                  data-testid="strategy-topic-forum-outcome"
+                  className="break-words text-[11px] text-foreground"
+                >
+                  {outcome.href ? (
+                    <a
+                      href={outcome.href}
+                      target="_blank"
+                      rel="noreferrer noopener"
+                      className="underline underline-offset-2 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                    >
+                      {outcome.text}
+                    </a>
+                  ) : (
+                    <span>{outcome.text}</span>
+                  )}
+                  {outcome.category ? <span className="text-muted-foreground"> · {outcome.category}</span> : null}
+                  {outcome.status ? <span className="text-muted-foreground"> · {outcome.status}</span> : null}
+                  {outcome.outcome && outcome.outcome !== outcome.text ? (
+                    <span className="text-muted-foreground"> · {outcome.outcome}</span>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p data-testid="strategy-topic-forum-outcomes" className="text-[11px] text-muted-foreground">
+              No linked outcomes recorded.
+            </p>
+          )}
+        </section>
+      </div>
+
+      <p data-testid="strategy-topic-forum-cursor" className="break-words text-[11px] text-muted-foreground">
+        {joinParts([
+          forum.cursorLabel ? `Cursor: ${forum.cursorLabel}` : '',
+          !forum.cursorLabel && forum.cursorStatus ? `Cursor: ${forum.cursorStatus}` : '',
+          forum.stateHash ? `State hash: ${forum.stateHash}` : '',
+          forum.observedAt ? `Observed ${forum.observedAt}` : '',
+        ]) || 'Cursor and state hash not reported.'}
+      </p>
+    </section>
+  )
+}
 export interface StrategyTopicReaderViewProps {
   topic: StrategyTopicView
   index: StrategyIndexResponse | null
@@ -497,6 +823,7 @@ export function StrategyTopicReaderView({
                 No synthesis yet. Nothing is synthesized to fill the space.
               </section>
             )}
+            <ForumReadback forum={topic.forum} />
             <section aria-label="Subsequent contributions" className="flex min-w-0 flex-col gap-2">
               <h3 className="text-[12px] font-semibold tracking-tight text-foreground">Subsequent contributions</h3>
               <div data-testid="strategy-topic-later" className="flex min-w-0 flex-col gap-2">
@@ -850,33 +1177,15 @@ export function StrategyTopicReaderView({
 }
 
 export function StrategyTopicReader({ topicId, checkpoint, onSetCheckpoint, onBack }: ReaderProps) {
-  const [data, setData] = useState<StrategyTopicResponse | null>(null)
   const [index, setIndex] = useState<StrategyIndexResponse | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
   const [tick, setTick] = useState(0)
-  const loadedTopicRef = useRef<string | null>(null)
+  const topicResource = useStrategyTopicResource(topicId, checkpoint, tick)
+  const data = topicResource.data
+  const loading = topicResource.loading
+  const error = topicResource.error
 
   useEffect(() => {
     let cancelled = false
-    if (loadedTopicRef.current !== topicId) {
-      loadedTopicRef.current = topicId
-      setData(null)
-      setIndex(null)
-    }
-    setLoading(true)
-    setError(null)
-    getStrategyTopic(topicId, checkpoint != null ? checkpoint : undefined)
-      .then((response) => {
-        if (cancelled) return
-        setData(response)
-        setLoading(false)
-      })
-      .catch((err: unknown) => {
-        if (cancelled) return
-        setError(err instanceof Error && err.message ? err.message : 'Could not load strategy topic.')
-        setLoading(false)
-      })
     getStrategyIndex()
       .then((response) => {
         if (cancelled) return

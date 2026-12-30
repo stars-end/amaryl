@@ -8,15 +8,28 @@ import {
   buildStrategyCompare,
   buildStrategyDecisions,
   buildStrategyDiscussions,
+  buildStrategyForum,
+  buildStrategyOverview,
   buildStrategyTopic,
   captureIdentityLabel,
   filterStrategyDiscussions,
   normalizeDomainKey,
   parseStrategyHashQuery,
   resolveStrategyCheckpoint,
+  strategyCapabilityLabel,
   strategyDiscussionFacets,
   strategyTakeLabel,
 } from '../src/components/strategy/strategyModel.ts'
+import {
+  STRATEGY_OVERVIEW_KEY,
+  acquireStrategyResource,
+  refreshStrategyResource,
+  releaseStrategyResource,
+  resetStrategyReadCache,
+  strategyResourceSnapshot,
+  strategyTopicResourceKey,
+  subscribeStrategyResource,
+} from '../src/components/strategy/strategyReadCache.ts'
 import type { StrategyIndexResponse, StrategyOverviewResponse, StrategyTopicResponse } from '../src/types.ts'
 import { loadTsx } from './helpers/loadTsx.ts'
 
@@ -28,6 +41,9 @@ const { StrategyTopicReaderView } = (await loadTsx('src/components/strategy/Stra
 }
 const { StrategyCompare } = (await loadTsx('src/components/strategy/StrategyCompare.tsx')) as {
   StrategyCompare: (props: Record<string, unknown>) => unknown
+}
+const { StrategyOverview } = (await loadTsx('src/components/strategy/StrategyOverview.tsx')) as {
+  StrategyOverview: (props: Record<string, unknown>) => unknown
 }
 
 const AT = '2030-06-01T00:00:00.000Z'
@@ -1066,5 +1082,605 @@ describe('strategy discussions and reader markup', () => {
     assert.match(html, /data-testid="strategy-compare-convergence"/)
     assert.match(html, /data-testid="strategy-compare-missing-list"/)
     assert.ok(!/\b(settled|unanimous|consensus)\b/i.test(html))
+  })
+})
+
+function collaboratorFixture(extra: Record<string, unknown> = {}) {
+  return {
+    role: 'role-alpha',
+    display: 'Alpha Lead',
+    slot: 'alpha',
+    agent: 'agent-alpha',
+    harness: 'harness-alpha',
+    available: true,
+    capability: 'board-only',
+    capability_reason: null,
+    state: 'bound',
+    handoff: {
+      label: 'Continue in native Desktop app',
+      instructions:
+        'Read-only here. Continue this strategy conversation in your native Desktop app through the Beads strategy forum.',
+    },
+    current_conversation: {
+      conversation_key: 'conv-alpha-current',
+      app: 'Desktop',
+      profile: 'profile-alpha',
+      alias: 'alias-alpha',
+      state: 'active',
+      status: 'open',
+      actor: 'actor-alpha',
+      created_at: AT,
+      binding_revision: 3,
+      comment_revision: 2,
+      is_current: true,
+    },
+    conversation_history: [
+      {
+        conversation_key: 'conv-alpha-old',
+        app: 'Desktop',
+        profile: 'profile-alpha',
+        alias: 'alias-alpha-old',
+        state: 'replaced',
+        status: 'closed',
+        is_fork: true,
+        replaced_by: { app: 'Desktop', profile: 'profile-alpha', alias: 'alias-alpha' },
+      },
+    ],
+    replaced_conversations: [
+      {
+        conversation_key: 'conv-alpha-old',
+        app: 'Desktop',
+        profile: 'profile-alpha',
+        alias: 'alias-alpha-old',
+        state: 'replaced',
+        status: 'closed',
+        is_fork: true,
+      },
+    ],
+    positions: [
+      {
+        target: 'fx-dest-topic-alpha',
+        target_title: 'Discussion topic for domain-alpha',
+        role: 'role-alpha',
+        summary: 'Alpha position on the rollout.',
+        open_question: 'Which constraint matters most?',
+        call_for_evidence: 'Rollback test evidence',
+        uncertainty: 'Cost range unverified',
+        position: 'agree',
+        take: 'first',
+        provenance: 'direct',
+        round_key: 'round-alpha-1',
+        created_at: AT,
+        evidence: ['Alpha evidence one'],
+        authority_references: ['XD-101'],
+      },
+    ],
+    evidence: ['Alpha collaborator evidence'],
+    open_obligations: [
+      {
+        role: 'role-beta',
+        topic: 'fx-dest-topic-alpha',
+        kind: 'reply',
+        summary: 'Beta still owes a follow-up.',
+        outstanding: true,
+        deadline: '2030-06-05',
+      },
+    ],
+    open_questions: ['Should the rollback path be tested?'],
+    history_count: 1,
+    replaced_count: 1,
+    ...extra,
+  }
+}
+
+function forumFixture(extra: Record<string, unknown> = {}) {
+  return {
+    available: true,
+    observed_at: AT,
+    schema: 'strategy-forum-projection-v1',
+    checkpoint: 3,
+    explicit_checkpoint: 3,
+    original_question: 'Should domain alpha roll out first?',
+    current_synthesis: synthesis('forum-syn', {
+      summary: 'Forum synthesis on the alpha rollout.',
+      through: 3,
+      revision: 2,
+      comment_revision: 3,
+    }),
+    through_revision: 3,
+    revisions_since_checkpoint: ['Revision 4 added beta follow-up.'],
+    captures_since_checkpoint: [
+      capture('forum-follow', 'role-beta', {
+        take: 'followup',
+        position: 'amend',
+        summary: 'Beta follow-up after checkpoint.',
+      }),
+    ],
+    syntheses_since_checkpoint: [
+      synthesis('forum-syn-2', { summary: 'Forum synthesis revised after checkpoint.', through: 4 }),
+    ],
+    dissent: [capture('forum-dissent', 'role-beta', { position: 'object', summary: 'Beta objects on cost grounds.' })],
+    calls_for_evidence: ['Rollback test evidence needed.'],
+    unanswered_obligations: [
+      {
+        role: 'role-beta',
+        topic: 'fx-dest-topic-alpha',
+        kind: 'reply',
+        summary: 'Beta still owes a reply on rollback cost.',
+        outstanding: true,
+        deadline: '2030-06-05',
+      },
+    ],
+    missing_roles: ['role-gamma'],
+    missing_slots: ['slot-gamma'],
+    role_states: [
+      {
+        role: 'role-alpha',
+        display: 'Alpha Lead',
+        state: 'bound',
+        joined: true,
+        has_reply: true,
+        membership: { state: 'joined', role: 'role-alpha', topic: 'fx-dest-topic-alpha', checkpoint: 3 },
+      },
+      {
+        role: 'role-beta',
+        display: 'Beta Lead',
+        state: 'bound',
+        joined: true,
+        joined_no_answer: true,
+        owed_reply: true,
+        outstanding: true,
+      },
+    ],
+    authoritative_decisions: [
+      {
+        id: 'XD-101',
+        title: 'Decision — domain alpha rollout',
+        status: 'accepted',
+        href: 'https://example.com/decisions/XD-101',
+        reference: 'XD-101',
+      },
+      { id: 'bad-link', title: 'Unsafe link reference', href: '#/strategy/fake', reference: 'bad' },
+    ],
+    linked_outcomes: [
+      {
+        id: 'OUT-1',
+        title: 'Rollout outcome',
+        status: 'tracking',
+        category: 'Implementation outcome',
+        href: 'https://example.com/outcomes/OUT-1',
+      },
+    ],
+    implementation_outcomes: [{ id: 'OUT-2', title: 'Rollback experiment', status: 'running' }],
+    experiment_outcomes: ['Experiment outcome text'],
+    post_synthesis_changes: true,
+    late_corrections: [
+      {
+        key: 'late-1',
+        source: 'comment',
+        role: 'role-beta',
+        summary: 'Late correction on rollback cost.',
+        reason: 'arrived after synthesis',
+        position: 'amend',
+        revision: 4,
+      },
+    ],
+    cursor: {
+      status: 'current',
+      action: 'refresh',
+      effective_checkpoint: 3,
+      revision: 4,
+      stale: false,
+      recovered: false,
+    },
+    cursor_status: 'current',
+    state_hash: 'hash-forum-fixture',
+    zero_inference: true,
+    ...extra,
+  }
+}
+
+describe('strategy forum and collaborator readback projection', () => {
+  it('projects the additive forum readback with authority references, outcomes, obligations and late corrections', () => {
+    const topic = buildStrategyTopic(topicResponse({ forum: forumFixture() }), { checkpoint: 3 })
+    const view = topic.forum
+    assert.equal(view.available, true)
+    assert.equal(view.schema, 'strategy-forum-projection-v1')
+    assert.equal(view.checkpoint, 3)
+    assert.equal(view.explicitCheckpoint, 3)
+    assert.equal(view.originalQuestion, 'Should domain alpha roll out first?')
+    assert.equal(view.currentSynthesis?.summary, 'Forum synthesis on the alpha rollout.')
+    assert.equal(view.throughRevision, 3)
+    assert.deepEqual(view.revisionsSinceCheckpoint, ['Revision 4 added beta follow-up.'])
+    assert.equal(view.capturesSinceCheckpoint.length, 1)
+    assert.equal(view.capturesSinceCheckpoint[0].summary, 'Beta follow-up after checkpoint.')
+    assert.equal(view.synthesesSinceCheckpoint.length, 1)
+    assert.equal(view.dissent.length, 1)
+    assert.equal(view.dissent[0].positionLabel, 'Object')
+    assert.deepEqual(view.callsForEvidence, ['Rollback test evidence needed.'])
+    assert.equal(view.unansweredObligations.length, 1)
+    assert.equal(view.unansweredObligations[0].owner, 'role-beta')
+    assert.equal(view.unansweredObligations[0].text, 'Beta still owes a reply on rollback cost.')
+    assert.deepEqual(view.missingRoles, ['role-gamma'])
+    assert.deepEqual(view.missingSlots, ['slot-gamma'])
+    assert.equal(view.roleStates.length, 2)
+    assert.equal(view.roleStates[1].owedReply, true)
+    assert.equal(view.authorityRefs.length, 2)
+    assert.equal(view.authorityRefs[0].href, 'https://example.com/decisions/XD-101')
+    assert.equal(view.authorityRefs[1].href, '')
+    assert.equal(view.outcomes.length, 3)
+    assert.ok(view.outcomes.some((item) => item.category === 'Implementation outcome'))
+    assert.equal(view.postSynthesisChanges, true)
+    assert.equal(view.lateCorrections.length, 1)
+    assert.equal(view.lateCorrections[0].text, 'Late correction on rollback cost.')
+    assert.match(view.cursorLabel, /current/)
+    assert.match(view.cursorLabel, /effective revision 3/)
+    assert.match(view.cursorLabel, /revision 4/)
+    assert.equal(view.cursorStatus, 'current')
+    assert.equal(view.stateHash, 'hash-forum-fixture')
+    assert.equal(view.readOnly, true)
+    assert.equal(view.nonDispatching, true)
+    assert.equal(view.zeroInference, true)
+    assert.equal(view.hasChangesSinceCheckpoint, true)
+    assert.equal(buildStrategyForum(forumFixture({ zero_inference: false })).zeroInference, false)
+  })
+
+  it('falls back to an unavailable forum projection without inferring capability or changes', () => {
+    const missing = buildStrategyTopic(topicResponse())
+    assert.equal(missing.forum.available, false)
+    assert.equal(missing.forum.hasChangesSinceCheckpoint, false)
+    assert.equal(missing.forum.readOnly, true)
+    assert.equal(missing.forum.nonDispatching, true)
+    const unavailable = buildStrategyForum({ available: false, reason: 'helper_failed' } as never)
+    assert.equal(unavailable.available, false)
+    assert.equal(unavailable.reason, 'helper_failed')
+    assert.equal(unavailable.readOnly, true)
+    assert.equal(unavailable.nonDispatching, true)
+  })
+
+  it('redacts sensitive locators and session-shaped text inside forum fields', () => {
+    const view = buildStrategyTopic(
+      topicResponse({
+        forum: forumFixture({
+          original_question: 'Question ses_fixture_forum_secret /var/fixture/forum-private',
+          state_hash: 'hash-ses_fixture_hash_must_not_render',
+        }),
+      }),
+    ).forum
+    assert.match(view.originalQuestion, /\[redacted-session\]/)
+    assert.match(view.originalQuestion, /\[redacted-path\]/)
+    assert.ok(!view.originalQuestion.includes('ses_fixture_forum_secret'))
+    assert.ok(!view.originalQuestion.includes('/var/fixture/forum-private'))
+    assert.ok(!view.stateHash.includes('ses_fixture_hash_must_not_render'))
+  })
+
+  it('projects collaborators with explicit capability, native handoff, history and no live chat', () => {
+    const raw = overview()
+    raw.collaborators = [
+      collaboratorFixture(),
+      collaboratorFixture({
+        role: 'role-beta',
+        display: 'Beta Lead',
+        capability: 'attach existing',
+        handoff: null,
+      }),
+      collaboratorFixture({
+        role: 'role-gamma',
+        display: 'Gamma Lead',
+        available: false,
+        capability: 'board-only',
+        capability_reason: 'helper_failed',
+        reason: 'helper_failed',
+        handoff: null,
+        current_conversation: null,
+        conversation_history: [],
+        replaced_conversations: [],
+        positions: [],
+        open_obligations: [],
+        open_questions: [],
+        evidence: [],
+      }),
+      collaboratorFixture({
+        role: 'role-delta',
+        display: 'Delta Lead',
+        capability: 'made-up-capability',
+        handoff: null,
+      }),
+    ] as never
+    const view = buildStrategyOverview(raw)
+    assert.equal(view.collaborators.length, 4)
+    const [alpha, beta, gamma, delta] = view.collaborators
+    assert.equal(alpha.capability, 'board-only')
+    assert.equal(alpha.capabilityLabel, 'Board-only')
+    assert.equal(alpha.liveChatEnabled, false)
+    assert.equal(alpha.handoff.label, 'Continue in native Desktop app')
+    assert.equal(alpha.currentConversation?.label, 'Desktop · profile-alpha · alias-alpha')
+    assert.equal(alpha.currentConversation?.isCurrent, true)
+    assert.equal(alpha.replacedConversations.length, 1)
+    assert.equal(alpha.positions.length, 1)
+    assert.equal(alpha.positions[0].positionLabel, 'Agree')
+    assert.equal(alpha.positions[0].takeLabel, 'First pass (independent)')
+    assert.deepEqual(alpha.positions[0].authorityReferences, ['XD-101'])
+    assert.equal(alpha.openObligations.length, 1)
+    assert.equal(alpha.openObligations[0].owner, 'role-beta')
+    assert.deepEqual(alpha.openQuestions, ['Should the rollback path be tested?'])
+    assert.equal(alpha.historyCount, 1)
+    assert.equal(alpha.replacedCount, 1)
+    assert.equal(beta.capability, 'attach existing')
+    assert.equal(beta.capabilityLabel, 'Attach existing')
+    assert.equal(beta.liveChatEnabled, false)
+    assert.equal(beta.handoff.label, 'Attach an existing conversation')
+    assert.equal(gamma.available, false)
+    assert.equal(gamma.capability, 'unavailable')
+    assert.equal(gamma.capabilityLabel, 'Unavailable')
+    assert.equal(gamma.liveChatEnabled, false)
+    assert.equal(gamma.handoff.label, 'Capability unavailable')
+    assert.equal(delta.capability, 'unavailable')
+    assert.equal(delta.capabilityLabel, 'Unavailable')
+    assert.equal(delta.liveChatEnabled, false)
+    assert.equal(strategyCapabilityLabel('continue in Amaryl'), 'Continue in Amaryl')
+    assert.equal(strategyCapabilityLabel('board-only'), 'Board-only')
+  })
+
+  it('renders collaborators with capability, handoff and history but zero buttons and no sensitive locators', () => {
+    const raw = overview()
+    raw.collaborators = [
+      collaboratorFixture({
+        session_id: 'ses_fixture_collab_secret',
+        root_ref: 'root_ref_fixture_secret',
+        transcript: 'transcript-fixture-secret',
+      }),
+      collaboratorFixture({
+        role: 'role-gamma',
+        display: 'Gamma Lead',
+        available: false,
+        capability: 'board-only',
+        capability_reason: 'helper_failed',
+        reason: 'helper_failed',
+        handoff: null,
+        current_conversation: null,
+        conversation_history: [],
+        replaced_conversations: [],
+        positions: [],
+        open_obligations: [],
+        open_questions: [],
+        evidence: [],
+      }),
+    ] as never
+    const html = renderToStaticMarkup(createElement(StrategyOverview, { data: raw }))
+    assert.match(html, /data-testid="strategy-collaborators"/)
+    assert.equal((html.match(/data-testid="strategy-collaborator"/g) || []).length, 2)
+    assert.match(html, /data-capability="board-only"/)
+    assert.match(html, /data-capability="unavailable"/)
+    assert.match(html, /data-live-chat="false"/)
+    assert.match(html, /Continue in native Desktop app/)
+    assert.match(html, /Live chat: not hosted in Amaryl/)
+    assert.match(html, /Alpha position on the rollout\./)
+    assert.match(html, /Beta still owes a follow-up\./)
+    assert.match(html, /Desktop · profile-alpha · alias-alpha/)
+    assert.match(html, /Capability unavailable/)
+    assert.match(html, /helper_failed/)
+    assert.ok(!/<button\b/i.test(html), 'overview must keep zero buttons')
+    const collaboratorsSlice = html.slice(html.indexOf('data-testid="strategy-collaborators"'))
+    assert.ok(collaboratorsSlice.length > 0)
+    assert.ok(!/<button\b/i.test(collaboratorsSlice))
+    assert.ok(!/<a\b/i.test(collaboratorsSlice))
+    for (const token of [
+      'ses_fixture_collab_secret',
+      'root_ref_fixture_secret',
+      'transcript-fixture-secret',
+      'session_id',
+      'root_ref',
+      '/var/fixture',
+      '/home/',
+      '/Users/',
+      'STRATEGY_BINDING',
+    ]) {
+      assert.ok(!html.includes(token), `collaborator markup leaked ${token}`)
+    }
+    assert.ok(!/\b(settled|decided|unanimous|consensus)\b/i.test(html))
+  })
+
+  it('renders forum readback in the summary tab with changes, obligations, references and safe links only', () => {
+    const topic = buildStrategyTopic(topicResponse({ forum: forumFixture() }), { checkpoint: null })
+    const html = renderToStaticMarkup(
+      createElement(StrategyTopicReaderView, {
+        topic,
+        index: indexResponse(),
+        checkpoint: null,
+        initialTab: 'summary',
+        onRefresh: () => {},
+        onSetCheckpoint: () => {},
+        onBack: () => {},
+      }),
+    )
+    assert.match(html, /data-testid="strategy-topic-forum"/)
+    assert.match(html, /data-available="true"/)
+    assert.match(html, /data-testid="strategy-topic-forum-synthesis"/)
+    assert.match(html, /Forum synthesis on the alpha rollout\./)
+    assert.match(html, /Original question/)
+    assert.match(html, /Should domain alpha roll out first\?/)
+    assert.match(html, /Through revision 3/)
+    assert.match(html, /Changes since checkpoint 3/)
+    assert.match(html, /Revision 4 added beta follow-up\./)
+    assert.match(html, /Beta follow-up after checkpoint\./)
+    assert.match(html, /Forum synthesis revised after checkpoint\./)
+    assert.match(html, /Beta objects on cost grounds\./)
+    assert.match(html, /Rollback test evidence needed\./)
+    assert.match(html, /Beta still owes a reply on rollback cost\./)
+    assert.match(html, /Missing roles: role-gamma/)
+    assert.match(html, /reply owed/)
+    assert.match(html, /Decision — domain alpha rollout/)
+    assert.match(html, /Rollout outcome/)
+    assert.match(html, /Rollback experiment/)
+    assert.match(html, /Late correction on rollback cost\./)
+    assert.match(html, /State hash: hash-forum-fixture/)
+    assert.match(html, /Cursor:/)
+    assert.match(html, /Read-only projection · no live chat · no dispatch/)
+    assert.ok(!/Changed since checkpoint/.test(html))
+    assert.ok(!/href="#\/strategy\/fake"/.test(html))
+    const forumSlice = html.slice(
+      html.indexOf('data-testid="strategy-topic-forum"'),
+      html.indexOf('aria-label="Subsequent contributions"'),
+    )
+    assert.ok(forumSlice.length > 0)
+    assert.ok(!/<button\b/i.test(forumSlice), 'forum readback must not add controls')
+    const hrefs = [...forumSlice.matchAll(/href="([^"]*)"/g)].map((match) => match[1])
+    assert.ok(hrefs.length > 0)
+    assert.ok(hrefs.every((href) => /^https?:\/\//i.test(href)))
+    assert.ok(!/\b(settled|decided|unanimous|consensus)\b/i.test(forumSlice))
+  })
+
+  it('uses Recent changes when no checkpoint is explicit and falls back to unavailable forum readback', () => {
+    const recent = buildStrategyTopic(
+      topicResponse({ forum: forumFixture({ checkpoint: null, explicit_checkpoint: null }) }),
+      { checkpoint: null },
+    )
+    const recentHtml = renderToStaticMarkup(
+      createElement(StrategyTopicReaderView, {
+        topic: recent,
+        index: indexResponse(),
+        checkpoint: null,
+        initialTab: 'summary',
+      }),
+    )
+    assert.match(recentHtml, /Recent changes/)
+    assert.ok(!/Changed since checkpoint/.test(recentHtml))
+    const unavailableTopic = buildStrategyTopic(
+      topicResponse({ forum: { available: false, reason: 'helper_failed' } }),
+    )
+    const unavailableHtml = renderToStaticMarkup(
+      createElement(StrategyTopicReaderView, {
+        topic: unavailableTopic,
+        index: indexResponse(),
+        checkpoint: null,
+        initialTab: 'summary',
+      }),
+    )
+    assert.match(unavailableHtml, /data-testid="strategy-topic-forum"/)
+    assert.match(unavailableHtml, /data-available="false"/)
+    assert.match(unavailableHtml, /Forum readback is unavailable right now\./)
+    assert.match(unavailableHtml, /The strategy helper failed to answer\./)
+    assert.ok(!/Changed since checkpoint/.test(unavailableHtml))
+  })
+
+  it('keeps closed non-dispatch forum readback free of decision claims and forbidden words', () => {
+    const closed = buildStrategyTopic(
+      topicResponse({ status: 'closed', dispatch: false, forum: forumFixture() }),
+      { checkpoint: null },
+    )
+    const html = renderToStaticMarkup(
+      createElement(StrategyTopicReaderView, {
+        topic: closed,
+        index: indexResponse(),
+        checkpoint: null,
+        initialTab: 'summary',
+      }),
+    )
+    assert.match(html, /Closed · not a decision/)
+    assert.match(html, /Ordinary closed topic/)
+    assert.ok(!/\b(settled|decided|unanimous|consensus)\b/i.test(html))
+  })
+})
+
+describe('strategy read cache sharing', () => {
+  const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 0))
+
+  it('shares one in-flight fetch across concurrent consumers and refetches fresh after release', async () => {
+    resetStrategyReadCache()
+    let resolveFirst!: (value: { ok: boolean }) => void
+    const firstPromise = new Promise<{ ok: boolean }>((resolve) => {
+      resolveFirst = resolve
+    })
+    let calls = 0
+    const loader = () => {
+      calls += 1
+      if (calls === 1) return firstPromise
+      return Promise.resolve({ ok: true, call: calls })
+    }
+    const notifications: number[] = []
+    acquireStrategyResource(STRATEGY_OVERVIEW_KEY, loader)
+    const unsubscribe = subscribeStrategyResource(STRATEGY_OVERVIEW_KEY, () => notifications.push(1))
+    acquireStrategyResource(STRATEGY_OVERVIEW_KEY, loader)
+    assert.equal(calls, 1)
+    assert.deepEqual(strategyResourceSnapshot<{ ok: boolean }>(STRATEGY_OVERVIEW_KEY), {
+      data: null,
+      error: null,
+      loading: true,
+    })
+    resolveFirst({ ok: true })
+    await flush()
+    assert.deepEqual(strategyResourceSnapshot<{ ok: boolean }>(STRATEGY_OVERVIEW_KEY), {
+      data: { ok: true },
+      error: null,
+      loading: false,
+    })
+    assert.ok(notifications.length >= 1)
+    releaseStrategyResource(STRATEGY_OVERVIEW_KEY)
+    releaseStrategyResource(STRATEGY_OVERVIEW_KEY)
+    unsubscribe()
+    assert.deepEqual(strategyResourceSnapshot<{ ok: boolean }>(STRATEGY_OVERVIEW_KEY), {
+      data: { ok: true },
+      error: null,
+      loading: false,
+    })
+    acquireStrategyResource(STRATEGY_OVERVIEW_KEY, loader)
+    assert.equal(calls, 2)
+    const during = strategyResourceSnapshot<{ ok: boolean; call?: number }>(STRATEGY_OVERVIEW_KEY)
+    assert.equal(during.loading, true)
+    assert.equal(during.data?.ok, true)
+    await flush()
+    const after = strategyResourceSnapshot<{ ok: boolean; call?: number }>(STRATEGY_OVERVIEW_KEY)
+    assert.equal(after.loading, false)
+    assert.equal(after.data?.call, 2)
+    releaseStrategyResource(STRATEGY_OVERVIEW_KEY)
+    resetStrategyReadCache()
+  })
+
+  it('joins an in-flight refresh instead of issuing a duplicate request and reports loader errors', async () => {
+    resetStrategyReadCache()
+    let resolveRefresh!: (value: { call: number }) => void
+    const refreshPromise = new Promise<{ call: number }>((resolve) => {
+      resolveRefresh = resolve
+    })
+    let calls = 0
+    const loader = () => {
+      calls += 1
+      return refreshPromise
+    }
+    acquireStrategyResource('test:join', loader)
+    const p1 = refreshStrategyResource('test:join', loader)
+    const p2 = refreshStrategyResource('test:join', loader)
+    assert.equal(calls, 1)
+    resolveRefresh({ call: 1 })
+    await Promise.all([p1, p2])
+    assert.equal(strategyResourceSnapshot<{ call: number }>('test:join').data?.call, 1)
+    releaseStrategyResource('test:join')
+
+    const failing = refreshStrategyResource('test:error', () => Promise.reject(new Error('helper down')))
+    await failing
+    assert.deepEqual(strategyResourceSnapshot<unknown>('test:error'), {
+      data: null,
+      error: 'helper down',
+      loading: false,
+    })
+    resetStrategyReadCache()
+  })
+
+  it('keys topic resources by checkpoint and clears the module cache on reset', () => {
+    resetStrategyReadCache()
+    assert.equal(strategyTopicResourceKey('topic-a', null), 'topic:topic-a:live')
+    assert.equal(strategyTopicResourceKey('topic-a', 3), 'topic:topic-a:3')
+    assert.deepEqual(strategyResourceSnapshot<unknown>('topic:topic-a:3'), {
+      data: null,
+      error: null,
+      loading: true,
+    })
+    resetStrategyReadCache()
+    assert.deepEqual(strategyResourceSnapshot<unknown>('topic:topic-a:3'), {
+      data: null,
+      error: null,
+      loading: true,
+    })
   })
 })
