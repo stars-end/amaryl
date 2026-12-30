@@ -449,7 +449,7 @@ test('sidebar: no horizontal clipping at the right edge', () => {
   // Text that could outgrow 220px truncates; fixed-width tails (kbd, shortcut keys, badges) never shrink.
   assert.match(sidebar, /<span className="min-w-0 truncate">Quick Search<\/span>/)
   assert.match(sidebar, /<kbd className="shrink-0[^"]*">\s*⌘K\s*<\/kbd>/)
-  assert.match(sidebar, /<span className="shrink-0 font-mono text-\[10px\] text-muted-foreground">\{n\.key\}<\/span>/)
+  assert.match(sidebar, /<span className="shrink-0 font-mono text-\[10px\] text-muted-foreground">\{n\.shortcut\}<\/span>/)
   assert.match(sidebar, /<Badge\s+variant="outline"\s+className=\{cn\('h-4 shrink-0 px-1\.5 text-\[10px\]'/)
 })
 

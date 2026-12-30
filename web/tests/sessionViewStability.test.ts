@@ -35,7 +35,7 @@ describe('SessionCanvas: active slot only changes on pointer/focus/shortcut', ()
     assert.match(canvas, /onPointerDownCapture=\{\(\) => panes\.setActiveIndex\(index\)\}/)
   })
   it('App maps Cmd+1..4 on the session route to setActiveIndex (no Shift: Shift+digits place)', () => {
-    const i = app.indexOf("if (mod && !e.shiftKey && !e.altKey && /^Digit[1-4]$/.test(e.code) && route.name === 'session')")
+    const i = app.indexOf("if (mod && !e.shiftKey && !e.altKey && /^Digit[1-4]$/.test(e.code) && onSessionRoute)")
     assert.ok(i >= 0, 'no Cmd+1..4 branch')
     const body = app.slice(i, app.indexOf('return', i))
     assert.ok(body.includes('panes.setActiveIndex(slot)'), 'branch focuses the slot')

@@ -3763,12 +3763,18 @@ const usageWithCapacity = (base) =>
     : base
 /** The answered gate becomes a stuck delivery with a renamed owner while the fixture is on. */
 const withLeadDisplayQueue = (gate) => {
-  if (!gate || !leadDisplayNames.on || gate.id !== 'fx-gate-answered') return gate
-  return {
-    ...gate,
-    owner_label: 'lumen-park worker',
-    delivery: { ...(gate.delivery || {}), state: 'failed', detail: 'Fixture delivery failed.' },
+  if (!gate) return gate
+  let out = gate
+  if (leadDisplayNames.on && gate.id === 'fx-gate-answered') {
+    out = { ...out, owner_label: 'lumen-park worker' }
   }
+  if ((leadDisplayNames.on || kindGuardFixture.on) && out.id === 'fx-gate-answered') {
+    out = {
+      ...out,
+      delivery: { ...(out.delivery || {}), state: 'failed', detail: 'Fixture delivery failed.' },
+    }
+  }
+  return out
 }
 const boardWithLeadDisplayNames = () => {
   if (!leadDisplayNames.on) return emptyBoard
@@ -4122,6 +4128,146 @@ async function serveStatic(res, urlPath) {
   }
 }
 
+/** Workspace config fixture: built-ins always present; custom workspaces opt-in via control endpoint. */
+const workspaceBuiltins = () => ({
+  execution: {
+    id: 'execution',
+    title: 'Execution',
+    kind: 'execution',
+    shortcut: '',
+    order: 0,
+    groups: [],
+    panels: [{ id: 'sessions', kind: 'sessions', title: 'Sessions', target: '', group: '', order: 0 }],
+  },
+  strategy: {
+    id: 'strategy',
+    title: 'Strategy',
+    kind: 'strategy',
+    shortcut: '',
+    order: 1,
+    groups: [],
+    panels: [
+      { id: 'strategy-overview', kind: 'strategy-overview', title: 'Overview', target: '', group: '', order: 0 },
+      { id: 'strategy-discussions', kind: 'strategy-discussions', title: 'Discussions', target: '', group: '', order: 1 },
+      { id: 'strategy-decisions', kind: 'strategy-decisions', title: 'Decisions', target: '', group: '', order: 2 },
+      { id: 'strategy-research', kind: 'strategy-research', title: 'Research', target: '', group: '', order: 3 },
+    ],
+  },
+})
+
+const defaultWorkspaceFixture = () => ({
+  revision: 1,
+  workspaces: workspaceBuiltins(),
+  workspaceOrder: ['execution', 'strategy'],
+  groups: {},
+  history: [],
+  ok: true,
+  stale: false,
+  errors: [],
+  placeholders: [],
+  source: 'config',
+  undone: false,
+  undonePersisted: false,
+  warning: '',
+  lastReloadMs: 0,
+  lastReloadAt: '',
+})
+
+const workspaceFixture = defaultWorkspaceFixture()
+
+/** Kind-guard refusal fixture: makes /api/deliver and /api/focus-session answer 403. */
+const kindGuardFixture = { on: false }
+
+function workspaceHistoryEntry() {
+  return JSON.parse(JSON.stringify({
+    revision: workspaceFixture.revision,
+    workspaces: workspaceFixture.workspaces,
+    workspaceOrder: workspaceFixture.workspaceOrder,
+    groups: workspaceFixture.groups,
+  }))
+}
+
+function workspaceSnapshotNow() {
+  return {
+    ok: workspaceFixture.ok,
+    source: workspaceFixture.source,
+    revision: `ws-fixture-${workspaceFixture.revision}`,
+    observed_at: new Date().toISOString(),
+    config_path: 'config.toml',
+    reload_target_seconds: 5,
+    stale: workspaceFixture.stale,
+    errors: JSON.parse(JSON.stringify(workspaceFixture.errors)),
+    placeholders: JSON.parse(JSON.stringify(workspaceFixture.placeholders)),
+    workspaces: JSON.parse(JSON.stringify(workspaceFixture.workspaces)),
+    workspace_order: [...workspaceFixture.workspaceOrder],
+    groups: JSON.parse(JSON.stringify(workspaceFixture.groups)),
+    participants: {},
+    targets: {
+      'lumen-park:oc': { kind: 'execution' },
+      'lumen-park:agy': { kind: 'execution' },
+      'sable-ridge:oc': { kind: 'execution' },
+    },
+    history_depth: workspaceFixture.history.length,
+    last_reload_ms: workspaceFixture.lastReloadMs,
+    last_reload_at: workspaceFixture.lastReloadAt,
+    ...(workspaceFixture.undone ? { undone: true, undone_persisted: workspaceFixture.undonePersisted } : {}),
+    ...(workspaceFixture.warning ? { warning: workspaceFixture.warning } : {}),
+  }
+}
+
+function pushWorkspaceHistory() {
+  if (!workspaceFixture.ok) return
+  workspaceFixture.history.push(workspaceHistoryEntry())
+  if (workspaceFixture.history.length > 20) workspaceFixture.history = workspaceFixture.history.slice(-20)
+}
+
+function configureWorkspaceFixture() {
+  const base = workspaceBuiltins()
+  workspaceFixture.workspaces = {
+    ...base,
+    'review-desk': {
+      id: 'review-desk',
+      title: 'Review Desk',
+      kind: 'execution',
+      shortcut: 'Alt+7',
+      order: 2,
+      groups: ['alpha', 'beta'],
+      panels: [
+        { id: 'sessions', kind: 'sessions', title: 'Sessions', target: '', group: '', order: 0 },
+        { id: 'overview', kind: 'strategy-overview', title: 'Overview', target: '', group: 'alpha', order: 0 },
+        { id: 'decisions', kind: 'strategy-decisions', title: 'Decisions', target: '', group: 'alpha', order: 1 },
+        { id: 'research', kind: 'strategy-research', title: 'Research', target: '', group: 'beta', order: 0 },
+      ],
+    },
+    'ops-desk': {
+      id: 'ops-desk',
+      title: 'Ops Desk',
+      kind: 'strategy',
+      shortcut: 'g 8',
+      order: 3,
+      groups: [],
+      panels: [{ id: 'ops-overview', kind: 'strategy-overview', title: 'Ops Overview', target: '', group: '', order: 0 }],
+    },
+  }
+  workspaceFixture.workspaceOrder = ['execution', 'strategy', 'review-desk', 'ops-desk']
+  workspaceFixture.groups = {
+    alpha: { id: 'alpha', title: 'Alpha', order: 1, panels: ['overview', 'decisions'] },
+    beta: { id: 'beta', title: 'Beta', order: 2, panels: ['research'] },
+  }
+  workspaceFixture.ok = true
+  workspaceFixture.stale = false
+  workspaceFixture.errors = []
+  workspaceFixture.placeholders = []
+  workspaceFixture.undone = false
+  workspaceFixture.undonePersisted = false
+  workspaceFixture.warning = ''
+  workspaceFixture.revision += 1
+}
+
+function resetWorkspaceFixture() {
+  Object.assign(workspaceFixture, defaultWorkspaceFixture())
+  kindGuardFixture.on = false
+}
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, 'http://fixture.local')
   const p = url.pathname
@@ -4222,6 +4368,70 @@ const server = createServer(async (req, res) => {
       if (req.method !== 'GET') return json(res, { detail: 'Method Not Allowed' }, 405)
       const status = reviewPrStatus(reviewFixture)
       return json(res, status ?? { head_sha: '', ci: 'unknown', failing_count: 0, pending_count: 0 })
+    }
+    if (p === '/api/workspaces') {
+      if (req.method !== 'GET') return json(res, { detail: 'Method Not Allowed' }, 405)
+      return json(res, workspaceSnapshotNow())
+    }
+    if (p === '/api/workspaces/reload' || p === '/api/workspaces/undo') {
+      if (req.method !== 'POST') return json(res, { detail: 'Method Not Allowed' }, 405)
+      const body = await readJson(req)
+      const expected = String(body?.expected_revision || url.searchParams.get('expected_revision') || '').trim()
+      const current = workspaceSnapshotNow()
+      if (expected && expected !== current.revision) {
+        return json(res, {
+          ok: false,
+          error: 'stale_revision',
+          message: 'Workspace config changed since this view loaded. Refresh and try again.',
+          expected_revision: expected,
+          current_revision: current.revision,
+          workspaces: current,
+        }, 409)
+      }
+      if (p === '/api/workspaces/reload') {
+        workspaceFixture.lastReloadMs = 1.2
+        workspaceFixture.lastReloadAt = new Date().toISOString()
+        return json(res, workspaceSnapshotNow())
+      }
+      if (workspaceFixture.history.length === 0) {
+        const empty = workspaceSnapshotNow()
+        return json(res, { ...empty, undone: false, undone_persisted: false, warning: 'No previous valid workspace config to undo.' })
+      }
+      const previous = workspaceFixture.history.pop()
+      workspaceFixture.revision = previous.revision
+      workspaceFixture.workspaces = previous.workspaces
+      workspaceFixture.workspaceOrder = previous.workspaceOrder
+      workspaceFixture.groups = previous.groups
+      workspaceFixture.ok = true
+      workspaceFixture.stale = false
+      workspaceFixture.errors = []
+      workspaceFixture.placeholders = []
+      workspaceFixture.undone = true
+      workspaceFixture.undonePersisted = true
+      workspaceFixture.warning = ''
+      workspaceFixture.lastReloadMs = 0
+      workspaceFixture.lastReloadAt = ''
+      return json(res, workspaceSnapshotNow())
+    }
+    if (p === '/api/deliver') {
+      if (req.method !== 'POST') return json(res, { detail: 'Method Not Allowed' }, 405)
+      if (kindGuardFixture.on) {
+        return json(res, {
+          ok: false,
+          detail: 'Refused: strategy workspace target cannot be messaged from an execution workspace.',
+        }, 403)
+      }
+      return json(res, { ok: true, delivery: { message: 'Sending your answer again.' } })
+    }
+    if (p === '/api/focus-session') {
+      if (req.method !== 'POST') return json(res, { detail: 'Method Not Allowed' }, 405)
+      if (kindGuardFixture.on) {
+        return json(res, {
+          ok: false,
+          detail: 'Refused: strategy target cannot be focused from an execution workspace.',
+        }, 403)
+      }
+      return json(res, { ok: true, message: 'Opened in Rex.' })
     }
     if (p === '/api/health') return json(res, { ok: true, version: 'fixture', demo: true, auth_mode: 'webauthn', sidebar })
     if (p === '/api/refresh') {
@@ -4979,7 +5189,75 @@ const server = createServer(async (req, res) => {
       longTranscriptOn = url.searchParams.get('off') !== '1'
       return json(res, { ok: true, on: longTranscriptOn, session: 'ses_orchid_bay', turns: longTranscriptOn ? 5 : 0 })
     }
+    if (p === '/__fixture/workspaces') {
+      if (req.method !== 'POST') return json(res, workspaceSnapshotNow())
+      const body = await readJson(req)
+      const action = String(url.searchParams.get('action') || body?.action || 'status')
+      if (action === 'reset') {
+        Object.assign(workspaceFixture, defaultWorkspaceFixture())
+      } else if (action === 'configure') {
+        const previous = workspaceFixture.ok ? workspaceHistoryEntry() : null
+        configureWorkspaceFixture()
+        workspaceFixture.history = previous ? [previous] : []
+      } else if (action === 'reorder') {
+        if (!workspaceFixture.workspaces['review-desk']) return json(res, { ok: false, detail: 'configure first' }, 400)
+        pushWorkspaceHistory()
+        const desk = workspaceFixture.workspaces['review-desk']
+        desk.groups = ['beta', 'alpha']
+        desk.panels = desk.panels.map((panel) =>
+          panel.id === 'decisions' ? { ...panel, order: 0 } : panel.id === 'overview' ? { ...panel, order: 1 } : panel,
+        )
+        workspaceFixture.groups.beta = { ...workspaceFixture.groups.beta, order: 1, panels: ['research'] }
+        workspaceFixture.groups.alpha = { ...workspaceFixture.groups.alpha, order: 2, panels: ['decisions', 'overview'] }
+        workspaceFixture.revision += 1
+      } else if (action === 'move') {
+        if (!workspaceFixture.workspaces['review-desk']) return json(res, { ok: false, detail: 'configure first' }, 400)
+        pushWorkspaceHistory()
+        const desk = workspaceFixture.workspaces['review-desk']
+        desk.panels = desk.panels.map((panel) =>
+          panel.id === 'overview' ? { ...panel, group: 'beta', order: 1 } : panel,
+        )
+        workspaceFixture.groups.beta = { ...workspaceFixture.groups.beta, panels: ['research', 'overview'] }
+        workspaceFixture.groups.alpha = { ...workspaceFixture.groups.alpha, panels: ['decisions'] }
+        workspaceFixture.revision += 1
+      } else if (action === 'invalid') {
+        if (workspaceFixture.ok) pushWorkspaceHistory()
+        workspaceFixture.ok = false
+        workspaceFixture.stale = true
+        workspaceFixture.errors = [
+          { code: 'invalid_workspace_config', message: 'Invalid workspace config: unknown panel kind', path: 'config.toml' },
+        ]
+        workspaceFixture.placeholders = [
+          {
+            id: 'config',
+            kind: 'config',
+            title: 'Workspace config needs attention',
+            message: 'Invalid workspace config: unknown panel kind',
+            path: 'config.toml',
+            action: 'Fix config.toml and reload.',
+          },
+        ]
+        workspaceFixture.undone = false
+        workspaceFixture.undonePersisted = false
+        workspaceFixture.warning = ''
+      } else if (action === 'fix') {
+        workspaceFixture.ok = true
+        workspaceFixture.stale = false
+        workspaceFixture.errors = []
+        workspaceFixture.placeholders = []
+        workspaceFixture.revision += 1
+      } else if (action !== 'status') {
+        return json(res, { ok: false, detail: 'unknown workspace fixture action' }, 400)
+      }
+      return json(res, { ok: true, action, snapshot: workspaceSnapshotNow() })
+    }
+    if (p === '/__fixture/kind-guard') {
+      if (url.searchParams.get('off') === '1') kindGuardFixture.on = false
+      else kindGuardFixture.on = url.searchParams.get('on') !== '0'
+      return json(res, { ok: true, on: kindGuardFixture.on })
+    }
     if (p === '/__fixture/reset') {
+      resetWorkspaceFixture()
       longTranscriptOn = false
       workerMix = 'default'
       poolHostsMode = ''

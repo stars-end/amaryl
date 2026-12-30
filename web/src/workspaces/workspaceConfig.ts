@@ -1,5 +1,5 @@
-import type { Route, StrategySection } from '../app/route'
-import { STRATEGY_WORKSPACE } from '../app/route'
+import type { Route, StrategySection } from '../app/route.ts'
+import { STRATEGY_WORKSPACE } from '../app/route.ts'
 import type {
   WorkspaceConfigDto,
   WorkspaceConfigErrorDto,
@@ -8,7 +8,7 @@ import type {
   WorkspacePanelConfigDto,
   WorkspaceParticipantDto,
   WorkspaceSnapshotResponse,
-} from '../types'
+} from '../types.ts'
 
 export const BUILTIN_WORKSPACE_IDS = ['execution', 'strategy'] as const
 
@@ -203,7 +203,9 @@ export function workspaceConfigBannerCopy(snapshot: WorkspaceSnapshotResponse): 
 }
 
 function panelBelongsToGroup(panel: WorkspacePanelConfigDto, group: WorkspaceGroupDto): boolean {
-  if (panel.group && panel.group === group.id) return true
+  // An explicit panel.group wins over stale [groups.*].panels membership, so moving
+  // a panel between groups never renders it in both.
+  if (panel.group) return panel.group === group.id
   return group.panels.includes(panel.id)
 }
 
