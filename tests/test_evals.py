@@ -476,6 +476,8 @@ def test_evals_tracker_ttl_cache_http_endpoint_and_missing_files(tmp_path: Path)
         assert payload["workers"] == []
         assert payload["leads"] == []
         assert payload["telemetry"]["overall"] == []
+        assert payload["coverage_status"]["schema"] == "fleet-evals-coverage-status/v1"
+        assert payload["coverage_status"]["coverage"]["label"] == "0/0 unknown"
 
     # 4. Demo mode returns synthetic preview data when no explicit paths are configured
     demo_app = create_app(BoardConfig(demo=True), unsafe_demo_auth=True, start_poller=False)
@@ -2506,15 +2508,53 @@ def test_policy_economics_populated_and_policy_provenance(tmp_path: Path) -> Non
     )
     snap = build_evals_snapshot(cfg, window="7d", now=NOW)
     econ = snap["policy_economics"]
-    assert econ["cost_per_accepted_outcome"] == 0.5
-    assert econ["accepted_outcomes_per_worker_hour"] == 1.0
-    assert econ["total_requests_per_outcome"] == 1.0
-    assert econ["inputs"]["accepted_outcomes"] == 2
+    # Merged rows and merge_s are explicit proxies, never verified productivity inputs.
+    assert econ["cost_per_accepted_outcome"] is None
+    assert econ["accepted_outcomes_per_worker_hour"] is None
+    assert econ["total_requests_per_outcome"] is None
+    assert econ["inputs"]["accepted_outcomes"] is None
     assert econ["inputs"]["total_cost_usd"] == 1.0
     assert econ["inputs"]["worker_cost_usd"] == 0.6
     assert econ["inputs"]["total_requests"] == 2
-    assert econ["inputs"]["worker_hours"] == 2.0
-    assert econ["blocked_reason"] is None
+    assert econ["inputs"]["worker_hours"] is None
+    assert econ["proxy_inputs"]["accepted_outcomes"] == 2
+    assert econ["proxy_inputs"]["worker_hours"] == 2.0
+    assert econ["blocked_reason"] == "accepted_outcomes_proxy"
+    assert econ["blocked_reasons"] == {
+        "cost_per_accepted_outcome": "accepted_outcomes_proxy",
+        "accepted_outcomes_per_worker_hour": "accepted_outcomes_proxy",
+        "total_requests_per_outcome": "accepted_outcomes_proxy",
+    }
+    assert econ["verified"] == {
+        "accepted_outcomes": False,
+        "worker_hours": False,
+        "pricing": True,
+    }
+    cov = snap["coverage_status"]
+    assert cov["schema"] == "fleet-evals-coverage-status/v1"
+    assert cov["window"] == "7d"
+    assert cov["status"] == "partial"
+    assert cov["reason"] == "proxy"
+    assert cov["coverage"]["label"] == "2/2 unknown"
+    assert list(cov["dimensions"].keys()) == [
+        "quality",
+        "worker_hours",
+        "pricing",
+        "lead_attribution",
+        "acceptance",
+    ]
+    assert cov["dimensions"]["acceptance"]["status"] == "proxy"
+    assert cov["dimensions"]["acceptance"]["reason"] == "merged_outcomes_proxy"
+    assert cov["dimensions"]["acceptance"]["proxy_value"] == 2
+    assert cov["dimensions"]["acceptance"]["verified"] is False
+    assert cov["dimensions"]["worker_hours"]["status"] == "proxy"
+    assert cov["dimensions"]["worker_hours"]["reason"] == "worker_hours_merge_s_proxy"
+    assert cov["dimensions"]["worker_hours"]["proxy_value"] == 2.0
+    assert cov["dimensions"]["pricing"]["status"] == "known"
+    assert cov["dimensions"]["pricing"]["value"] == 1.0
+    assert cov["dimensions"]["lead_attribution"]["status"] == "known"
+    assert cov["dimensions"]["quality"]["status"] == "unknown"
+    assert cov["dimensions"]["quality"]["coverage"]["label"] == "2/2 unknown"
     assert snap["policy"] == {
         "source_revision": "cfg-rev-7",
         "experimental_arm": "treatment-b",
@@ -2674,6 +2714,11 @@ def test_policy_economics_mixed_attribution_is_null_and_pairing_supplies_worker_
     assert econ["total_requests_per_outcome"] is None
     assert econ["inputs"]["lead_attribution_ambiguous"] is True
     assert econ["blocked_reason"] == "lead_attribution_ambiguous"
+    assert econ["proxy_inputs"]["accepted_outcomes"] == 2
+    assert econ["proxy_inputs"]["worker_hours"] == 1.0
+    cov = snap["coverage_status"]
+    assert cov["dimensions"]["lead_attribution"]["status"] == "ambiguous"
+    assert cov["dimensions"]["lead_attribution"]["reason"] == "lead_attribution_ambiguous"
 
     # Summary projection supplies worker duration via the existing pairing section; clean summary attribution populates.
     sum_dir = tmp_path / "sum-clean"
@@ -2728,10 +2773,456 @@ def test_policy_economics_mixed_attribution_is_null_and_pairing_supplies_worker_
     )
     snap_sum = build_evals_snapshot(cfg_sum, window="7d", now=NOW)
     econ_sum = snap_sum["policy_economics"]
-    assert econ_sum["inputs"]["worker_hours"] == 2.0
-    assert econ_sum["accepted_outcomes_per_worker_hour"] == 1.0
-    assert econ_sum["cost_per_accepted_outcome"] == 0.4
-    assert econ_sum["total_requests_per_outcome"] == 0.5
+    # Pairing role duration and summary merged counts stay proxies; no verified rate is exposed.
+    assert econ_sum["inputs"]["worker_hours"] is None
+    assert econ_sum["proxy_inputs"]["worker_hours"] == 2.0
+    assert econ_sum["proxy_inputs"]["accepted_outcomes"] == 2
+    assert econ_sum["accepted_outcomes_per_worker_hour"] is None
+    assert econ_sum["cost_per_accepted_outcome"] is None
+    assert econ_sum["total_requests_per_outcome"] is None
+    assert econ_sum["blocked_reason"] == "accepted_outcomes_proxy"
+    assert econ_sum["inputs"]["total_cost_usd"] == 0.8
     assert econ_sum["inputs"]["lead_attribution_ambiguous"] is False
+    cov_sum = snap_sum["coverage_status"]
+    assert cov_sum["dimensions"]["lead_attribution"]["status"] == "known"
+    assert cov_sum["dimensions"]["worker_hours"]["status"] == "proxy"
+    assert cov_sum["dimensions"]["worker_hours"]["reason"] == "worker_hours_role_duration_proxy"
+    assert cov_sum["dimensions"]["acceptance"]["status"] == "proxy"
+    assert cov_sum["dimensions"]["pricing"]["status"] == "known"
     assert snap_sum["policy"]["source_revision"] == "sum-rev-9"
     assert snap_sum["policy"]["experimental_arm"] == "treatment"
+
+def _write_summary_fixture(
+    tmp_path: Path,
+    payload: dict[str, Any],
+    *,
+    name: str = "sum",
+) -> BoardConfig:
+    d = tmp_path / name
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "summary.json").write_text(json.dumps(payload), encoding="utf-8")
+    return BoardConfig(
+        demo=False,
+        evals_magpie_routing_dir=tmp_path / f"{name}-routing",
+        evals_ledger_path=d / "beads.jsonl",
+    )
+
+
+def test_coverage_status_all_unknown_label_and_no_zero_coercion(tmp_path: Path) -> None:
+    dims = {
+        "quality": {"status": "unknown", "coverage": "578/578 unknown"},
+        "worker_hours": {"status": "unknown", "coverage": "578/578 unknown"},
+        "lead_attribution": {"status": "unknown", "coverage": "578/578 unknown"},
+        "acceptance": {"status": "unknown", "coverage": "578/578 unknown"},
+    }
+    cfg = _write_summary_fixture(
+        tmp_path,
+        {
+            "schema_version": 2,
+            "generated_at": NOW.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "windows": {
+                "7d": {
+                    "beads": 578,
+                    "merged": 200,
+                    "workers": [],
+                    "leads": [],
+                    "coverage_status": {"dimensions": dims},
+                }
+            },
+        },
+    )
+    snap = build_evals_snapshot(cfg, window="7d", now=NOW)
+    cov = snap["coverage_status"]
+    assert cov["schema"] == "fleet-evals-coverage-status/v1"
+    assert cov["window"] == "7d"
+    assert cov["generated_at"] == NOW.strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert cov["status"] == "unknown"
+    assert cov["reason"] == "evidence_unknown"
+    assert cov["coverage"]["label"] == "578/578 unknown"
+    assert cov["coverage"]["unknown"] == 578
+    assert cov["coverage"]["total"] == 578
+    for name in ("quality", "worker_hours", "lead_attribution", "acceptance"):
+        dim = cov["dimensions"][name]
+        assert dim["status"] == "unknown"
+        assert dim["window"] == "7d"
+        assert dim["coverage"]["label"] == "578/578 unknown"
+        assert dim["coverage"]["known"] == 0
+        assert dim["coverage"]["unknown"] == 578
+        assert dim["value"] is None
+        assert dim["verified"] is False
+        assert dim["proxy"] is False
+    pricing = cov["dimensions"]["pricing"]
+    assert pricing["status"] == "missing"
+    assert pricing["reason"] == "missing_price"
+    assert pricing["value"] is None
+    assert pricing["verified"] is False
+    econ = snap["policy_economics"]
+    assert econ["cost_per_accepted_outcome"] is None
+    assert econ["accepted_outcomes_per_worker_hour"] is None
+    assert econ["total_requests_per_outcome"] is None
+    assert econ["inputs"]["accepted_outcomes"] is None
+    assert econ["inputs"]["worker_hours"] is None
+    assert econ["inputs"]["total_cost_usd"] is None
+    assert econ["proxy_inputs"] == {"accepted_outcomes": None, "worker_hours": None}
+    assert econ["blocked_reason"] == "missing_accepted_outcomes"
+    assert econ["verified"] == {
+        "accepted_outcomes": False,
+        "worker_hours": False,
+        "pricing": False,
+    }
+
+
+def test_coverage_status_partial_and_verified_zero_are_independent(tmp_path: Path) -> None:
+    cfg = _write_summary_fixture(
+        tmp_path,
+        {
+            "schema_version": 2,
+            "generated_at": NOW.strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "windows": {
+                "7d": {
+                    "beads": 4,
+                    "merged": 0,
+                    "workers": [],
+                    "leads": [],
+                    "quality": {
+                        "schema": "fleet-quality/v1",
+                        "status": "partial",
+                        "coverage": {
+                            "known_rows": 2,
+                            "partial_rows": 1,
+                            "unknown_rows": 1,
+                            "total_rows": 4,
+                        },
+                        "value": {"churn_7d_pct": 12.5},
+                    },
+                    "hours": {
+                        "schema": "fleet-hours/v1",
+                        "status": "verified_zero",
+                        "value": 0,
+                        "coverage": {"known": 4, "total": 4},
+                    },
+                    "acceptance": {
+                        "status": "verified_zero",
+                        "value": 0,
+                        "coverage": {"known": 4, "total": 4},
+                    },
+                    "pricing": {
+                        "status": "known",
+                        "value": 12.5,
+                        "coverage": {"known": 4, "total": 4},
+                    },
+                    "lead_attribution": {
+                        "status": "known",
+                        "coverage": {"known": 4, "total": 4},
+                    },
+                }
+            },
+        },
+    )
+    snap = build_evals_snapshot(cfg, window="7d", now=NOW)
+    cov = snap["coverage_status"]
+    assert cov["status"] == "partial"
+    assert cov["reason"] == "partial"
+    assert cov["coverage"]["label"] == "4/4 known"
+    quality = cov["dimensions"]["quality"]
+    assert quality["status"] == "partial"
+    assert quality["reason"] == "quality_evidence_partial"
+    assert quality["value"] is None
+    assert quality["verified"] is False
+    assert quality["coverage"]["label"] == "2/4 known · 1/4 partial · 1/4 unknown"
+    hours = cov["dimensions"]["worker_hours"]
+    assert hours["status"] == "verified_zero"
+    assert hours["reason"] == "worker_hours_verified_zero"
+    assert hours["value"] == 0.0
+    assert hours["verified"] is True
+    assert hours["coverage"]["label"] == "4/4 verified zero"
+    acceptance = cov["dimensions"]["acceptance"]
+    assert acceptance["status"] == "verified_zero"
+    assert acceptance["reason"] == "accepted_outcomes_verified_zero"
+    assert acceptance["value"] == 0
+    assert acceptance["verified"] is True
+    assert acceptance["coverage"]["label"] == "4/4 verified zero"
+    pricing = cov["dimensions"]["pricing"]
+    assert pricing["status"] == "known"
+    assert pricing["value"] == 12.5
+    assert pricing["verified"] is True
+    lead = cov["dimensions"]["lead_attribution"]
+    assert lead["status"] == "known"
+    assert lead["verified"] is True
+    econ = snap["policy_economics"]
+    assert econ["cost_per_accepted_outcome"] is None
+    assert econ["accepted_outcomes_per_worker_hour"] is None
+    assert econ["total_requests_per_outcome"] is None
+    assert econ["blocked_reason"] == "no_accepted_outcomes"
+    assert econ["inputs"]["accepted_outcomes"] == 0
+    assert econ["inputs"]["worker_hours"] == 0.0
+    assert econ["inputs"]["total_cost_usd"] == 12.5
+    assert econ["inputs"]["total_requests"] is None
+    assert econ["proxy_inputs"] == {"accepted_outcomes": None, "worker_hours": None}
+    assert econ["verified"] == {
+        "accepted_outcomes": True,
+        "worker_hours": True,
+        "pricing": True,
+    }
+
+
+def test_coverage_status_stale_quality_schema_fails_closed(tmp_path: Path) -> None:
+    worker_row = _make_summary_worker_row(
+        repo="alpha-app",
+        model="provider-a/model-alpha",
+        beads=2,
+        clean_beads=2,
+        dominant_beads=0,
+        merged=2,
+        fpc_count=2,
+        sub_merged=2,
+        sub_fpc_count=2,
+        avg_rework_tax=0.0,
+        rework_tax_total=0.0,
+        eval_sessions=2,
+        prem_sessions=0,
+        prem_rate=0.0,
+        canary="PASS",
+    )
+    cfg = _write_summary_fixture(
+        tmp_path,
+        {
+            "schema_version": 2,
+            "windows": {
+                "7d": {
+                    "beads": 2,
+                    "merged": 2,
+                    "workers": [worker_row],
+                    "workers_by_repo": {"alpha-app": [worker_row]},
+                    "leads": [],
+                    "quality": {
+                        "schema": "fleet-quality/v0",
+                        "status": "known",
+                        "coverage": {"known": 2, "total": 2},
+                        "fleet": {"churn_7d_pct": 99.9},
+                        "by_worker_model": {
+                            "provider-a/model-alpha": {
+                                "churn_7d_pct": 99.9,
+                                "churn_rows": 2,
+                            }
+                        },
+                    },
+                }
+            },
+        },
+    )
+    snap = build_evals_snapshot(cfg, window="7d", now=NOW)
+    quality = snap["coverage_status"]["dimensions"]["quality"]
+    assert quality["status"] == "stale_schema"
+    assert quality["reason"] == "unsupported_schema"
+    assert quality["value"] is None
+    assert quality["verified"] is False
+    assert quality["coverage"]["label"] == "2/2 known"
+    worker = snap["workers"][0]
+    assert worker.get("churn_7d_pct") is None
+    assert worker.get("churn_rows") is None
+    assert snap["coverage_status"]["dimensions"]["acceptance"]["status"] == "proxy"
+    assert snap["coverage_status"]["dimensions"]["acceptance"]["proxy_value"] == 2
+
+
+def test_coverage_status_summary_unsupported_schema_maps_dimensions(tmp_path: Path) -> None:
+    routing_dir = tmp_path / "routing"
+    _econ_routing_file(
+        routing_dir,
+        [
+            {
+                "time": (NOW - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "provider": "provider-a",
+                "served": "model-alpha",
+                "status": 200,
+                "cost_usd": 1.0,
+            }
+        ],
+    )
+    sum_dir = tmp_path / "sum-bad"
+    sum_dir.mkdir(parents=True, exist_ok=True)
+    (sum_dir / "summary.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 99,
+                "windows": {"7d": {"beads": 5, "merged": 3, "workers": [], "leads": []}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg = BoardConfig(
+        demo=False,
+        evals_magpie_routing_dir=routing_dir,
+        evals_ledger_path=sum_dir / "beads.jsonl",
+    )
+    snap = build_evals_snapshot(cfg, window="7d", now=NOW)
+    dims = snap["coverage_status"]["dimensions"]
+    for name in ("quality", "worker_hours", "acceptance"):
+        assert dims[name]["status"] == "stale_schema"
+        assert dims[name]["reason"] == "unsupported_schema"
+        assert dims[name]["value"] is None
+        assert dims[name]["verified"] is False
+    assert dims["pricing"]["status"] == "known"
+    assert dims["pricing"]["value"] == 1.0
+    assert dims["lead_attribution"]["status"] == "unknown"
+    econ = snap["policy_economics"]
+    assert econ["cost_per_accepted_outcome"] is None
+    assert econ["accepted_outcomes_per_worker_hour"] is None
+    assert econ["total_requests_per_outcome"] is None
+    assert econ["blocked_reason"] == "stale_schema"
+    assert econ["inputs"]["accepted_outcomes"] is None
+    assert econ["inputs"]["worker_hours"] is None
+    assert econ["inputs"]["total_cost_usd"] == 1.0
+    assert econ["verified"] == {
+        "accepted_outcomes": False,
+        "worker_hours": False,
+        "pricing": True,
+    }
+
+
+def test_coverage_status_missing_price_blocks_only_cost(tmp_path: Path) -> None:
+    cfg = _write_summary_fixture(
+        tmp_path,
+        {
+            "schema_version": 2,
+            "windows": {
+                "7d": {
+                    "beads": 2,
+                    "merged": 0,
+                    "workers": [],
+                    "leads": [],
+                    "acceptance": {
+                        "status": "known",
+                        "value": 2,
+                        "coverage": {"known": 2, "total": 2},
+                    },
+                    "hours": {
+                        "schema": "fleet-hours/v1",
+                        "status": "known",
+                        "value": 2.0,
+                        "coverage": {"known": 2, "total": 2},
+                    },
+                    "pricing": {"status": "missing"},
+                    "lead_attribution": {
+                        "status": "known",
+                        "coverage": {"known": 2, "total": 2},
+                    },
+                }
+            },
+        },
+    )
+    snap = build_evals_snapshot(cfg, window="7d", now=NOW)
+    dims = snap["coverage_status"]["dimensions"]
+    assert dims["acceptance"]["status"] == "known"
+    assert dims["acceptance"]["value"] == 2
+    assert dims["acceptance"]["verified"] is True
+    assert dims["worker_hours"]["status"] == "known"
+    assert dims["worker_hours"]["value"] == 2.0
+    assert dims["worker_hours"]["verified"] is True
+    assert dims["pricing"]["status"] == "missing"
+    assert dims["pricing"]["reason"] == "missing_price"
+    assert dims["pricing"]["value"] is None
+    assert dims["pricing"]["verified"] is False
+    econ = snap["policy_economics"]
+    assert econ["cost_per_accepted_outcome"] is None
+    assert econ["accepted_outcomes_per_worker_hour"] == 1.0
+    assert econ["total_requests_per_outcome"] is None
+    assert econ["blocked_reasons"] == {
+        "cost_per_accepted_outcome": "missing_price",
+        "accepted_outcomes_per_worker_hour": None,
+        "total_requests_per_outcome": "missing_requests",
+    }
+    assert econ["blocked_reason"] == "missing_price"
+    assert econ["inputs"]["accepted_outcomes"] == 2
+    assert econ["inputs"]["worker_hours"] == 2.0
+    assert econ["inputs"]["total_cost_usd"] is None
+    assert econ["verified"] == {
+        "accepted_outcomes": True,
+        "worker_hours": True,
+        "pricing": False,
+    }
+
+
+def test_coverage_status_implausible_worker_hours_are_invalid(tmp_path: Path) -> None:
+    base_window = {
+        "beads": 2,
+        "merged": 0,
+        "workers": [],
+        "leads": [],
+        "acceptance": {
+            "status": "known",
+            "value": 2,
+            "coverage": {"known": 2, "total": 2},
+        },
+        "pricing": {
+            "status": "known",
+            "value": 4.0,
+            "coverage": {"known": 2, "total": 2},
+        },
+        "lead_attribution": {
+            "status": "known",
+            "coverage": {"known": 2, "total": 2},
+        },
+    }
+    over = {
+        **base_window,
+        "hours": {
+            "schema": "fleet-hours/v1",
+            "status": "known",
+            "value": 1000000,
+            "sessions": 1,
+            "coverage": {"known": 2, "total": 2},
+        },
+    }
+    cfg = _write_summary_fixture(
+        tmp_path,
+        {"schema_version": 2, "windows": {"7d": over}},
+        name="over",
+    )
+    snap = build_evals_snapshot(cfg, window="7d", now=NOW)
+    hours = snap["coverage_status"]["dimensions"]["worker_hours"]
+    assert hours["status"] == "invalid"
+    assert hours["reason"] == "implausible_worker_hours"
+    assert hours["value"] is None
+    assert hours["verified"] is False
+    econ = snap["policy_economics"]
+    assert econ["cost_per_accepted_outcome"] == 2.0
+    assert econ["accepted_outcomes_per_worker_hour"] is None
+    assert econ["total_requests_per_outcome"] is None
+    assert econ["blocked_reasons"]["accepted_outcomes_per_worker_hour"] == "implausible_worker_hours"
+    assert econ["blocked_reasons"]["cost_per_accepted_outcome"] is None
+    assert econ["blocked_reason"] == "implausible_worker_hours"
+    assert econ["inputs"]["worker_hours"] is None
+    assert econ["inputs"]["accepted_outcomes"] == 2
+    assert econ["inputs"]["total_cost_usd"] == 4.0
+
+    zero = {**base_window, "worker_hours": 0}
+    cfg_zero = _write_summary_fixture(
+        tmp_path,
+        {"schema_version": 2, "windows": {"7d": zero}},
+        name="zero",
+    )
+    snap_zero = build_evals_snapshot(cfg_zero, window="7d", now=NOW)
+    hours_zero = snap_zero["coverage_status"]["dimensions"]["worker_hours"]
+    assert hours_zero["status"] == "invalid"
+    assert hours_zero["reason"] == "implausible_worker_hours"
+    assert hours_zero["value"] is None
+    assert snap_zero["policy_economics"]["accepted_outcomes_per_worker_hour"] is None
+    assert snap_zero["policy_economics"]["inputs"]["worker_hours"] is None
+
+
+def test_demo_snapshot_carries_verified_coverage_status() -> None:
+    snap = build_evals_snapshot(BoardConfig(demo=True), window="7d", now=NOW)
+    cov = snap["coverage_status"]
+    assert cov["schema"] == "fleet-evals-coverage-status/v1"
+    assert cov["window"] == "7d"
+    assert cov["status"] == "known"
+    assert all(
+        dim["status"] == "known" and dim["verified"] is True
+        for dim in cov["dimensions"].values()
+    )
+    econ = snap["policy_economics"]
+    assert econ["blocked_reason"] is None
+    assert econ["cost_per_accepted_outcome"] is not None
+    assert econ["accepted_outcomes_per_worker_hour"] is not None
+    assert econ["total_requests_per_outcome"] is not None

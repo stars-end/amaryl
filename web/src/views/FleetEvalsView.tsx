@@ -57,15 +57,25 @@ import {
   EVAL_WINDOWS,
   filterTelemetryRows,
   firstPassTone,
+  coverageDimensionTitle,
+  coverageReasonText,
+  coverageStatusLabel,
+  coverageStatusTone,
+  evalsCoverageStatus,
   formatCostPerOutcome,
+  formatCoverageDimensionValue,
+  formatCoverageLabel,
   formatDurationCompact,
   formatLatencyMs,
   formatOutcomesPerWorkerHour,
   formatRequestsPerOutcome,
+  orderedCoverageDimensionNames,
   policyArmText,
   policyEconomicsBlockedReason,
+  policyMetricBlockedReason,
   policyRevisionText,
   policySourceText,
+  type EvalsPolicyEconomicsExtended,
   formatPct,
   formatRatePct,
   formatTps,
@@ -139,6 +149,8 @@ export function FleetEvalsView({
     [leads],
   )
   const coverageBanners = useMemo(() => deriveCoverageBanners(data), [data])
+  const coverageStatus = useMemo(() => evalsCoverageStatus(data), [data])
+  const policyEcon = data?.policy_economics as EvalsPolicyEconomicsExtended | null | undefined
   const founderQueue = useMemo(() => deriveFounderQueue(data), [data])
   const weeklyReport = data?.weekly_report ?? null
   const behavioral = data?.behavioral_findings ?? null
@@ -581,18 +593,33 @@ export function FleetEvalsView({
               <span className="mt-0.5 block font-mono text-base font-semibold text-foreground tabular-nums">
                 {formatCostPerOutcome(data?.policy_economics?.cost_per_accepted_outcome)}
               </span>
+              {policyMetricBlockedReason(policyEcon, 'cost_per_accepted_outcome') && (
+                <span className="mt-0.5 block text-[10px] leading-4 text-muted-foreground" data-testid="evals-cost-per-outcome-reason">
+                  {policyMetricBlockedReason(policyEcon, 'cost_per_accepted_outcome')}
+                </span>
+              )}
             </div>
             <div data-testid="evals-outcomes-per-worker-hour">
               <span className="text-[11px] font-medium text-muted-foreground">Accepted outcomes / worker-hour</span>
               <span className="mt-0.5 block font-mono text-base font-semibold text-foreground tabular-nums">
                 {formatOutcomesPerWorkerHour(data?.policy_economics?.accepted_outcomes_per_worker_hour)}
               </span>
+              {policyMetricBlockedReason(policyEcon, 'accepted_outcomes_per_worker_hour') && (
+                <span className="mt-0.5 block text-[10px] leading-4 text-muted-foreground" data-testid="evals-outcomes-per-worker-hour-reason">
+                  {policyMetricBlockedReason(policyEcon, 'accepted_outcomes_per_worker_hour')}
+                </span>
+              )}
             </div>
             <div data-testid="evals-requests-per-outcome">
               <span className="text-[11px] font-medium text-muted-foreground">Requests / outcome</span>
               <span className="mt-0.5 block font-mono text-base font-semibold text-foreground tabular-nums">
                 {formatRequestsPerOutcome(data?.policy_economics?.total_requests_per_outcome)}
               </span>
+              {policyMetricBlockedReason(policyEcon, 'total_requests_per_outcome') && (
+                <span className="mt-0.5 block text-[10px] leading-4 text-muted-foreground" data-testid="evals-requests-per-outcome-reason">
+                  {policyMetricBlockedReason(policyEcon, 'total_requests_per_outcome')}
+                </span>
+              )}
             </div>
             {policyEconomicsBlockedReason(data?.policy_economics) && (
               <p className="text-[11px] text-muted-foreground sm:col-span-3" data-testid="evals-policy-economics-note">
@@ -601,6 +628,107 @@ export function FleetEvalsView({
             )}
           </CardContent>
         </Card>
+
+        {/* Evidence coverage status: every dimension reports its own coverage and reason */}
+        {coverageStatus && (
+          <Card aria-labelledby="evals-coverage-status-title" data-testid="evals-coverage-status">
+            <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 border-b border-border py-2.5">
+              <div className="flex items-center gap-2">
+                <ListChecks size={13} className="text-muted-foreground" />
+                <h2 id="evals-coverage-status-title" className="text-[13px] font-semibold leading-5 tracking-tight text-foreground">
+                  Evidence Coverage
+                </h2>
+                <Badge
+                  variant={toneToBadgeVariant(coverageStatusTone(coverageStatus.status))}
+                  data-testid="evals-coverage-status-badge"
+                >
+                  {coverageStatusLabel(coverageStatus.status)}
+                </Badge>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+                <span data-testid="evals-coverage-status-window">
+                  Window <span className="font-mono text-foreground">{coverageStatus.window}</span>
+                </span>
+                <span data-testid="evals-coverage-status-schema">
+                  Schema <span className="font-mono text-foreground">{coverageStatus.schema}</span>
+                </span>
+              </div>
+            </CardHeader>
+            <CardContent className="flex flex-col gap-2 px-3 py-3">
+              <p className="text-[11px] leading-4 text-muted-foreground" data-testid="evals-coverage-status-summary">
+                Coverage <span className="font-mono text-foreground">{formatCoverageLabel(coverageStatus.coverage)}</span>
+                {' · '}
+                {coverageReasonText(coverageStatus.reason)}
+              </p>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-5" data-testid="evals-coverage-dimensions">
+                {orderedCoverageDimensionNames(coverageStatus.dimensions).map((name) => {
+                  const dim = coverageStatus.dimensions[name]
+                  if (!dim) return null
+                  const reasonText = coverageReasonText(dim.reason)
+                  const showRawReason = Boolean(dim.reason) && reasonText !== dim.reason
+                  return (
+                    <div
+                      key={name}
+                      data-testid={`evals-coverage-dimension-${name}`}
+                      data-status={dim.status}
+                      className="flex min-w-0 flex-col gap-1 rounded-md border border-border px-2.5 py-2"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-1">
+                        <span className="text-[11px] font-medium text-muted-foreground">
+                          {coverageDimensionTitle(name)}
+                        </span>
+                        <Badge variant={toneToBadgeVariant(coverageStatusTone(dim.status))} className="text-[10px]">
+                          {coverageStatusLabel(dim.status)}
+                        </Badge>
+                      </div>
+                      <span
+                        className="break-words font-mono text-sm font-semibold text-foreground tabular-nums"
+                        data-testid={`evals-coverage-dimension-${name}-value`}
+                      >
+                        {formatCoverageDimensionValue(name, dim)}
+                      </span>
+                      <span
+                        className="break-words text-[11px] text-muted-foreground"
+                        data-testid={`evals-coverage-dimension-${name}-coverage`}
+                      >
+                        {formatCoverageLabel(dim.coverage)}
+                      </span>
+                      <span className="break-words text-[10px] text-muted-foreground">
+                        Window <span className="font-mono text-foreground/90">{dim.window}</span>
+                        {dim.source ? (
+                          <>
+                            {' · Source '}
+                            <span className="font-mono text-foreground/90">{dim.source}</span>
+                          </>
+                        ) : null}
+                      </span>
+                      <span
+                        className="break-words text-[10px] leading-4 text-muted-foreground"
+                        data-testid={`evals-coverage-dimension-${name}-reason`}
+                      >
+                        {reasonText}
+                        {showRawReason ? (
+                          <span className="ml-1 font-mono text-[10px] text-muted-foreground/80">({dim.reason})</span>
+                        ) : null}
+                      </span>
+                      {dim.detail ? (
+                        <span className="break-words text-[10px] leading-4 text-muted-foreground">{dim.detail}</span>
+                      ) : null}
+                      {dim.proxy ? (
+                        <span
+                          className="break-words text-[10px] leading-4 text-[var(--color-attn)]"
+                          data-testid={`evals-coverage-dimension-${name}-proxy`}
+                        >
+                          Proxy only — not verified productivity evidence.
+                        </span>
+                      ) : null}
+                    </div>
+                  )
+                })}
+              </div>
+            </CardContent>
+          </Card>
+        )}
 
         {/* Worker Objective Code Quality Card */}
         {showWorkers && (

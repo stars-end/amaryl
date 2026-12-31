@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import math
 import re
 import sys
 import threading
@@ -2455,6 +2456,359 @@ def _opt_bool(value: Any) -> bool | None:
     return value if isinstance(value, bool) else None
 
 
+COVERAGE_STATUS_SCHEMA = "fleet-evals-coverage-status/v1"
+COVERAGE_DIMENSION_ORDER: tuple[str, ...] = (
+    "quality",
+    "worker_hours",
+    "pricing",
+    "lead_attribution",
+    "acceptance",
+)
+QUALITY_SCHEMA_VERSIONS: tuple[str, ...] = ("fleet-quality/v1", "fleet-quality/v2")
+HOURS_SCHEMA_VERSIONS: tuple[str, ...] = (
+    "fleet-hours/v1",
+    "fleet-hours/v2",
+    "worker-hours/v1",
+    "fleet-worker-hours/v1",
+)
+
+_COVERAGE_STATUS_ALIASES: dict[str, str] = {
+    "known": "known",
+    "ok": "known",
+    "complete": "known",
+    "verified": "known",
+    "partial": "partial",
+    "incomplete": "partial",
+    "unknown": "unknown",
+    "unavailable": "unknown",
+    "missing": "missing",
+    "verified_zero": "verified_zero",
+    "verified-zero": "verified_zero",
+    "verified zero": "verified_zero",
+    "known_zero": "verified_zero",
+    "zero": "verified_zero",
+    "stale_schema": "stale_schema",
+    "unsupported_schema": "stale_schema",
+    "invalid": "invalid",
+    "implausible": "invalid",
+    "proxy": "proxy",
+    "estimated": "proxy",
+    "ambiguous": "ambiguous",
+}
+
+_COVERAGE_COUNT_ALIASES: dict[str, tuple[str, ...]] = {
+    "known": (
+        "known",
+        "known_rows",
+        "rows_known",
+        "known_sessions",
+        "sessions_known",
+        "known_count",
+        "n_known",
+    ),
+    "partial": (
+        "partial",
+        "partial_rows",
+        "rows_partial",
+        "partial_sessions",
+        "sessions_partial",
+        "partial_count",
+        "n_partial",
+    ),
+    "unknown": (
+        "unknown",
+        "unknown_rows",
+        "rows_unknown",
+        "unknown_sessions",
+        "sessions_unknown",
+        "unknown_count",
+        "n_unknown",
+    ),
+    "total": (
+        "total",
+        "total_rows",
+        "rows_total",
+        "total_sessions",
+        "sessions_total",
+        "total_count",
+        "n_total",
+        "rows",
+        "sessions",
+    ),
+}
+
+_COVERAGE_LABEL_RE = re.compile(
+    r"^\s*(\d+)\s*/\s*(\d+)\s*(known|partial|unknown|verified[\s_-]*zero)\s*$",
+    re.IGNORECASE,
+)
+
+
+def _first_present(*values: Any) -> Any:
+    for value in values:
+        if value is not None:
+            return value
+    return None
+
+
+def _coverage_nonneg_int(value: Any) -> int | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return max(0, value)
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            return None
+        return max(0, int(value))
+    if isinstance(value, str):
+        text = value.strip()
+        if text.isdigit():
+            return int(text)
+    return None
+
+
+def _coverage_number(value: Any) -> float | None:
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        num = float(value)
+    else:
+        try:
+            num = float(str(value).strip())
+        except (TypeError, ValueError):
+            return None
+    return num if math.isfinite(num) else None
+
+
+def _normalize_coverage_status(value: Any) -> str | None:
+    text = _clean_str(value).strip().lower().replace(" ", "_").replace("-", "_")
+    if not text:
+        return None
+    return _COVERAGE_STATUS_ALIASES.get(text)
+
+
+def _extract_coverage_counts(raw: Any, *, total_fallback: int | None = None) -> dict[str, Any] | None:
+    if raw is None:
+        return None
+    if isinstance(raw, str):
+        text = raw.strip()
+        match = _COVERAGE_LABEL_RE.match(text)
+        if not match:
+            return None
+        n1 = int(match.group(1))
+        total = int(match.group(2))
+        kind = match.group(3).strip().lower().replace(" ", "_").replace("-", "_")
+        if kind == "unknown":
+            return {"known": 0, "partial": 0, "unknown": n1, "total": total, "label": text, "verified_zero": False}
+        if kind == "known":
+            return {"known": n1, "partial": 0, "unknown": max(0, total - n1), "total": total, "label": text, "verified_zero": False}
+        if kind == "partial":
+            return {"known": 0, "partial": n1, "unknown": max(0, total - n1), "total": total, "label": text, "verified_zero": False}
+        if kind.startswith("verified"):
+            return {"known": n1, "partial": 0, "unknown": 0, "total": total, "label": text, "verified_zero": True}
+        return None
+    if not isinstance(raw, Mapping):
+        return None
+    for nested_key in ("coverage", "coverage_status"):
+        nested = raw.get(nested_key)
+        if isinstance(nested, (Mapping, str)):
+            inner = _extract_coverage_counts(nested, total_fallback=total_fallback)
+            if inner is not None:
+                return inner
+    counts: dict[str, int] = {}
+    for name, aliases in _COVERAGE_COUNT_ALIASES.items():
+        for alias in aliases:
+            if alias in raw:
+                parsed = _coverage_nonneg_int(raw.get(alias))
+                if parsed is not None:
+                    counts[name] = parsed
+                    break
+    label = raw.get("label") if raw.get("label") is not None else raw.get("coverage_label")
+    if not counts:
+        if isinstance(label, str):
+            parsed_label = _extract_coverage_counts(label, total_fallback=total_fallback)
+            if parsed_label is not None:
+                return parsed_label
+        return None
+    known = counts.get("known")
+    partial = counts.get("partial")
+    unknown = counts.get("unknown")
+    total = counts.get("total")
+    if total is None:
+        if known is not None or partial is not None or unknown is not None:
+            total = (known or 0) + (partial or 0) + (unknown or 0)
+        elif total_fallback is not None:
+            total = total_fallback
+    if total is not None:
+        if unknown is None and (known is not None or partial is not None):
+            unknown = max(0, total - (known or 0) - (partial or 0))
+        if known is None and partial is not None and unknown is not None:
+            known = max(0, total - partial - unknown)
+        if partial is None and known is not None and unknown is not None:
+            partial = max(0, total - known - unknown)
+    verified_zero = False
+    if isinstance(label, str):
+        parsed_label = _extract_coverage_counts(label, total_fallback=total_fallback)
+        if parsed_label is not None:
+            verified_zero = bool(parsed_label.get("verified_zero"))
+    return {
+        "known": known,
+        "partial": partial,
+        "unknown": unknown,
+        "total": total,
+        "label": label if isinstance(label, str) else None,
+        "verified_zero": verified_zero,
+    }
+
+
+def _coverage_label(
+    known: int | None,
+    partial: int | None,
+    unknown: int | None,
+    total: int | None,
+    *,
+    verified_zero: bool = False,
+) -> str:
+    k = known if known is not None else 0
+    p = partial if partial is not None else 0
+    u = unknown if unknown is not None else 0
+    t = total if total is not None else (k + p + u)
+    if verified_zero:
+        if t > 0:
+            return f"{k if k > 0 else t}/{t} verified zero"
+        return "0/0 verified zero"
+    if t <= 0:
+        return "0/0 unknown"
+    if u >= t and k == 0 and p == 0:
+        return f"{t}/{t} unknown"
+    if p > 0:
+        return f"{k}/{t} known · {p}/{t} partial · {u}/{t} unknown"
+    if k >= t:
+        return f"{k}/{t} known"
+    if k > 0 and u > 0:
+        return f"{k}/{t} known · {u}/{t} unknown"
+    if u > 0:
+        return f"{u}/{t} unknown"
+    return f"{k}/{t} known"
+
+
+def _make_coverage(
+    counts: Mapping[str, Any] | None,
+    *,
+    total_fallback: int | None = None,
+    verified_zero: bool = False,
+) -> dict[str, Any]:
+    data = counts if isinstance(counts, Mapping) else {}
+    known = _coverage_nonneg_int(data.get("known"))
+    partial = _coverage_nonneg_int(data.get("partial"))
+    unknown = _coverage_nonneg_int(data.get("unknown"))
+    total = _coverage_nonneg_int(data.get("total"))
+    if total is None:
+        total = total_fallback
+    if total is None:
+        if known is None and partial is None and unknown is None:
+            total = 0
+        else:
+            total = (known or 0) + (partial or 0) + (unknown or 0)
+    known = known if known is not None else 0
+    partial = partial if partial is not None else 0
+    if unknown is None:
+        unknown = max(0, total - known - partial)
+    if known + partial + unknown > total and total > 0:
+        overflow = known + partial + unknown - total
+        if unknown >= overflow:
+            unknown -= overflow
+        elif partial >= overflow:
+            partial -= overflow
+        elif known >= overflow:
+            known -= overflow
+    return {
+        "known": known,
+        "partial": partial,
+        "unknown": unknown,
+        "total": total,
+        "label": _coverage_label(known, partial, unknown, total, verified_zero=verified_zero),
+    }
+
+
+def _make_coverage_dimension(
+    *,
+    status: str,
+    reason: str | None,
+    window: str,
+    source: str | None,
+    coverage: Mapping[str, Any],
+    value: Any = None,
+    proxy_value: Any = None,
+    proxy: bool = False,
+    verified: bool = False,
+    detail: str | None = None,
+) -> dict[str, Any]:
+    dim: dict[str, Any] = {
+        "status": status,
+        "reason": reason,
+        "window": window,
+        "source": source,
+        "coverage": dict(coverage),
+        "value": value,
+        "proxy": bool(proxy),
+        "verified": bool(verified),
+        "detail": detail,
+    }
+    if proxy_value is not None:
+        dim["proxy_value"] = proxy_value
+    return dim
+
+
+def _block_detail(block: Mapping[str, Any] | None, fallback: str | None = None) -> str | None:
+    if isinstance(block, Mapping):
+        text = _clean_str(block.get("detail"))
+        if text:
+            return text
+    return fallback
+
+
+def _block_value(block: Mapping[str, Any], keys: tuple[str, ...]) -> Any:
+    for key in keys:
+        if key in block and block.get(key) is not None:
+            return block.get(key)
+    return None
+
+
+def _block_coverage_counts(block: Mapping[str, Any] | None, *, total_fallback: int | None) -> dict[str, Any] | None:
+    if not isinstance(block, Mapping):
+        return None
+    counts = _extract_coverage_counts(block, total_fallback=total_fallback)
+    if counts is None:
+        counts = _extract_coverage_counts(block.get("coverage_status"), total_fallback=total_fallback)
+    return counts
+
+
+def _producer_coverage_dimension(coverage_inputs: Mapping[str, Any], name: str) -> Mapping[str, Any] | None:
+    cs = coverage_inputs.get("coverage_status")
+    if isinstance(cs, Mapping):
+        dims = cs.get("dimensions")
+        if isinstance(dims, Mapping):
+            dim = dims.get(name)
+            if isinstance(dim, Mapping):
+                return dim
+    alias_keys = {
+        "quality": ("quality_block", "quality_raw"),
+        "worker_hours": ("hours",),
+        "pricing": ("pricing",),
+        "lead_attribution": ("lead_attribution",),
+        "acceptance": ("acceptance",),
+    }.get(name, ())
+    for key in alias_keys:
+        block = coverage_inputs.get(key)
+        if isinstance(block, Mapping):
+            return block
+    return None
+
+
+def _window_hours_for(window: str) -> float:
+    delta = WINDOW_DELTAS.get(window)
+    return delta.total_seconds() / 3600.0 if delta is not None else 24.0
+
 _QUALITY_FLOAT_KEYS = (
     "churn_3d_pct",
     "churn_3d_fix_pct",
@@ -2531,16 +2885,38 @@ def _parse_quality_block(raw: Any, *, window: str) -> dict[str, Any] | None:
     layers_raw = raw.get("layers")
     layers = [str(x) for x in layers_raw] if isinstance(layers_raw, list) else None
     fleet_raw = raw.get("fleet")
+    schema = _clean_str(raw.get("schema")) or None
+    status_raw = _clean_str(raw.get("status")) or None
+    reason = _clean_str(raw.get("reason")) or None
+    coverage = _block_coverage_counts(raw, total_fallback=None)
+    if schema is not None and schema not in QUALITY_SCHEMA_VERSIONS:
+        return {
+            "schema": schema,
+            "layers": layers,
+            "window": _clean_str(raw.get("window")) or window,
+            "status": "stale_schema",
+            "reason": reason or "unsupported_schema",
+            "fleet": None,
+            "by_repo": {},
+            "by_lead": {},
+            "by_lead_model": {},
+            "by_worker_model": {},
+            "coverage": coverage,
+            "verified_zero": False,
+        }
     return {
-        "schema": _clean_str(raw.get("schema")) or None,
+        "schema": schema,
         "layers": layers,
         "window": _clean_str(raw.get("window")) or window,
-        "status": _clean_str(raw.get("status")) or None,
+        "status": status_raw,
+        "reason": reason,
         "fleet": _normalize_quality_metrics(fleet_raw) if isinstance(fleet_raw, Mapping) else None,
         "by_repo": _map_rows(raw.get("by_repo")),
         "by_lead": _map_rows(raw.get("by_lead")),
         "by_lead_model": _map_rows(raw.get("by_lead_model")),
         "by_worker_model": _map_rows(raw.get("by_worker_model")),
+        "coverage": coverage,
+        "verified_zero": _normalize_coverage_status(status_raw) == "verified_zero" or bool(coverage and coverage.get("verified_zero")),
     }
 
 
@@ -2550,6 +2926,11 @@ def _apply_quality_worker_churn(
 ) -> None:
     """Overlay producer-rollup churn aggregates onto fleet-level worker rows."""
     if not isinstance(quality_block, Mapping):
+        return
+    if str(quality_block.get("status") or "") == "stale_schema":
+        return
+    schema = quality_block.get("schema")
+    if isinstance(schema, str) and schema and schema not in QUALITY_SCHEMA_VERSIONS:
         return
     by_model = quality_block.get("by_worker_model")
     if not isinstance(by_model, Mapping) or not by_model:
@@ -3049,10 +3430,45 @@ def _load_summary_for_window(
     lead_attr_flag = win_data.get("lead_attribution_ambiguous")
     if lead_attr_flag is None:
         lead_attr_flag = payload.get("lead_attribution_ambiguous")
+    dominant_85_present = any(_to_int(r.get("dominant_85_beads"), 0) > 0 for r in (raw_workers or []) if isinstance(r, Mapping))
     lead_attr_ambiguous = bool(lead_attr_flag) or any(
         str(r.get("attribution_mode") or "").strip().lower() not in ("", "clean", "clean_100")
         for r in raw_lead_records
-    ) or any(_to_int(r.get("dominant_85_beads"), 0) > 0 for r in (raw_workers or []) if isinstance(r, Mapping))
+    ) or dominant_85_present
+    hours_block_raw = _first_present(
+        win_data.get("hours"),
+        payload.get("hours"),
+        win_data.get("worker_hours_coverage"),
+        payload.get("worker_hours_coverage"),
+        win_data.get("hours_coverage"),
+        payload.get("hours_coverage"),
+    )
+    acceptance_block_raw = _first_present(
+        win_data.get("acceptance"),
+        payload.get("acceptance"),
+        win_data.get("accepted_outcomes_coverage"),
+        payload.get("accepted_outcomes_coverage"),
+        win_data.get("acceptance_coverage"),
+        payload.get("acceptance_coverage"),
+    )
+    pricing_block_raw = _first_present(
+        win_data.get("pricing"),
+        payload.get("pricing"),
+        win_data.get("price"),
+        payload.get("price"),
+    )
+    lead_attribution_raw = _first_present(win_data.get("lead_attribution"), payload.get("lead_attribution"))
+    coverage_status_raw = _first_present(win_data.get("coverage_status"), payload.get("coverage_status"))
+    worker_hours_scalar_raw = _first_present(win_data.get("worker_hours"), payload.get("worker_hours"))
+    if isinstance(worker_hours_scalar_raw, Mapping):
+        if hours_block_raw is None:
+            hours_block_raw = worker_hours_scalar_raw
+        worker_hours_scalar_raw = None
+    accepted_outcomes_scalar_raw = _first_present(win_data.get("accepted_outcomes"), payload.get("accepted_outcomes"))
+    if isinstance(accepted_outcomes_scalar_raw, Mapping):
+        if acceptance_block_raw is None:
+            acceptance_block_raw = accepted_outcomes_scalar_raw
+        accepted_outcomes_scalar_raw = None
     return {
         "used": True,
         "meta": meta,
@@ -3066,7 +3482,7 @@ def _load_summary_for_window(
         "window_fpc_pending": fpc_pending,
         "window_unfinalized": bool(unfinalized_outcomes > 0 or merged_finalized is False),
         "lead_attribution_ambiguous": lead_attr_ambiguous,
-        "worker_hours": _opt_float(win_data.get("worker_hours")),
+        "worker_hours": _coverage_number(worker_hours_scalar_raw),
         "policy_source": policy_source,
         "substantial_merged": sum_sub_merged,
         "substantial_fpc": sum_sub_fpc,
@@ -3074,6 +3490,36 @@ def _load_summary_for_window(
         "workers_by_repo": workers_by_repo,
         "summary_leads": raw_lead_records,
         "projection_sections": _parse_projection_sections(payload, window=window, window_data=win_data),
+        "coverage_inputs": {
+            "coverage_status": coverage_status_raw,
+            "quality_raw": quality_raw,
+            "quality_block": quality_block,
+            "hours": hours_block_raw,
+            "acceptance": acceptance_block_raw,
+            "pricing": pricing_block_raw,
+            "lead_attribution": lead_attribution_raw,
+            "worker_hours_scalar": _coverage_number(worker_hours_scalar_raw),
+            "worker_hours_scalar_present": worker_hours_scalar_raw is not None,
+            "accepted_outcomes_scalar": _coverage_nonneg_int(accepted_outcomes_scalar_raw),
+            "accepted_outcomes_scalar_present": accepted_outcomes_scalar_raw is not None,
+            "window_merged": window_merged,
+            "window_merged_source": "summary",
+            "window_beads": window_beads,
+            "total_rows": total_rows,
+            "unfinalized": bool(unfinalized_outcomes > 0 or merged_finalized is False),
+            "lead_attribution_ambiguous": lead_attr_ambiguous,
+            "lead_attribution_evidence": bool(raw_lead_records)
+            or (lead_attr_flag is not None)
+            or dominant_85_present
+            or any(
+                isinstance(r, Mapping)
+                and any(
+                    r.get(k) is not None
+                    for k in ("clean_beads", "clean_100_beads", "dominant_beads", "dominant_85_beads")
+                )
+                for r in (raw_workers or [])
+            ),
+        },
     }
 
 
@@ -3602,50 +4048,1155 @@ def _resolve_policy_metadata(
     }
 
 
+def _build_quality_dimension(
+    *,
+    window: str,
+    coverage_inputs: Mapping[str, Any],
+    candidate_total: int,
+    summary_unsupported_schema: bool,
+) -> dict[str, Any]:
+    total = max(0, int(candidate_total))
+    unknown_cov = _make_coverage(None, total_fallback=total)
+    block = _producer_coverage_dimension(coverage_inputs, "quality")
+    if not isinstance(block, Mapping):
+        if summary_unsupported_schema:
+            return _make_coverage_dimension(
+                status="stale_schema",
+                reason="unsupported_schema",
+                window=window,
+                source="summary",
+                coverage=unknown_cov,
+                detail="summary.json schema is not supported; quality evidence was not applied.",
+            )
+        return _make_coverage_dimension(
+            status="unknown",
+            reason="quality_evidence_unknown",
+            window=window,
+            source=None,
+            coverage=unknown_cov,
+            detail="No quality evidence block was provided for this window.",
+        )
+    schema = _clean_str(block.get("schema")) or None
+    if schema is not None and schema not in QUALITY_SCHEMA_VERSIONS:
+        return _make_coverage_dimension(
+            status="stale_schema",
+            reason="unsupported_schema",
+            window=window,
+            source=_clean_str(block.get("source")) or "summary",
+            coverage=_make_coverage(_block_coverage_counts(block, total_fallback=total), total_fallback=total),
+            detail=f"Quality schema '{schema}' is not supported; quality metrics were not applied.",
+        )
+    explicit_status = _normalize_coverage_status(block.get("status"))
+    explicit_reason = _clean_str(block.get("reason")) or None
+    if explicit_status == "stale_schema":
+        return _make_coverage_dimension(
+            status="stale_schema",
+            reason=explicit_reason or "unsupported_schema",
+            window=window,
+            source=_clean_str(block.get("source")) or "summary",
+            coverage=_make_coverage(_block_coverage_counts(block, total_fallback=total), total_fallback=total),
+            detail=_block_detail(block, "Quality evidence uses an unsupported schema; quality metrics were not applied."),
+        )
+    counts = _block_coverage_counts(block, total_fallback=total)
+    verified_zero = explicit_status == "verified_zero" or bool(isinstance(counts, Mapping) and counts.get("verified_zero"))
+    fleet_raw = block.get("fleet")
+    has_metrics = bool(
+        (isinstance(fleet_raw, Mapping) and any(v is not None for v in fleet_raw.values()))
+        or any(isinstance(block.get(k), Mapping) and block.get(k) for k in ("by_repo", "by_lead", "by_lead_model", "by_worker_model"))
+        or block.get("value") is not None
+    )
+    if verified_zero:
+        status = "verified_zero"
+    elif explicit_status in ("unknown", "missing", "partial", "proxy", "ambiguous", "invalid"):
+        status = explicit_status
+    elif isinstance(counts, Mapping) and counts.get("total") is not None:
+        k = int(counts.get("known") or 0)
+        p = int(counts.get("partial") or 0)
+        u = int(counts.get("unknown") or 0)
+        t = int(counts.get("total") or 0)
+        if t > 0 and u >= t:
+            status = "unknown"
+        elif p > 0 or (k < t and (k > 0 or u > 0)):
+            status = "partial" if (k > 0 or p > 0) else "unknown"
+        elif k >= t and t > 0:
+            status = "known"
+        else:
+            status = "unknown"
+    elif explicit_status == "known":
+        status = "known"
+    elif has_metrics:
+        status = "known"
+    else:
+        status = "unknown"
+    if counts is None and status == "known":
+        coverage = _make_coverage({"known": total, "partial": 0, "unknown": 0, "total": total})
+    else:
+        coverage = _make_coverage(counts, total_fallback=total, verified_zero=status == "verified_zero")
+    reason_map = {
+        "known": "quality_evidence_known",
+        "partial": "quality_evidence_partial",
+        "unknown": "quality_evidence_unknown",
+        "verified_zero": "quality_verified_zero",
+        "proxy": "quality_proxy",
+        "ambiguous": "quality_ambiguous",
+        "invalid": "invalid_quality",
+        "missing": "quality_evidence_missing",
+    }
+    reason = explicit_reason or reason_map.get(status, "quality_evidence_unknown")
+    value = block.get("value") if block.get("value") is not None else (fleet_raw if isinstance(fleet_raw, Mapping) else None)
+    if status in ("unknown", "stale_schema", "invalid", "missing"):
+        value = None
+    proxy = status == "proxy"
+    return _make_coverage_dimension(
+        status=status,
+        reason=reason,
+        window=_clean_str(block.get("window")) or window,
+        source=_clean_str(block.get("source")) or ("summary" if coverage_inputs.get("quality_block") is not None else None),
+        coverage=coverage,
+        value=value,
+        proxy_value=block.get("proxy_value") if proxy else None,
+        proxy=proxy,
+        verified=status in ("known", "verified_zero"),
+        detail=_block_detail(block, f"Quality evidence coverage is {coverage['label']} for window {window}."),
+    )
+
+
+def _build_worker_hours_dimension(
+    *,
+    window: str,
+    coverage_inputs: Mapping[str, Any],
+    candidate_total: int,
+    summary_unsupported_schema: bool,
+) -> dict[str, Any]:
+    total = max(0, int(candidate_total))
+    unknown_cov = _make_coverage(None, total_fallback=total)
+    block = _producer_coverage_dimension(coverage_inputs, "worker_hours")
+    window_hours = _window_hours_for(window)
+    pairing_hours = _coverage_number(coverage_inputs.get("pairing_worker_hours"))
+    pairing_sessions = _coverage_nonneg_int(coverage_inputs.get("pairing_worker_sessions"))
+    ledger_hours = _coverage_number(coverage_inputs.get("ledger_merge_hours"))
+    scalar_present = bool(coverage_inputs.get("worker_hours_scalar_present"))
+    scalar_value = _coverage_number(coverage_inputs.get("worker_hours_scalar"))
+    if isinstance(block, Mapping):
+        schema = _clean_str(block.get("schema") or block.get("schema_version")) or None
+        if schema is not None and schema not in HOURS_SCHEMA_VERSIONS:
+            return _make_coverage_dimension(
+                status="stale_schema",
+                reason="unsupported_schema",
+                window=window,
+                source=_clean_str(block.get("source")) or "summary",
+                coverage=_make_coverage(_block_coverage_counts(block, total_fallback=total), total_fallback=total),
+                detail=f"Worker-hours schema '{schema}' is not supported; hours were not applied.",
+            )
+        explicit_status = _normalize_coverage_status(block.get("status"))
+        explicit_reason = _clean_str(block.get("reason")) or None
+        if explicit_status == "stale_schema":
+            return _make_coverage_dimension(
+                status="stale_schema",
+                reason=explicit_reason or "unsupported_schema",
+                window=window,
+                source=_clean_str(block.get("source")) or "summary",
+                coverage=_make_coverage(_block_coverage_counts(block, total_fallback=total), total_fallback=total),
+                detail=_block_detail(block, "Worker-hours evidence uses an unsupported schema; hours were not applied."),
+            )
+        counts = _block_coverage_counts(block, total_fallback=total)
+        raw_value = _block_value(block, ("value", "worker_hours", "hours", "duration_hours", "total_hours"))
+        value_num = _coverage_number(raw_value)
+        sessions = (
+            _coverage_nonneg_int(_block_value(block, ("sessions", "session_count", "worker_sessions")))
+            or pairing_sessions
+            or (total if total > 0 else 1)
+        )
+        verified_zero = (
+            explicit_status == "verified_zero"
+            or bool(isinstance(counts, Mapping) and counts.get("verified_zero"))
+            or (
+                explicit_status == "known"
+                and value_num == 0
+                and isinstance(counts, Mapping)
+                and int(counts.get("total") or 0) > 0
+                and int(counts.get("known") or 0) >= int(counts.get("total") or 0)
+            )
+        )
+        coverage_base = _make_coverage(counts, total_fallback=total, verified_zero=verified_zero)
+        if explicit_status in ("invalid", "ambiguous"):
+            return _make_coverage_dimension(
+                status=explicit_status,
+                reason=explicit_reason or ("implausible_worker_hours" if explicit_status == "invalid" else "worker_hours_ambiguous"),
+                window=_clean_str(block.get("window")) or window,
+                source=_clean_str(block.get("source")) or "summary",
+                coverage=coverage_base,
+                value=None,
+                verified=False,
+                detail=_block_detail(block, "Worker-hours evidence is not usable for verified metrics."),
+            )
+        if explicit_status == "proxy" or block.get("proxy") is True:
+            proxy_value = value_num
+            if proxy_value is None:
+                proxy_value = _coverage_number(block.get("proxy_value"))
+            if proxy_value is not None and (
+                not math.isfinite(proxy_value) or proxy_value <= 0 or proxy_value > window_hours * max(sessions, 1)
+            ):
+                return _make_coverage_dimension(
+                    status="invalid",
+                    reason="implausible_worker_hours",
+                    window=window,
+                    source=_clean_str(block.get("source")) or "summary",
+                    coverage=coverage_base,
+                    value=None,
+                    detail="Worker-hours proxy is outside plausible bounds for the window.",
+                )
+            return _make_coverage_dimension(
+                status="proxy",
+                reason=explicit_reason or "worker_hours_proxy",
+                window=_clean_str(block.get("window")) or window,
+                source=_clean_str(block.get("source")) or "summary",
+                coverage=coverage_base,
+                value=None,
+                proxy_value=proxy_value,
+                proxy=True,
+                verified=False,
+                detail=_block_detail(block, "Worker hours come from a proxy, not verified productivity evidence."),
+            )
+        if verified_zero:
+            return _make_coverage_dimension(
+                status="verified_zero",
+                reason=explicit_reason or "worker_hours_verified_zero",
+                window=_clean_str(block.get("window")) or window,
+                source=_clean_str(block.get("source")) or "summary",
+                coverage=coverage_base,
+                value=0.0,
+                verified=True,
+                detail=_block_detail(block, "Producer verified zero worker hours for this window."),
+            )
+        if value_num is None:
+            status = explicit_status if explicit_status in ("unknown", "missing", "partial") else "unknown"
+            return _make_coverage_dimension(
+                status=status,
+                reason=explicit_reason or ("missing_worker_hours" if status in ("unknown", "missing") else "worker_hours_partial"),
+                window=_clean_str(block.get("window")) or window,
+                source=_clean_str(block.get("source")) or "summary",
+                coverage=coverage_base,
+                value=None,
+                verified=False,
+                detail=_block_detail(block, "Worker hours are unknown for this window."),
+            )
+        if not math.isfinite(value_num) or value_num < 0:
+            return _make_coverage_dimension(
+                status="invalid",
+                reason="implausible_worker_hours",
+                window=window,
+                source=_clean_str(block.get("source")) or "summary",
+                coverage=coverage_base,
+                value=None,
+                detail="Worker hours are non-finite or negative.",
+            )
+        if value_num == 0:
+            return _make_coverage_dimension(
+                status="invalid",
+                reason="implausible_worker_hours",
+                window=window,
+                source=_clean_str(block.get("source")) or "summary",
+                coverage=coverage_base,
+                value=None,
+                detail="Zero worker hours requires explicit verified-zero coverage.",
+            )
+        if value_num > window_hours * max(sessions, 1):
+            return _make_coverage_dimension(
+                status="invalid",
+                reason="implausible_worker_hours",
+                window=window,
+                source=_clean_str(block.get("source")) or "summary",
+                coverage=coverage_base,
+                value=None,
+                detail=f"Worker hours exceed plausible window capacity ({window_hours:g}h x {max(sessions, 1)} session(s)).",
+            )
+        status = "known"
+        if explicit_status == "partial":
+            status = "partial"
+        elif isinstance(counts, Mapping) and int(counts.get("total") or 0) > 0:
+            k = int(counts.get("known") or 0)
+            p = int(counts.get("partial") or 0)
+            u = int(counts.get("unknown") or 0)
+            t = int(counts.get("total") or 0)
+            if u >= t:
+                return _make_coverage_dimension(
+                    status="unknown",
+                    reason="contradicted_by_coverage",
+                    window=window,
+                    source=_clean_str(block.get("source")) or "summary",
+                    coverage=coverage_base,
+                    value=None,
+                    verified=False,
+                    detail="Worker-hours coverage says all rows are unknown; producer value was not used.",
+                )
+            if p > 0 or (k < t and k > 0):
+                status = "partial"
+            elif k >= t:
+                status = "known"
+        elif explicit_status in ("unknown", "missing"):
+            status = explicit_status
+        if status == "known" and counts is None:
+            coverage = _make_coverage({"known": total, "partial": 0, "unknown": 0, "total": total})
+        else:
+            coverage = coverage_base
+        return _make_coverage_dimension(
+            status=status,
+            reason=explicit_reason or ("worker_hours_partial" if status == "partial" else "worker_hours_known"),
+            window=_clean_str(block.get("window")) or window,
+            source=_clean_str(block.get("source")) or "summary",
+            coverage=coverage,
+            value=value_num,
+            verified=status == "known",
+            detail=_block_detail(block, f"Worker-hours coverage is {coverage['label']} for window {window}."),
+        )
+    if scalar_present or scalar_value is not None:
+        sessions = pairing_sessions or (total if total > 0 else 1)
+        if scalar_value is None or not math.isfinite(scalar_value) or scalar_value < 0:
+            return _make_coverage_dimension(
+                status="invalid",
+                reason="implausible_worker_hours",
+                window=window,
+                source="summary",
+                coverage=unknown_cov,
+                value=None,
+                detail="Summary worker hours are non-finite or negative.",
+            )
+        if scalar_value == 0:
+            return _make_coverage_dimension(
+                status="invalid",
+                reason="implausible_worker_hours",
+                window=window,
+                source="summary",
+                coverage=unknown_cov,
+                value=None,
+                detail="Zero summary worker hours requires explicit verified-zero coverage.",
+            )
+        if scalar_value > window_hours * max(sessions, 1):
+            return _make_coverage_dimension(
+                status="invalid",
+                reason="implausible_worker_hours",
+                window=window,
+                source="summary",
+                coverage=unknown_cov,
+                value=None,
+                detail=f"Summary worker hours exceed plausible window capacity ({window_hours:g}h x {max(sessions, 1)} session(s)).",
+            )
+        scalar_total = total if total > 0 else 1
+        return _make_coverage_dimension(
+            status="known",
+            reason="summary_worker_hours",
+            window=window,
+            source="summary",
+            coverage=_make_coverage({"known": scalar_total, "partial": 0, "unknown": 0, "total": scalar_total}),
+            value=scalar_value,
+            verified=True,
+            detail=f"Producer summary reports {scalar_value:.4g} worker hours for window {window}.",
+        )
+    if summary_unsupported_schema:
+        return _make_coverage_dimension(
+            status="stale_schema",
+            reason="unsupported_schema",
+            window=window,
+            source="summary",
+            coverage=unknown_cov,
+            value=None,
+            detail="summary.json schema is not supported; worker-hours evidence was not applied.",
+        )
+    for proxy_value, proxy_reason, proxy_source in (
+        (pairing_hours, "worker_hours_role_duration_proxy", "summary.pairing"),
+        (ledger_hours, "worker_hours_merge_s_proxy", "ledger"),
+    ):
+        if proxy_value is None:
+            continue
+        sessions = pairing_sessions or (total if total > 0 else 1)
+        if not math.isfinite(proxy_value) or proxy_value <= 0 or proxy_value > window_hours * max(sessions, 1):
+            return _make_coverage_dimension(
+                status="invalid",
+                reason="implausible_worker_hours",
+                window=window,
+                source=proxy_source,
+                coverage=unknown_cov,
+                value=None,
+                detail="Worker-hours proxy is outside plausible bounds for the window.",
+            )
+        return _make_coverage_dimension(
+            status="proxy",
+            reason=proxy_reason,
+            window=window,
+            source=proxy_source,
+            coverage=unknown_cov,
+            value=None,
+            proxy_value=proxy_value,
+            proxy=True,
+            verified=False,
+            detail="Worker hours come from a duration proxy, not verified productivity evidence.",
+        )
+    return _make_coverage_dimension(
+        status="unknown",
+        reason="missing_worker_hours",
+        window=window,
+        source=None,
+        coverage=unknown_cov,
+        value=None,
+        detail="No worker-hours evidence is available for this window.",
+    )
+
+
+def _build_pricing_dimension(
+    *,
+    window: str,
+    coverage_inputs: Mapping[str, Any],
+    routing_total_cost_usd: float | None,
+) -> dict[str, Any]:
+    block = _producer_coverage_dimension(coverage_inputs, "pricing")
+    if isinstance(block, Mapping):
+        explicit_status = _normalize_coverage_status(block.get("status"))
+        explicit_reason = _clean_str(block.get("reason")) or None
+        counts = _block_coverage_counts(block, total_fallback=None)
+        count_total = _coverage_nonneg_int(counts.get("total")) if isinstance(counts, Mapping) else None
+        scalar_total = count_total if count_total and count_total > 0 else 1
+        coverage_base = _make_coverage(counts, total_fallback=scalar_total)
+        raw_value = _block_value(block, ("value", "total_cost_usd", "cost_usd", "price_usd", "price", "usd", "amount", "total_usd"))
+        value_num = _coverage_number(raw_value)
+        verified_zero = (
+            explicit_status == "verified_zero"
+            or bool(isinstance(counts, Mapping) and counts.get("verified_zero"))
+            or (
+                explicit_status == "known"
+                and value_num == 0
+                and isinstance(counts, Mapping)
+                and int(counts.get("total") or 0) > 0
+                and int(counts.get("known") or 0) >= int(counts.get("total") or 0)
+            )
+        )
+        if explicit_status in ("stale_schema", "invalid", "ambiguous"):
+            return _make_coverage_dimension(
+                status=explicit_status,
+                reason=explicit_reason or ("missing_price" if explicit_status == "stale_schema" else "invalid_price"),
+                window=_clean_str(block.get("window")) or window,
+                source=_clean_str(block.get("source")) or "summary",
+                coverage=coverage_base,
+                value=None,
+                verified=False,
+                detail=_block_detail(block, "Pricing evidence is not usable."),
+            )
+        if explicit_status == "proxy" or block.get("proxy") is True:
+            proxy_value = value_num if value_num is not None else _coverage_number(block.get("proxy_value"))
+            return _make_coverage_dimension(
+                status="proxy",
+                reason=explicit_reason or "pricing_proxy",
+                window=_clean_str(block.get("window")) or window,
+                source=_clean_str(block.get("source")) or "summary",
+                coverage=coverage_base,
+                value=None,
+                proxy_value=proxy_value,
+                proxy=True,
+                verified=False,
+                detail=_block_detail(block, "Pricing is a proxy value."),
+            )
+        if verified_zero:
+            return _make_coverage_dimension(
+                status="verified_zero",
+                reason=explicit_reason or "pricing_verified_zero",
+                window=_clean_str(block.get("window")) or window,
+                source=_clean_str(block.get("source")) or "summary",
+                coverage=_make_coverage(counts, total_fallback=scalar_total, verified_zero=True),
+                value=0.0,
+                verified=True,
+                detail=_block_detail(block, "Producer verified zero price for this window."),
+            )
+        if value_num is None:
+            status = explicit_status if explicit_status in ("unknown", "missing", "partial") else "missing"
+            return _make_coverage_dimension(
+                status=status,
+                reason=explicit_reason or "missing_price",
+                window=_clean_str(block.get("window")) or window,
+                source=_clean_str(block.get("source")) or "summary",
+                coverage=coverage_base,
+                value=None,
+                verified=False,
+                detail=_block_detail(block, "Price evidence is missing for this window."),
+            )
+        if not math.isfinite(value_num) or value_num < 0:
+            return _make_coverage_dimension(
+                status="invalid",
+                reason="invalid_price",
+                window=window,
+                source=_clean_str(block.get("source")) or "summary",
+                coverage=coverage_base,
+                value=None,
+                detail="Price is non-finite or negative.",
+            )
+        if value_num == 0:
+            return _make_coverage_dimension(
+                status="missing",
+                reason="missing_price",
+                window=window,
+                source=_clean_str(block.get("source")) or "summary",
+                coverage=coverage_base,
+                value=None,
+                verified=False,
+                detail="Zero price without explicit verified-zero coverage is treated as missing.",
+            )
+        status = "known"
+        if explicit_status == "partial":
+            status = "partial"
+        elif isinstance(counts, Mapping) and int(counts.get("total") or 0) > 0:
+            k = int(counts.get("known") or 0)
+            p = int(counts.get("partial") or 0)
+            u = int(counts.get("unknown") or 0)
+            t = int(counts.get("total") or 0)
+            if u >= t:
+                return _make_coverage_dimension(
+                    status="unknown",
+                    reason="contradicted_by_coverage",
+                    window=window,
+                    source=_clean_str(block.get("source")) or "summary",
+                    coverage=coverage_base,
+                    value=None,
+                    verified=False,
+                    detail="Pricing coverage says all rows are unknown; producer value was not used.",
+                )
+            if p > 0 or (k < t and k > 0):
+                status = "partial"
+        if status == "known" and counts is None:
+            coverage = _make_coverage({"known": 1, "partial": 0, "unknown": 0, "total": 1})
+        else:
+            coverage = coverage_base
+        return _make_coverage_dimension(
+            status=status,
+            reason=explicit_reason or ("pricing_partial" if status == "partial" else "pricing_known"),
+            window=_clean_str(block.get("window")) or window,
+            source=_clean_str(block.get("source")) or "summary",
+            coverage=coverage,
+            value=value_num,
+            verified=status == "known",
+            detail=_block_detail(block, f"Pricing coverage is {coverage['label']} for window {window}."),
+        )
+    if routing_total_cost_usd is not None and math.isfinite(routing_total_cost_usd) and routing_total_cost_usd > 0:
+        return _make_coverage_dimension(
+            status="known",
+            reason="routing_cost_telemetry",
+            window=window,
+            source="routing",
+            coverage=_make_coverage({"known": 1, "partial": 0, "unknown": 0, "total": 1}),
+            value=round(float(routing_total_cost_usd), 6),
+            verified=True,
+            detail=f"Routing telemetry reports ${float(routing_total_cost_usd):.4g} total cost for window {window}.",
+        )
+    return _make_coverage_dimension(
+        status="missing",
+        reason="missing_price",
+        window=window,
+        source=None,
+        coverage=_make_coverage(None, total_fallback=1),
+        value=None,
+        verified=False,
+        detail="No pricing or routing cost evidence is available for this window.",
+    )
+
+
+def _build_lead_attribution_dimension(
+    *,
+    window: str,
+    coverage_inputs: Mapping[str, Any],
+    candidate_total: int,
+) -> dict[str, Any]:
+    total = max(0, int(candidate_total))
+    raw_block = coverage_inputs.get("lead_attribution")
+    block = _producer_coverage_dimension(coverage_inputs, "lead_attribution")
+    explicit_status = _normalize_coverage_status(block.get("status")) if isinstance(block, Mapping) else None
+    explicit_reason = _clean_str(block.get("reason")) or None if isinstance(block, Mapping) else None
+    counts = _block_coverage_counts(block, total_fallback=total) if isinstance(block, Mapping) else None
+    ambiguous = bool(coverage_inputs.get("lead_attribution_ambiguous"))
+    evidence = bool(coverage_inputs.get("lead_attribution_evidence"))
+    if isinstance(raw_block, bool):
+        ambiguous = raw_block
+        evidence = True
+    if isinstance(block, Mapping):
+        block_ambiguous = block.get("ambiguous")
+        if isinstance(block_ambiguous, bool):
+            ambiguous = block_ambiguous
+            evidence = True
+        mode = _clean_str(block.get("attribution_mode") or block.get("mode") or block.get("value")).lower()
+        if mode:
+            if mode in ("clean", "clean_100", "known", "clean_attribution"):
+                ambiguous = False
+                evidence = True
+            elif mode != "unknown":
+                ambiguous = True
+                evidence = True
+        if explicit_status == "ambiguous":
+            ambiguous = True
+            evidence = True
+        elif explicit_status == "known":
+            ambiguous = False
+            evidence = True
+        elif explicit_status in ("unknown", "missing"):
+            evidence = False
+    block_window = _clean_str(block.get("window")) if isinstance(block, Mapping) else ""
+    block_source = _clean_str(block.get("source")) if isinstance(block, Mapping) else ""
+    if explicit_status in ("stale_schema", "invalid", "proxy"):
+        return _make_coverage_dimension(
+            status=explicit_status,
+            reason=explicit_reason or ("lead_attribution_proxy" if explicit_status == "proxy" else "lead_attribution_invalid"),
+            window=block_window or window,
+            source=block_source or "summary",
+            coverage=_make_coverage(counts, total_fallback=total),
+            value=None,
+            proxy=explicit_status == "proxy",
+            verified=False,
+            detail=_block_detail(block, "Lead-attribution evidence is not usable for verified metrics."),
+        )
+    if ambiguous:
+        coverage = _make_coverage(counts, total_fallback=total) if counts is not None else _make_coverage({"known": 0, "partial": total, "unknown": 0, "total": total})
+        return _make_coverage_dimension(
+            status="ambiguous",
+            reason=explicit_reason or "lead_attribution_ambiguous",
+            window=block_window or window,
+            source=block_source or "summary",
+            coverage=coverage,
+            value=None,
+            verified=False,
+            detail=_block_detail(block, "Lead attribution is ambiguous for at least one outcome."),
+        )
+    if explicit_status == "partial":
+        return _make_coverage_dimension(
+            status="partial",
+            reason=explicit_reason or "lead_attribution_partial",
+            window=block_window or window,
+            source=block_source or "summary",
+            coverage=_make_coverage(counts, total_fallback=total),
+            value=None,
+            verified=False,
+            detail=_block_detail(block, "Lead attribution is only partially covered."),
+        )
+    if evidence:
+        coverage = _make_coverage(counts, total_fallback=total) if counts is not None else _make_coverage({"known": total, "partial": 0, "unknown": 0, "total": total})
+        return _make_coverage_dimension(
+            status="known",
+            reason=explicit_reason or "lead_attribution_clean",
+            window=block_window or window,
+            source=block_source or "summary",
+            coverage=coverage,
+            value="clean_100",
+            verified=True,
+            detail=_block_detail(block, "Lead attribution is clean for outcomes in this window."),
+        )
+    return _make_coverage_dimension(
+        status="unknown",
+        reason=explicit_reason or "lead_attribution_unknown",
+        window=block_window or window,
+        source=None,
+        coverage=_make_coverage(counts, total_fallback=total),
+        value=None,
+        verified=False,
+        detail="No lead-attribution evidence is available for this window.",
+    )
+
+
+def _build_acceptance_dimension(
+    *,
+    window: str,
+    coverage_inputs: Mapping[str, Any],
+    candidate_total: int,
+    summary_unsupported_schema: bool,
+) -> dict[str, Any]:
+    total = max(0, int(candidate_total))
+    unknown_cov = _make_coverage(None, total_fallback=total)
+    block = _producer_coverage_dimension(coverage_inputs, "acceptance")
+    unfinalized = bool(coverage_inputs.get("unfinalized"))
+    if isinstance(block, Mapping):
+        explicit_status = _normalize_coverage_status(block.get("status"))
+        explicit_reason = _clean_str(block.get("reason")) or None
+        counts = _block_coverage_counts(block, total_fallback=total)
+        raw_value = _block_value(block, ("value", "accepted_outcomes", "outcomes", "accepted", "count"))
+        raw_num = _coverage_number(raw_value)
+        value_int = int(raw_num) if raw_num is not None and raw_num >= 0 and raw_num == int(raw_num) else None
+        coverage_base = _make_coverage(counts, total_fallback=total)
+        if explicit_status in ("stale_schema", "invalid", "ambiguous"):
+            return _make_coverage_dimension(
+                status=explicit_status,
+                reason=explicit_reason
+                or (
+                    "invalid_accepted_outcomes"
+                    if explicit_status == "invalid"
+                    else ("unsupported_schema" if explicit_status == "stale_schema" else "lead_attribution_ambiguous")
+                ),
+                window=_clean_str(block.get("window")) or window,
+                source=_clean_str(block.get("source")) or "summary",
+                coverage=coverage_base,
+                value=None,
+                verified=False,
+                detail=_block_detail(block, "Accepted-outcome evidence is not usable for verified metrics."),
+            )
+        if explicit_status == "proxy" or block.get("proxy") is True:
+            proxy_value = value_int if value_int is not None else _coverage_nonneg_int(block.get("proxy_value"))
+            return _make_coverage_dimension(
+                status="proxy",
+                reason=explicit_reason or "accepted_outcomes_proxy",
+                window=_clean_str(block.get("window")) or window,
+                source=_clean_str(block.get("source")) or "summary",
+                coverage=coverage_base,
+                value=None,
+                proxy_value=proxy_value,
+                proxy=True,
+                verified=False,
+                detail=_block_detail(block, "Accepted outcomes are a proxy, not verified productivity evidence."),
+            )
+        if unfinalized:
+            return _make_coverage_dimension(
+                status="partial" if raw_value is not None else "unknown",
+                reason="unfinalized",
+                window=_clean_str(block.get("window")) or window,
+                source=_clean_str(block.get("source")) or "summary",
+                coverage=coverage_base,
+                value=None,
+                verified=False,
+                detail=_block_detail(block, "Accepted outcomes are not finalized for this window."),
+            )
+        verified_zero = (
+            explicit_status == "verified_zero"
+            or bool(isinstance(counts, Mapping) and counts.get("verified_zero"))
+            or (
+                explicit_status == "known"
+                and raw_value is not None
+                and raw_num == 0
+                and isinstance(counts, Mapping)
+                and int(counts.get("total") or 0) > 0
+                and int(counts.get("known") or 0) >= int(counts.get("total") or 0)
+            )
+        )
+        if verified_zero:
+            return _make_coverage_dimension(
+                status="verified_zero",
+                reason=explicit_reason or "accepted_outcomes_verified_zero",
+                window=_clean_str(block.get("window")) or window,
+                source=_clean_str(block.get("source")) or "summary",
+                coverage=_make_coverage(counts, total_fallback=total, verified_zero=True),
+                value=0,
+                verified=True,
+                detail=_block_detail(block, "Producer verified zero accepted outcomes for this window."),
+            )
+        if raw_value is not None and (raw_num is None or raw_num < 0 or raw_num != int(raw_num)):
+            return _make_coverage_dimension(
+                status="invalid",
+                reason="invalid_accepted_outcomes",
+                window=window,
+                source=_clean_str(block.get("source")) or "summary",
+                coverage=coverage_base,
+                value=None,
+                verified=False,
+                detail="Accepted outcomes are non-finite, negative, or not an integer count.",
+            )
+        if value_int is None:
+            status = explicit_status if explicit_status in ("unknown", "missing", "partial") else "unknown"
+            return _make_coverage_dimension(
+                status=status,
+                reason=explicit_reason or "missing_accepted_outcomes",
+                window=_clean_str(block.get("window")) or window,
+                source=_clean_str(block.get("source")) or "summary",
+                coverage=coverage_base,
+                value=None,
+                verified=False,
+                detail=_block_detail(block, "Accepted outcomes are unknown for this window."),
+            )
+        if value_int == 0:
+            return _make_coverage_dimension(
+                status="unknown",
+                reason="unverified_zero",
+                window=window,
+                source=_clean_str(block.get("source")) or "summary",
+                coverage=coverage_base,
+                value=None,
+                verified=False,
+                detail="Zero accepted outcomes requires explicit verified-zero coverage.",
+            )
+        status = "known"
+        if explicit_status == "partial":
+            status = "partial"
+        elif isinstance(counts, Mapping) and int(counts.get("total") or 0) > 0:
+            k = int(counts.get("known") or 0)
+            p = int(counts.get("partial") or 0)
+            u = int(counts.get("unknown") or 0)
+            t = int(counts.get("total") or 0)
+            if u >= t:
+                return _make_coverage_dimension(
+                    status="unknown",
+                    reason="contradicted_by_coverage",
+                    window=window,
+                    source=_clean_str(block.get("source")) or "summary",
+                    coverage=coverage_base,
+                    value=None,
+                    verified=False,
+                    detail="Acceptance coverage says all rows are unknown; producer value was not used.",
+                )
+            if p > 0 or (k < t and k > 0):
+                status = "partial"
+        elif explicit_status in ("unknown", "missing"):
+            status = explicit_status
+        if status == "known" and counts is None:
+            scalar_total = total if total > 0 else max(value_int, 1)
+            coverage = _make_coverage({"known": scalar_total, "partial": 0, "unknown": 0, "total": scalar_total})
+        else:
+            coverage = coverage_base
+        return _make_coverage_dimension(
+            status=status,
+            reason=explicit_reason or ("accepted_outcomes_partial" if status == "partial" else "accepted_outcomes_known"),
+            window=_clean_str(block.get("window")) or window,
+            source=_clean_str(block.get("source")) or "summary",
+            coverage=coverage,
+            value=value_int,
+            verified=status == "known",
+            detail=_block_detail(block, f"Acceptance coverage is {coverage['label']} for window {window}."),
+        )
+    if summary_unsupported_schema:
+        return _make_coverage_dimension(
+            status="stale_schema",
+            reason="unsupported_schema",
+            window=window,
+            source="summary",
+            coverage=unknown_cov,
+            value=None,
+            verified=False,
+            detail="summary.json schema is not supported; acceptance evidence was not applied.",
+        )
+    scalar_present = bool(coverage_inputs.get("accepted_outcomes_scalar_present"))
+    scalar_value = _coverage_nonneg_int(coverage_inputs.get("accepted_outcomes_scalar"))
+    if scalar_present or scalar_value is not None:
+        if unfinalized:
+            return _make_coverage_dimension(
+                status="unknown",
+                reason="unfinalized",
+                window=window,
+                source="summary",
+                coverage=unknown_cov,
+                value=None,
+                verified=False,
+                detail="Accepted outcomes are not finalized for this window.",
+            )
+        if scalar_value is None:
+            return _make_coverage_dimension(
+                status="invalid",
+                reason="invalid_accepted_outcomes",
+                window=window,
+                source="summary",
+                coverage=unknown_cov,
+                value=None,
+                verified=False,
+                detail="Summary accepted outcomes are non-finite or negative.",
+            )
+        if scalar_value == 0:
+            return _make_coverage_dimension(
+                status="unknown",
+                reason="unverified_zero",
+                window=window,
+                source="summary",
+                coverage=unknown_cov,
+                value=None,
+                verified=False,
+                detail="Zero summary accepted outcomes requires explicit verified-zero coverage.",
+            )
+        scalar_total = total if total > 0 else scalar_value
+        return _make_coverage_dimension(
+            status="known",
+            reason="summary_accepted_outcomes",
+            window=window,
+            source="summary",
+            coverage=_make_coverage({"known": scalar_total, "partial": 0, "unknown": 0, "total": scalar_total}),
+            value=scalar_value,
+            verified=True,
+            detail=f"Producer summary reports {scalar_value} accepted outcome(s) for window {window}.",
+        )
+    if unfinalized:
+        return _make_coverage_dimension(
+            status="unknown",
+            reason="unfinalized",
+            window=window,
+            source="summary" if coverage_inputs.get("window_merged") is not None else None,
+            coverage=unknown_cov,
+            value=None,
+            verified=False,
+            detail="Accepted outcomes are not finalized for this window.",
+        )
+    merged_count = _coverage_nonneg_int(coverage_inputs.get("window_merged"))
+    if merged_count is not None:
+        return _make_coverage_dimension(
+            status="proxy",
+            reason="merged_outcomes_proxy",
+            window=window,
+            source=str(coverage_inputs.get("window_merged_source") or "summary"),
+            coverage=unknown_cov,
+            value=None,
+            proxy_value=merged_count,
+            proxy=True,
+            verified=False,
+            detail="Merged PR count is a proxy for accepted outcomes, not verified productivity evidence.",
+        )
+    return _make_coverage_dimension(
+        status="unknown",
+        reason="missing_accepted_outcomes",
+        window=window,
+        source=None,
+        coverage=unknown_cov,
+        value=None,
+        verified=False,
+        detail="No accepted-outcome evidence is available for this window.",
+    )
+
+
+def _build_coverage_status(
+    *,
+    window: str,
+    generated_at: str,
+    coverage_inputs: Mapping[str, Any],
+    candidate_total: int,
+    summary_unsupported_schema: bool,
+    routing_total_cost_usd: float | None,
+) -> dict[str, Any]:
+    total = max(0, int(candidate_total))
+    dims = {
+        "quality": _build_quality_dimension(
+            window=window,
+            coverage_inputs=coverage_inputs,
+            candidate_total=total,
+            summary_unsupported_schema=summary_unsupported_schema,
+        ),
+        "worker_hours": _build_worker_hours_dimension(
+            window=window,
+            coverage_inputs=coverage_inputs,
+            candidate_total=total,
+            summary_unsupported_schema=summary_unsupported_schema,
+        ),
+        "pricing": _build_pricing_dimension(
+            window=window,
+            coverage_inputs=coverage_inputs,
+            routing_total_cost_usd=routing_total_cost_usd,
+        ),
+        "lead_attribution": _build_lead_attribution_dimension(
+            window=window,
+            coverage_inputs=coverage_inputs,
+            candidate_total=total,
+        ),
+        "acceptance": _build_acceptance_dimension(
+            window=window,
+            coverage_inputs=coverage_inputs,
+            candidate_total=total,
+            summary_unsupported_schema=summary_unsupported_schema,
+        ),
+    }
+    row_dims = [dims[name] for name in ("quality", "worker_hours", "acceptance")]
+    row_covs = [d["coverage"] for d in row_dims]
+    if all(
+        (c.get("known"), c.get("partial"), c.get("unknown"), c.get("total"))
+        == (row_covs[0].get("known"), row_covs[0].get("partial"), row_covs[0].get("unknown"), row_covs[0].get("total"))
+        for c in row_covs
+    ):
+        agg_cov = dict(row_covs[0])
+    else:
+        base = max(
+            row_covs,
+            key=lambda c: (
+                int(c.get("total") or 0),
+                int(c.get("known") or 0) + int(c.get("partial") or 0),
+                int(c.get("known") or 0),
+            ),
+        )
+        agg_cov = dict(base)
+    agg_cov["label"] = _coverage_label(
+        agg_cov.get("known"),
+        agg_cov.get("partial"),
+        agg_cov.get("unknown"),
+        agg_cov.get("total"),
+        verified_zero=all(d["status"] == "verified_zero" for d in row_dims),
+    )
+    statuses = [dims[name]["status"] for name in COVERAGE_DIMENSION_ORDER]
+    positive = {"known", "verified_zero", "partial", "proxy", "ambiguous"}
+    if all(s == "stale_schema" for s in statuses):
+        agg_status = "stale_schema"
+        agg_reason = "unsupported_schema"
+    elif any(s == "stale_schema" for s in statuses) and not any(s in positive for s in statuses):
+        agg_status = "stale_schema"
+        agg_reason = "unsupported_schema"
+    elif any(s == "invalid" for s in statuses) and not any(s in positive for s in statuses):
+        agg_status = "invalid"
+        agg_reason = next(
+            (
+                dims[name]["reason"]
+                for name in COVERAGE_DIMENSION_ORDER
+                if dims[name]["status"] == "invalid" and dims[name].get("reason")
+            ),
+            "invalid_evidence",
+        )
+    elif all(s in ("unknown", "missing") for s in statuses):
+        agg_status = "unknown"
+        agg_reason = "evidence_unknown"
+    elif all(s in ("known", "verified_zero") for s in statuses):
+        agg_status = "known"
+        agg_reason = "evidence_known"
+    else:
+        agg_status = "partial"
+        priority = ("invalid", "stale_schema", "ambiguous", "proxy", "partial", "unknown", "missing")
+        agg_reason = "evidence_partial"
+        for candidate in priority:
+            if candidate in statuses:
+                agg_reason = candidate
+                break
+    return {
+        "schema": COVERAGE_STATUS_SCHEMA,
+        "window": window,
+        "generated_at": generated_at,
+        "status": agg_status,
+        "reason": agg_reason,
+        "coverage": agg_cov,
+        "dimensions": dims,
+    }
+
 def _compute_policy_economics(
     *,
     accepted_outcomes: int | None,
+    accepted_outcomes_verified: bool = True,
+    accepted_outcomes_proxy: int | None = None,
+    acceptance_status: str | None = None,
+    acceptance_reason: str | None = None,
     unfinalized: bool,
     lead_attribution_ambiguous: bool,
     total_cost_usd: float | None,
+    pricing_verified: bool = True,
+    pricing_status: str | None = None,
+    pricing_reason: str | None = None,
     worker_cost_usd: float | None,
     total_requests: int | None,
     worker_hours: float | None,
+    worker_hours_verified: bool = True,
+    worker_hours_proxy: float | None = None,
+    worker_hours_status: str | None = None,
+    worker_hours_reason: str | None = None,
 ) -> dict[str, Any]:
-    """Derive Approach B policy metrics from observed telemetry, preserving nulls for unknown inputs."""
-    blocked_reason: str | None = None
+    """Derive Approach B policy metrics from verified evidence only; proxies stay explicit and never yield verified rates."""
+    acceptance_block_reason: str | None = None
     if unfinalized:
-        blocked_reason = "unfinalized"
+        acceptance_block_reason = "unfinalized"
     elif lead_attribution_ambiguous:
-        blocked_reason = "lead_attribution_ambiguous"
-    elif accepted_outcomes is None:
-        blocked_reason = "missing_accepted_outcomes"
+        acceptance_block_reason = "lead_attribution_ambiguous"
+    elif acceptance_status == "verified_zero":
+        acceptance_block_reason = "no_accepted_outcomes"
+    elif acceptance_status == "stale_schema":
+        acceptance_block_reason = "stale_schema"
+    elif acceptance_status == "invalid":
+        acceptance_block_reason = acceptance_reason or "invalid_accepted_outcomes"
+    elif acceptance_status == "proxy" or (not accepted_outcomes_verified and accepted_outcomes_proxy is not None):
+        acceptance_block_reason = "accepted_outcomes_proxy"
+    elif acceptance_status in ("unknown", "missing") or accepted_outcomes is None:
+        if acceptance_reason == "unfinalized":
+            acceptance_block_reason = "unfinalized"
+        elif acceptance_reason == "stale_schema":
+            acceptance_block_reason = "stale_schema"
+        elif acceptance_reason == "merged_outcomes_proxy":
+            acceptance_block_reason = "accepted_outcomes_proxy"
+        else:
+            acceptance_block_reason = "missing_accepted_outcomes"
+    elif not accepted_outcomes_verified:
+        acceptance_block_reason = acceptance_reason or "accepted_outcomes_proxy"
     elif accepted_outcomes <= 0:
-        blocked_reason = "no_accepted_outcomes"
+        acceptance_block_reason = "no_accepted_outcomes"
+    verified_acceptance = (
+        accepted_outcomes
+        if acceptance_block_reason is None and accepted_outcomes_verified and accepted_outcomes is not None
+        else None
+    )
+    pricing_block_reason: str | None = None
+    if pricing_status == "verified_zero":
+        pricing_block_reason = "no_price"
+    elif pricing_status in ("stale_schema", "invalid", "ambiguous"):
+        pricing_block_reason = pricing_reason or pricing_status
+    elif not pricing_verified or total_cost_usd is None:
+        pricing_block_reason = pricing_reason or "missing_price"
+    elif total_cost_usd <= 0:
+        pricing_block_reason = "no_price"
+    hours_block_reason: str | None = None
+    if worker_hours_status == "verified_zero":
+        hours_block_reason = "no_worker_hours"
+    elif worker_hours_status in ("stale_schema", "invalid", "ambiguous"):
+        hours_block_reason = worker_hours_reason or worker_hours_status
+    elif worker_hours_status == "proxy" or (not worker_hours_verified and worker_hours_proxy is not None):
+        hours_block_reason = "worker_hours_proxy"
+    elif not worker_hours_verified or worker_hours is None:
+        hours_block_reason = worker_hours_reason or "missing_worker_hours"
+    elif worker_hours <= 0:
+        hours_block_reason = "no_worker_hours"
+    requests_block_reason: str | None = None
+    if total_requests is None or total_requests <= 0:
+        requests_block_reason = "missing_requests"
+
+    def _first_reason(*reasons: str | None) -> str | None:
+        for item in reasons:
+            if item:
+                return item
+        return None
+
+    cost_blocked = _first_reason(acceptance_block_reason, pricing_block_reason)
+    per_hour_blocked = _first_reason(acceptance_block_reason, hours_block_reason)
+    requests_blocked = _first_reason(acceptance_block_reason, requests_block_reason)
+
     cost_per: float | None = None
     per_hour: float | None = None
     req_per: float | None = None
-    if blocked_reason is None and accepted_outcomes is not None:
-        if total_cost_usd is not None and total_cost_usd > 0:
-            cost_per = round(total_cost_usd / accepted_outcomes, 4)
-        if total_requests is not None and total_requests > 0:
-            req_per = round(total_requests / accepted_outcomes, 2)
-        if worker_hours is not None and worker_hours > 0:
-            per_hour = round(accepted_outcomes / worker_hours, 3)
+    if cost_blocked is None and verified_acceptance and verified_acceptance > 0 and total_cost_usd is not None and total_cost_usd > 0:
+        cost_per = round(total_cost_usd / verified_acceptance, 4)
+    if per_hour_blocked is None and verified_acceptance and verified_acceptance > 0 and worker_hours is not None and worker_hours > 0:
+        per_hour = round(verified_acceptance / worker_hours, 3)
+    if requests_blocked is None and verified_acceptance and verified_acceptance > 0 and total_requests is not None and total_requests > 0:
+        req_per = round(total_requests / verified_acceptance, 2)
+
+    blocked_reason = _first_reason(cost_blocked, per_hour_blocked, requests_blocked)
+    accepted_display: int | None = None
+    if not unfinalized:
+        if acceptance_status == "verified_zero":
+            accepted_display = 0
+        else:
+            accepted_display = verified_acceptance
     return {
         "cost_per_accepted_outcome": cost_per,
         "accepted_outcomes_per_worker_hour": per_hour,
         "total_requests_per_outcome": req_per,
         "inputs": {
-            "accepted_outcomes": None if unfinalized else accepted_outcomes,
-            "total_cost_usd": round(total_cost_usd, 6) if total_cost_usd is not None else None,
+            "accepted_outcomes": accepted_display,
+            "total_cost_usd": round(total_cost_usd, 6) if total_cost_usd is not None and pricing_verified else None,
             "worker_cost_usd": round(worker_cost_usd, 6) if worker_cost_usd is not None else None,
             "total_requests": total_requests,
-            "worker_hours": round(worker_hours, 4) if worker_hours is not None else None,
+            "worker_hours": round(worker_hours, 4) if worker_hours is not None and worker_hours_verified else None,
             "unfinalized": bool(unfinalized),
             "lead_attribution_ambiguous": bool(lead_attribution_ambiguous),
         },
+        "proxy_inputs": {
+            "accepted_outcomes": accepted_outcomes_proxy,
+            "worker_hours": round(worker_hours_proxy, 4) if worker_hours_proxy is not None else None,
+        },
         "blocked_reason": blocked_reason,
+        "blocked_reasons": {
+            "cost_per_accepted_outcome": cost_blocked,
+            "accepted_outcomes_per_worker_hour": per_hour_blocked,
+            "total_requests_per_outcome": requests_blocked,
+        },
+        "verified": {
+            "accepted_outcomes": bool(
+                accepted_outcomes_verified
+                and accepted_outcomes is not None
+                and (acceptance_block_reason is None or acceptance_status == "verified_zero")
+            ),
+            "worker_hours": bool(
+                worker_hours_verified
+                and worker_hours is not None
+                and (hours_block_reason is None or worker_hours_status == "verified_zero")
+            ),
+            "pricing": bool(
+                pricing_verified
+                and total_cost_usd is not None
+                and (pricing_block_reason is None or pricing_status == "verified_zero")
+            ),
+        },
     }
 
 
@@ -3707,11 +5258,18 @@ def build_evals_snapshot(
             "row_count": summary_data["row_count"],
             "total_rows": summary_data["total_rows"],
         }
-        accepted_outcomes: int | None = int(summary_data["window_merged"])
         unfinalized_outcomes = bool(summary_data.get("window_unfinalized"))
         lead_attribution_ambiguous = bool(summary_data.get("lead_attribution_ambiguous"))
-        worker_hours: float | None = summary_data.get("worker_hours")
         summary_policy_source = summary_data.get("policy_source") or {}
+        coverage_inputs = dict(summary_data.get("coverage_inputs") or {})
+        candidate_total = int(summary_data.get("window_beads") or summary_data.get("total_rows") or 0)
+        coverage_inputs["window_merged"] = summary_data.get("window_merged")
+        coverage_inputs["window_merged_source"] = "summary"
+        coverage_inputs["unfinalized"] = unfinalized_outcomes
+        coverage_inputs["lead_attribution_ambiguous"] = lead_attribution_ambiguous
+        coverage_inputs["pairing_worker_hours"] = None
+        coverage_inputs["pairing_worker_sessions"] = None
+        coverage_inputs["ledger_merge_hours"] = None
     else:
         ledger_data = _collect_ledger(
             ledger_path,
@@ -3740,18 +5298,40 @@ def build_evals_snapshot(
         }
         ledger_rows_list = ledger_data["rows"]
         merged_rows_list = [r for r in ledger_rows_list if r["merged"]]
-        accepted_outcomes = len(merged_rows_list) if ledger_data["configured"] else None
         unfinalized_outcomes = any(not r.get("merged_known", True) for r in ledger_rows_list)
         lead_attribution_ambiguous = any(
             r.get("attribution_mode") != "clean_100" or not r.get("lead_model")
             for r in merged_rows_list
         )
         merge_secs = [r.get("merge_s") for r in merged_rows_list]
-        if merged_rows_list and all(isinstance(v, (int, float)) and v > 0 for v in merge_secs):
-            worker_hours = sum(float(v) for v in merge_secs) / 3600.0
-        else:
-            worker_hours = None
+        ledger_merge_hours: float | None = None
+        if merged_rows_list and all(
+            isinstance(v, (int, float)) and math.isfinite(float(v)) and float(v) > 0 for v in merge_secs
+        ):
+            ledger_merge_hours = sum(float(v) for v in merge_secs) / 3600.0
         summary_policy_source = {}
+        candidate_total = int(ledger_data["row_count"] or ledger_data["total_rows"] or 0)
+        coverage_inputs = {
+            "coverage_status": None,
+            "quality_raw": None,
+            "quality_block": None,
+            "hours": None,
+            "acceptance": None,
+            "pricing": None,
+            "lead_attribution": None,
+            "worker_hours_scalar": None,
+            "worker_hours_scalar_present": False,
+            "accepted_outcomes_scalar": None,
+            "accepted_outcomes_scalar_present": False,
+            "window_merged": len(merged_rows_list) if ledger_data["configured"] else None,
+            "window_merged_source": "ledger",
+            "unfinalized": unfinalized_outcomes,
+            "lead_attribution_ambiguous": lead_attribution_ambiguous,
+            "lead_attribution_evidence": bool(merged_rows_list),
+            "pairing_worker_hours": None,
+            "pairing_worker_sessions": None,
+            "ledger_merge_hours": ledger_merge_hours,
+        }
 
     ledger_configured = ledger_source["configured"]
     routing_configured = routing_data["configured"]
@@ -3812,9 +5392,12 @@ def build_evals_snapshot(
         for role_row in pairing_section.get("roles") or ():
             if isinstance(role_row, Mapping) and role_row.get("role") == "worker":
                 dur = role_row.get("duration_s_total")
-                if isinstance(dur, (int, float)) and dur > 0:
-                    worker_hours = float(dur) / 3600.0
-                    break
+                if isinstance(dur, (int, float)) and math.isfinite(float(dur)) and dur > 0:
+                    coverage_inputs["pairing_worker_hours"] = float(dur) / 3600.0
+                sess = role_row.get("sessions")
+                if isinstance(sess, (int, float)) and sess > 0:
+                    coverage_inputs["pairing_worker_sessions"] = int(sess)
+                break
     total_calls_int = int(routing_data["total_calls"])
     total_cost_val = float(routing_data["total_cost_usd"])
     total_requests = total_calls_int if routing_configured and total_calls_int > 0 else None
@@ -3828,23 +5411,65 @@ def build_evals_snapshot(
         ]
         if role_costs:
             worker_cost_usd = sum(role_costs)
+    generated_at = now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+    coverage_status = _build_coverage_status(
+        window=win,
+        generated_at=generated_at,
+        coverage_inputs=coverage_inputs,
+        candidate_total=candidate_total,
+        summary_unsupported_schema=(summary_data["meta"].get("fallback_reason") == "unsupported_schema"),
+        routing_total_cost_usd=total_cost_usd,
+    )
+    coverage_dims = coverage_status["dimensions"]
+    acceptance_dim = coverage_dims["acceptance"]
+    hours_dim = coverage_dims["worker_hours"]
+    pricing_dim = coverage_dims["pricing"]
+    lead_dim = coverage_dims["lead_attribution"]
+    accepted_verified: int | None = None
+    if acceptance_dim["status"] == "verified_zero":
+        accepted_verified = 0
+    elif acceptance_dim["verified"] and acceptance_dim["status"] == "known":
+        accepted_verified = _coverage_nonneg_int(acceptance_dim.get("value"))
+    accepted_proxy = (
+        _coverage_nonneg_int(acceptance_dim.get("proxy_value")) if acceptance_dim.get("proxy") else None
+    )
+    hours_verified: float | None = None
+    if hours_dim["status"] == "verified_zero":
+        hours_verified = 0.0
+    elif hours_dim["verified"] and hours_dim["status"] == "known":
+        hours_verified = _coverage_number(hours_dim.get("value"))
+    hours_proxy = _coverage_number(hours_dim.get("proxy_value")) if hours_dim.get("proxy") else None
+    pricing_verified = bool(pricing_dim["verified"])
+    pricing_value = _coverage_number(pricing_dim.get("value")) if pricing_verified else None
     policy_meta = _resolve_policy_metadata(cfg, summary_policy_source)
     policy_economics = _compute_policy_economics(
-        accepted_outcomes=accepted_outcomes,
+        accepted_outcomes=accepted_verified,
+        accepted_outcomes_verified=bool(acceptance_dim["verified"]),
+        accepted_outcomes_proxy=accepted_proxy,
+        acceptance_status=acceptance_dim["status"],
+        acceptance_reason=acceptance_dim.get("reason"),
         unfinalized=unfinalized_outcomes,
-        lead_attribution_ambiguous=lead_attribution_ambiguous,
-        total_cost_usd=total_cost_usd,
+        lead_attribution_ambiguous=(lead_dim["status"] == "ambiguous") or bool(lead_attribution_ambiguous),
+        total_cost_usd=pricing_value,
+        pricing_verified=pricing_verified,
+        pricing_status=pricing_dim["status"],
+        pricing_reason=pricing_dim.get("reason"),
         worker_cost_usd=worker_cost_usd,
         total_requests=total_requests,
-        worker_hours=worker_hours,
+        worker_hours=hours_verified,
+        worker_hours_verified=bool(hours_dim["verified"]),
+        worker_hours_proxy=hours_proxy,
+        worker_hours_status=hours_dim["status"],
+        worker_hours_reason=hours_dim.get("reason"),
     )
 
     return {
         "window": win,
-        "generated_at": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "generated_at": generated_at,
         "cached": False,
         "policy": policy_meta,
         "policy_economics": policy_economics,
+        "coverage_status": coverage_status,
         "sources": {
             "ledger": ledger_source,
             "summary": summary_data["meta"],
@@ -4114,7 +5739,8 @@ def _demo_evals_snapshot(*, window: str = DEFAULT_WINDOW, now: datetime | None =
 
     total_calls = sum(r["calls"] for r in overall)
     total_errors = sum(r["errors"] for r in overall)
-    demo_accepted = sum(w["merged"] for w in workers)
+    demo_accepted_outcomes = 12 * scale
+    demo_worker_hours = 72.0
     demo_cost = round(1.84 * scale, 2)
     demo_policy = {
         "source_revision": "demo-policy-r1",
@@ -4122,22 +5748,82 @@ def _demo_evals_snapshot(*, window: str = DEFAULT_WINDOW, now: datetime | None =
         "source": "demo",
         "available": True,
     }
+    demo_candidate_total = sum(w["beads"] for w in workers)
+    demo_generated_at = now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+    demo_coverage = _build_coverage_status(
+        window=window,
+        generated_at=demo_generated_at,
+        coverage_inputs={
+            "coverage_status": None,
+            "quality_raw": None,
+            "quality_block": {"schema": "fleet-quality/v1", "status": "known", "fleet": {}},
+            "hours": {
+                "schema": "fleet-hours/v1",
+                "status": "known",
+                "value": demo_worker_hours,
+                "coverage": {"known": demo_candidate_total, "total": demo_candidate_total},
+            },
+            "acceptance": {
+                "status": "known",
+                "value": demo_accepted_outcomes,
+                "coverage": {"known": demo_candidate_total, "total": demo_candidate_total},
+            },
+            "pricing": {
+                "status": "known",
+                "value": demo_cost,
+                "coverage": {"known": 1, "total": 1},
+            },
+            "lead_attribution": {
+                "status": "known",
+                "value": "clean_100",
+                "coverage": {"known": demo_candidate_total, "total": demo_candidate_total},
+            },
+            "worker_hours_scalar": demo_worker_hours,
+            "worker_hours_scalar_present": True,
+            "accepted_outcomes_scalar": demo_accepted_outcomes,
+            "accepted_outcomes_scalar_present": True,
+            "window_merged": demo_accepted_outcomes,
+            "window_merged_source": "demo",
+            "unfinalized": False,
+            "lead_attribution_ambiguous": False,
+            "lead_attribution_evidence": True,
+            "pairing_worker_hours": None,
+            "pairing_worker_sessions": None,
+            "ledger_merge_hours": None,
+        },
+        candidate_total=demo_candidate_total,
+        summary_unsupported_schema=False,
+        routing_total_cost_usd=demo_cost,
+    )
+    demo_dims = demo_coverage["dimensions"]
     demo_economics = _compute_policy_economics(
-        accepted_outcomes=demo_accepted,
+        accepted_outcomes=demo_accepted_outcomes,
+        accepted_outcomes_verified=True,
+        accepted_outcomes_proxy=None,
+        acceptance_status=demo_dims["acceptance"]["status"],
+        acceptance_reason=demo_dims["acceptance"].get("reason"),
         unfinalized=False,
         lead_attribution_ambiguous=False,
         total_cost_usd=demo_cost,
+        pricing_verified=True,
+        pricing_status=demo_dims["pricing"]["status"],
+        pricing_reason=demo_dims["pricing"].get("reason"),
         worker_cost_usd=round(demo_cost * 0.8, 2),
         total_requests=total_calls,
-        worker_hours=72.0,
+        worker_hours=demo_worker_hours,
+        worker_hours_verified=True,
+        worker_hours_proxy=None,
+        worker_hours_status=demo_dims["worker_hours"]["status"],
+        worker_hours_reason=demo_dims["worker_hours"].get("reason"),
     )
     return {
         "window": window,
-        "generated_at": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "generated_at": demo_generated_at,
         "cached": False,
         "demo": True,
         "policy": demo_policy,
         "policy_economics": demo_economics,
+        "coverage_status": demo_coverage,
         "sources": {
             "ledger": {
                 "configured": True,

@@ -254,14 +254,332 @@ export function policySourceText(policy: EvalsPolicyMetadata | null | undefined)
   return policy.available ? 'configured' : 'unknown'
 }
 
-export function policyEconomicsBlockedReason(econ: EvalsPolicyEconomics | null | undefined): string {
-  if (!econ) return 'Policy economics unavailable for this window.'
-  const reason = econ.blocked_reason
+export interface EvalsCoverageCounts {
+  known: number
+  partial: number
+  unknown: number
+  total: number
+  label: string
+}
+
+export interface EvalsCoverageDimension {
+  status: string
+  reason: string | null
+  window: string
+  source?: string | null
+  coverage: EvalsCoverageCounts
+  value?: unknown
+  proxy_value?: unknown
+  proxy?: boolean
+  verified?: boolean
+  detail?: string | null
+}
+
+export interface EvalsCoverageStatus {
+  schema: string
+  window: string
+  generated_at?: string | null
+  status: string
+  reason: string | null
+  coverage: EvalsCoverageCounts
+  dimensions: Record<string, EvalsCoverageDimension>
+}
+
+export interface EvalsPolicyEconomicsProxyInputs {
+  accepted_outcomes: number | null
+  worker_hours: number | null
+}
+
+export interface EvalsPolicyEconomicsExtended extends EvalsPolicyEconomics {
+  proxy_inputs?: EvalsPolicyEconomicsProxyInputs
+  blocked_reasons?: Record<string, string | null>
+  verified?: {
+    accepted_outcomes: boolean
+    worker_hours: boolean
+    pricing: boolean
+  }
+}
+
+export type EvalsResponseWithCoverage = EvalsResponse & {
+  coverage_status?: EvalsCoverageStatus | null
+}
+
+export const COVERAGE_DIMENSION_ORDER = [
+  'quality',
+  'worker_hours',
+  'pricing',
+  'lead_attribution',
+  'acceptance',
+] as const
+
+export function evalsCoverageStatus(data: EvalsResponse | null | undefined): EvalsCoverageStatus | null {
+  const status = (data as EvalsResponseWithCoverage | null | undefined)?.coverage_status
+  return status && typeof status === 'object' ? status : null
+}
+
+export function orderedCoverageDimensionNames(
+  dimensions: Record<string, EvalsCoverageDimension> | null | undefined,
+): string[] {
+  if (!dimensions) return []
+  const known = COVERAGE_DIMENSION_ORDER.filter((name) =>
+    Object.prototype.hasOwnProperty.call(dimensions, name),
+  )
+  const extra = Object.keys(dimensions).filter(
+    (name) => !(COVERAGE_DIMENSION_ORDER as readonly string[]).includes(name),
+  )
+  return [...known, ...extra]
+}
+
+export function coverageStatusLabel(status: string | null | undefined): string {
+  switch (String(status || '').toLowerCase()) {
+    case 'known':
+      return 'Known'
+    case 'partial':
+      return 'Partial'
+    case 'verified_zero':
+      return 'Verified zero'
+    case 'unknown':
+      return 'Unknown'
+    case 'missing':
+      return 'Missing'
+    case 'stale_schema':
+      return 'Stale schema'
+    case 'invalid':
+      return 'Invalid'
+    case 'proxy':
+      return 'Proxy'
+    case 'ambiguous':
+      return 'Ambiguous'
+    default:
+      return status ? String(status) : 'Unknown'
+  }
+}
+
+export function coverageStatusTone(status: string | null | undefined): EvalTone {
+  const norm = String(status || '').toLowerCase()
+  if (norm === 'known' || norm === 'verified_zero') return 'live'
+  if (norm === 'partial' || norm === 'proxy' || norm === 'ambiguous') return 'attn'
+  if (norm === 'stale_schema' || norm === 'invalid') return 'risk'
+  return 'muted'
+}
+
+export function coverageDimensionTitle(name: string): string {
+  switch (name) {
+    case 'quality':
+      return 'Quality'
+    case 'worker_hours':
+      return 'Worker hours'
+    case 'pricing':
+      return 'Pricing'
+    case 'lead_attribution':
+      return 'Lead attribution'
+    case 'acceptance':
+      return 'Acceptance'
+    default:
+      return name.replace(/_/g, ' ')
+  }
+}
+
+export function formatCoverageLabel(coverage: EvalsCoverageCounts | null | undefined): string {
+  if (!coverage) return 'coverage unknown'
+  const label = typeof coverage.label === 'string' ? coverage.label.trim() : ''
+  if (label) return label
+  const total = typeof coverage.total === 'number' && Number.isFinite(coverage.total) ? coverage.total : 0
+  const known = typeof coverage.known === 'number' && Number.isFinite(coverage.known) ? coverage.known : 0
+  const partial = typeof coverage.partial === 'number' && Number.isFinite(coverage.partial) ? coverage.partial : 0
+  const unknown = typeof coverage.unknown === 'number' && Number.isFinite(coverage.unknown) ? coverage.unknown : 0
+  if (total > 0 && unknown >= total && known === 0 && partial === 0) return `${total}/${total} unknown`
+  if (partial > 0) return `${known}/${total} known · ${partial}/${total} partial · ${unknown}/${total} unknown`
+  if (total > 0 && known >= total) return `${known}/${total} known`
+  return `${known}/${total} known · ${unknown}/${total} unknown`
+}
+
+export function coverageReasonText(reason: string | null | undefined): string {
+  switch (String(reason || '')) {
+    case 'quality_evidence_known':
+      return 'Quality evidence covers this window.'
+    case 'quality_evidence_partial':
+      return 'Quality evidence covers only part of this window.'
+    case 'quality_evidence_unknown':
+      return 'No quality evidence was provided for this window.'
+    case 'quality_evidence_missing':
+      return 'Quality evidence is missing for this window.'
+    case 'quality_verified_zero':
+      return 'Producer verified zero quality evidence.'
+    case 'quality_proxy':
+      return 'Quality evidence is a proxy.'
+    case 'quality_ambiguous':
+      return 'Quality evidence is ambiguous.'
+    case 'invalid_quality':
+      return 'Quality evidence is invalid.'
+    case 'missing_worker_hours':
+      return 'No worker-hours evidence is available for this window.'
+    case 'worker_hours_known':
+      return 'Worker-hours evidence covers this window.'
+    case 'worker_hours_partial':
+      return 'Worker-hours evidence covers only part of this window.'
+    case 'worker_hours_proxy':
+      return 'Worker hours are a proxy, not verified productivity evidence.'
+    case 'worker_hours_role_duration_proxy':
+      return 'Pairing role duration is a proxy, not verified worker hours.'
+    case 'worker_hours_merge_s_proxy':
+      return 'Ledger merge duration is a proxy, not verified worker hours.'
+    case 'worker_hours_verified_zero':
+      return 'Producer verified zero worker hours for this window.'
+    case 'worker_hours_ambiguous':
+      return 'Worker-hours evidence is ambiguous.'
+    case 'summary_worker_hours':
+      return 'Producer summary reports worker hours for this window.'
+    case 'implausible_worker_hours':
+      return 'Worker hours are implausible for this window and were rejected.'
+    case 'missing_price':
+      return 'Price evidence is missing for this window.'
+    case 'pricing_known':
+      return 'Pricing evidence covers this window.'
+    case 'pricing_partial':
+      return 'Pricing evidence covers only part of this window.'
+    case 'pricing_proxy':
+      return 'Pricing is a proxy value.'
+    case 'pricing_verified_zero':
+      return 'Producer verified zero price for this window.'
+    case 'routing_cost_telemetry':
+      return 'Routing telemetry reports total cost for this window.'
+    case 'invalid_price':
+      return 'Price evidence is invalid.'
+    case 'lead_attribution_clean':
+      return 'Lead attribution is clean for outcomes in this window.'
+    case 'lead_attribution_ambiguous':
+      return 'Lead attribution is ambiguous for at least one outcome.'
+    case 'lead_attribution_unknown':
+      return 'No lead-attribution evidence is available for this window.'
+    case 'lead_attribution_partial':
+      return 'Lead-attribution evidence covers only part of this window.'
+    case 'lead_attribution_proxy':
+      return 'Lead attribution is a proxy, not verified evidence.'
+    case 'lead_attribution_invalid':
+      return 'Lead-attribution evidence is invalid.'
+    case 'accepted_outcomes_known':
+      return 'Accepted outcomes are verified for this window.'
+    case 'accepted_outcomes_partial':
+      return 'Accepted-outcome evidence covers only part of this window.'
+    case 'accepted_outcomes_verified_zero':
+      return 'Producer verified zero accepted outcomes for this window.'
+    case 'accepted_outcomes_proxy':
+      return 'Merged PR count is a proxy for accepted outcomes, not verified productivity evidence.'
+    case 'merged_outcomes_proxy':
+      return 'Merged PR count is a proxy for accepted outcomes, not verified productivity evidence.'
+    case 'summary_accepted_outcomes':
+      return 'Producer summary reports accepted outcomes for this window.'
+    case 'missing_accepted_outcomes':
+      return 'Accepted outcomes are unknown for this window.'
+    case 'unfinalized':
+      return 'Accepted outcomes are not finalized yet.'
+    case 'unverified_zero':
+      return 'Zero without verified-zero coverage is treated as unknown.'
+    case 'unsupported_schema':
+      return 'Evidence uses an unsupported schema and was not applied.'
+    case 'invalid_accepted_outcomes':
+      return 'Accepted outcomes are non-finite, negative, or not an integer count.'
+    case 'contradicted_by_coverage':
+      return 'Coverage says all rows are unknown; the producer value was not used.'
+    case 'no_price':
+      return 'No price is available for this window.'
+    case 'no_worker_hours':
+      return 'No worker hours are available for this window.'
+    case 'missing_requests':
+      return 'Request counts are unknown for this window.'
+    case 'evidence_known':
+      return 'All evidence dimensions are known for this window.'
+    case 'evidence_partial':
+      return 'Some evidence dimensions are partial, proxy, or unknown.'
+    case 'evidence_unknown':
+      return 'Evidence is unknown for this window.'
+    case 'partial':
+      return 'Some evidence dimensions are partial, proxy, or unknown.'
+    case 'proxy':
+      return 'Some evidence dimensions are proxies, not verified productivity evidence.'
+    case 'unknown':
+      return 'Evidence is unknown for this window.'
+    case 'missing':
+      return 'Some evidence dimensions are missing.'
+    case 'stale_schema':
+      return 'Evidence uses an unsupported schema and was not applied.'
+    case 'invalid':
+      return 'Some evidence dimensions are invalid.'
+    case 'ambiguous':
+      return 'Some evidence dimensions are ambiguous.'
+    case 'known':
+      return 'All evidence dimensions are known for this window.'
+    case 'verified_zero':
+      return 'Producer verified zero evidence for this window.'
+    default:
+      return reason ? String(reason).replace(/_/g, ' ') : 'No reason recorded.'
+  }
+}
+
+function formatCoverageNumber(name: string, value: number): string {
+  if (name === 'pricing') {
+    if (value < 0.01) return `$${value.toFixed(4)}`
+    return `$${value.toFixed(2)}`
+  }
+  if (name === 'worker_hours') {
+    return value >= 100 ? `${value.toFixed(0)}h` : `${value.toFixed(1)}h`
+  }
+  if (name === 'acceptance') return String(Math.round(value))
+  return String(value)
+}
+
+export function formatCoverageDimensionValue(name: string, dim: EvalsCoverageDimension): string {
+  if (dim.status === 'verified_zero') {
+    if (name === 'pricing') return '$0.00'
+    if (name === 'worker_hours') return '0.0h'
+    if (name === 'acceptance') return '0'
+    return '0 verified'
+  }
+  if (dim.proxy && typeof dim.proxy_value === 'number' && Number.isFinite(dim.proxy_value)) {
+    return `proxy: ${formatCoverageNumber(name, dim.proxy_value)}`
+  }
+  if (typeof dim.value === 'number' && Number.isFinite(dim.value)) {
+    return formatCoverageNumber(name, dim.value)
+  }
+  if (name === 'lead_attribution' && typeof dim.value === 'string' && dim.value.trim()) {
+    return dim.value.trim()
+  }
+  if (name === 'quality' && dim.value != null) return 'reported'
+  return '—'
+}
+
+export function policyBlockedReasonText(reason: string | null | undefined): string {
   if (reason === 'unfinalized') return 'Accepted outcomes are not finalized yet; metrics stay —.'
   if (reason === 'lead_attribution_ambiguous') return 'Lead attribution is ambiguous; metrics stay —.'
   if (reason === 'no_accepted_outcomes') return 'No accepted outcomes in this window; metrics stay —.'
   if (reason === 'missing_accepted_outcomes') return 'Accepted outcomes are unknown for this window; metrics stay —.'
+  if (reason === 'accepted_outcomes_proxy') return 'Merged PR counts are a proxy for accepted outcomes; verified metrics stay —.'
+  if (reason === 'stale_schema') return 'Evidence schema is stale or unsupported; metrics stay —.'
+  if (reason === 'missing_price') return 'Price evidence is missing; the cost metric stays —.'
+  if (reason === 'invalid_price') return 'Price evidence is invalid; the cost metric stays —.'
+  if (reason === 'no_price') return 'No price is available for this window; the cost metric stays —.'
+  if (reason === 'implausible_worker_hours') return 'Worker hours are implausible; the rate metric stays —.'
+  if (reason === 'worker_hours_proxy') return 'Worker hours are a proxy; the rate metric stays —.'
+  if (reason === 'missing_worker_hours') return 'Worker hours are unknown; the rate metric stays —.'
+  if (reason === 'no_worker_hours') return 'No worker hours are available; the rate metric stays —.'
+  if (reason === 'invalid_accepted_outcomes') return 'Accepted-outcome evidence is invalid; metrics stay —.'
+  if (reason === 'missing_requests') return 'Request counts are unknown; the requests metric stays —.'
   return ''
+}
+
+export function policyEconomicsBlockedReason(econ: EvalsPolicyEconomics | null | undefined): string {
+  if (!econ) return 'Policy economics unavailable for this window.'
+  return policyBlockedReasonText(econ.blocked_reason)
+}
+
+export function policyMetricBlockedReason(
+  econ: EvalsPolicyEconomicsExtended | null | undefined,
+  metric: 'cost_per_accepted_outcome' | 'accepted_outcomes_per_worker_hour' | 'total_requests_per_outcome',
+): string {
+  const reason = econ?.blocked_reasons?.[metric]
+  if (!reason) return ''
+  return policyBlockedReasonText(reason)
 }
 
 export function canaryTone(verdict: CanaryVerdict | null | undefined): EvalTone {
