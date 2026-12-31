@@ -10,6 +10,8 @@ import {
   buildStrategyDiscussions,
   buildStrategyForum,
   buildStrategyOverview,
+  normalizeStrategyParticipant,
+  buildStrategyOverview,
   buildStrategyTopic,
   captureIdentityLabel,
   filterStrategyDiscussions,
@@ -1836,5 +1838,282 @@ describe('strategy read cache sharing', () => {
       error: null,
       loading: true,
     })
+  })
+})
+
+
+const { StrategyCompanionRailView, selectSharedStrategyArtifacts } = (await loadTsx(
+  'src/components/strategy/StrategyCompanionRail.tsx',
+)) as {
+  StrategyCompanionRailView: (props: Record<string, unknown>) => unknown
+  selectSharedStrategyArtifacts: (raw: unknown) => Array<Record<string, unknown>>
+}
+
+function visibleOutsideDetails(html: string): string {
+  return html.replace(/<details\b[\s\S]*?<\/details>/g, ' ')
+}
+
+describe('Strategy companion rail and screenshot defect fixes', () => {
+  it('renders Discussions, Artifacts and Decisions tabs with a collapse control and independent section states', () => {
+    const entry = {
+      id: 'fx-topic-alpha',
+      title: 'Discussion topic for domain-alpha',
+      headline: 'Should domain alpha roll out first?',
+      takeaway: 'Alpha can roll out first once the rollback test is written.',
+      alias: 'fx-alias-alpha',
+      status: 'open',
+      href: '#/strategy/discussions/fx-topic-alpha',
+      homes: [{ id: 'fx-home-alpha', title: 'Domain Alpha home', domain: 'domain-alpha', domainKey: 'domain-alpha', status: 'open' }],
+      participants: [],
+      roles: [],
+      modes: [],
+      hasOpenRequest: false,
+      openRequestText: '',
+      hasActivity: true,
+      activityKind: 'active',
+      activityLabel: 'Activity recorded',
+      latestAt: AT,
+      revision: 3,
+      synthesisSummary: 'Alpha synthesis.',
+      available: true,
+      reason: null,
+      state: 'pending',
+      stateLabel: 'Loading topic…',
+      ambiguous: false,
+      searchText: '',
+      sourcesDetails: ['https://example.com/raw/link', 'bd-abc123.4', 'a'.repeat(40)],
+    }
+    const sharedArtifact = {
+      id: 'a'.repeat(64),
+      repo: 'demo-repo',
+      ownerTarget: 'demo:harness',
+      ownerHarness: 'harness',
+      title: 'Shared rollout artifact',
+      createdAt: AT,
+      status: 'published',
+      files: [{ name: 'index.html', path: 'files/x', kind: 'html', mime: 'text/html', bytes: 12, sha256: 'b'.repeat(64) }],
+      widgets: [{ private: true }],
+      shared: true,
+      shared_with: ['strategy'],
+    }
+    const privateArtifact = { ...sharedArtifact, id: 'c'.repeat(64), title: 'Private message widget', shared: false, shared_with: [] }
+    assert.equal(selectSharedStrategyArtifacts([sharedArtifact, privateArtifact]).length, 1)
+
+    const html = renderToStaticMarkup(
+      createElement(StrategyCompanionRailView, {
+        activeTab: 'discussions',
+        collapsed: false,
+        discussions: {
+          entries: [entry],
+          loading: true,
+          pendingTopicIds: ['fx-topic-alpha'],
+          onRetryTopic: () => {},
+          onOpenTopic: () => {},
+        },
+        artifacts: { items: [sharedArtifact], onSelect: () => {} },
+        decisions: { entries: [], error: 'index unavailable', onRetry: () => {} },
+      }),
+    )
+    assert.match(html, /data-testid="strategy-companion-rail"/)
+    assert.match(html, /data-collapsed="false"/)
+    assert.match(html, /Discussions/)
+    assert.match(html, /Artifacts/)
+    assert.match(html, /Decisions/)
+    assert.match(html, /data-testid="strategy-companion-collapse"/)
+    assert.match(html, /aria-expanded="true"/)
+    assert.match(html, /Pending replies/)
+    assert.ok(!/>0 replies</.test(html))
+    assert.match(html, /data-testid="strategy-companion-retry-topic"/)
+    assert.match(html, /Should domain alpha roll out first\?/)
+    assert.match(html, /Sources &amp; details/)
+    assert.ok(!visibleOutsideDetails(html).includes('https://example.com/raw/link'))
+    assert.ok(!visibleOutsideDetails(html).includes('bd-abc123.4'))
+    assert.ok(!visibleOutsideDetails(html).includes('a'.repeat(40)))
+
+    const collapsedHtml = renderToStaticMarkup(
+      createElement(StrategyCompanionRailView, {
+        activeTab: 'artifacts',
+        collapsed: true,
+        discussions: { entries: [] },
+        artifacts: { items: [sharedArtifact], selectedId: sharedArtifact.id, onSelect: () => {}, onClose: () => {} },
+        decisions: { entries: [] },
+      }),
+    )
+    assert.match(collapsedHtml, /data-collapsed="true"/)
+    assert.match(collapsedHtml, /aria-expanded="false"/)
+
+    const artifactsHtml = renderToStaticMarkup(
+      createElement(StrategyCompanionRailView, {
+        activeTab: 'artifacts',
+        discussions: { entries: [] },
+        artifacts: { items: [sharedArtifact], selectedId: sharedArtifact.id, onSelect: () => {}, onClose: () => {} },
+        decisions: { entries: [] },
+      }),
+    )
+    assert.match(artifactsHtml, /data-testid="strategy-companion-artifact-pane"/)
+    assert.match(artifactsHtml, /Shared rollout artifact/)
+
+    const errorHtml = renderToStaticMarkup(
+      createElement(StrategyCompanionRailView, {
+        activeTab: 'decisions',
+        discussions: { entries: [] },
+        artifacts: { items: [] },
+        decisions: { entries: [], error: 'index unavailable', onRetry: () => {} },
+      }),
+    )
+    assert.match(errorHtml, /data-testid="strategy-companion-error-decisions"/)
+    assert.match(errorHtml, /data-testid="strategy-companion-retry-decisions"/)
+  })
+
+  it('hides raw bead ids, github urls, 40-char shas and contract boilerplate inside Sources & details', () => {
+    const rawId = 'bd-raw123.4'
+    const rawUrl = 'https://github.com/example-org/example-repo/pull/42'
+    const rawSha = '0123456789abcdef0123456789abcdef01234567'
+    const topic = buildStrategyTopic(
+      topicResponse({
+        headline: `Plain headline for rollout ${rawId} ${rawUrl}`,
+        tldr: `Plain takeaway: test the rollback first. ${rawSha}`,
+        current_synthesis: {
+          synthesis_key: 'syn-2',
+          summary: `Summary with ${rawUrl} and ${rawSha} plus contract boilerplate: read-only projection no writes enrollment or sends.`,
+          through: 3,
+          revision: 2,
+        },
+        evidence: [rawUrl, `commit ${rawSha}`],
+      }),
+    )
+    assert.ok(topic.headline)
+    assert.ok(!topic.headline.includes(rawUrl))
+    assert.ok(!topic.headline.includes(rawId))
+    assert.ok(!topic.headline.includes(rawSha))
+    assert.ok(topic.takeaway.includes('rollback'))
+    assert.ok(!topic.takeaway.includes(rawSha))
+    assert.ok(topic.sourcesDetails.some((item) => item.includes(rawUrl)))
+    assert.ok(topic.sourcesDetails.some((item) => item.includes(rawSha)))
+
+    const html = renderToStaticMarkup(
+      createElement(StrategyTopicReaderView, {
+        topic,
+        index: indexResponse(),
+        checkpoint: null,
+        initialTab: 'summary',
+        onRefresh: () => {},
+        onSetCheckpoint: () => {},
+        onBack: () => {},
+      }),
+    )
+    assert.match(html, /Sources &amp; details/)
+    const visible = visibleOutsideDetails(html)
+    assert.ok(!visible.includes(rawUrl), 'raw url must be hidden outside Sources & details')
+    assert.ok(!visible.includes(rawSha), 'raw sha must be hidden outside Sources & details')
+    assert.ok(!visible.includes(rawId), 'raw id must be hidden outside Sources & details')
+    assert.ok(html.includes(rawUrl), 'raw url must remain available under Sources & details')
+
+    const listHtml = renderToStaticMarkup(
+      createElement(StrategyDiscussionsView, {
+        entries: buildStrategyDiscussions(overview(), {
+          'fx-dest-topic-alpha': topic,
+        }),
+        topics: [topic],
+        checkpoints: {},
+        onSetCheckpoint: () => {},
+        onOpenTopic: () => {},
+      }),
+    )
+    assert.match(listHtml, /Sources &amp; details/)
+    assert.ok(!visibleOutsideDetails(listHtml).includes(rawUrl))
+    assert.ok(!visibleOutsideDetails(listHtml).includes(rawSha))
+  })
+
+  it('never renders Unbound twice and never contradicts participant and collaborator projections', () => {
+    const unbound = normalizeStrategyParticipant({
+      role: 'role-unbound',
+      display: 'Unbound Lead',
+      agent: 'agent-unbound',
+      harness: 'harness-unbound',
+      host: 'host-unbound',
+      bound: false,
+      binding: null,
+      state: 'unbound',
+    } as never)
+    for (const field of ['harness', 'model', 'version', 'binding'] as const) {
+      assert.equal(unbound.observed[field].state, 'unbound')
+      assert.notEqual(
+        unbound.observed[field].value.trim().toLowerCase(),
+        unbound.observed[field].stateLabel.trim().toLowerCase(),
+        `observed ${field} must not duplicate the Unbound label`,
+      )
+    }
+    const raw = overview()
+    raw.participants = [
+      {
+        role: 'role-alpha',
+        display: 'Alpha Lead',
+        agent: 'agent-alpha',
+        harness: 'harness-alpha',
+        host: 'host-alpha',
+        bound: false,
+        binding: null,
+        state: 'unbound',
+      },
+      {
+        role: 'role-beta',
+        display: 'Beta Lead',
+        agent: 'agent-beta',
+        harness: 'harness-beta',
+        host: 'host-beta',
+        bound: true,
+        binding: { state: 'live' },
+        state: 'live',
+      },
+    ] as never
+    raw.collaborators = [
+      {
+        role: 'role-alpha',
+        display: 'Alpha Lead',
+        available: true,
+        state: 'bound',
+        capability: 'continue_in_amaryl',
+        current_conversation: { key: 'conv-1', label: 'Current conversation' },
+        conversation_history: [],
+        replaced_conversations: [],
+        positions: [],
+        open_obligations: [],
+        open_questions: [],
+        evidence: [],
+      },
+    ] as never
+    const view = buildStrategyOverview(raw)
+    assert.ok(!view.participants.some((participant) => participant.role === 'role-alpha'), 'participant duplicate of collaborator must be removed')
+    assert.equal(view.collaborators.filter((collaborator) => collaborator.role === 'role-alpha').length, 1)
+  })
+
+  it('excludes disposable trial and scratch records from ordinary discussion views', () => {
+    const raw = overview()
+    raw.homes = [
+      ...raw.homes,
+      {
+        id: 'fx-home-trial',
+        slot: 'trial',
+        domain: 'trial-domain',
+        title: 'Trial scratch home',
+        status: 'open',
+        linked_topics: [{ id: 'trial-scratch-topic', title: 'Trial scratch topic', status: 'open' }],
+      },
+      {
+        id: 'fx-home-disposable',
+        slot: 'scratch',
+        domain: 'scratch-domain',
+        title: 'Disposable scratch home',
+        status: 'open',
+        linked_topics: [{ id: 'bd-scratch-disposable', title: 'Disposable topic', status: 'open' }],
+      },
+    ] as never
+    raw.homes[0].linked_topics.push({ id: 'trial-alpha-topic', title: 'Trial alpha topic', status: 'open' } as never)
+    const entries = buildStrategyDiscussions(raw, {})
+    assert.ok(entries.every((entry) => !entry.id.startsWith('trial-') && !entry.id.includes('disposable')))
+    const view = buildStrategyOverview(raw)
+    assert.ok(view.homes.every((home) => !home.id.includes('trial') && !home.title.toLowerCase().includes('disposable')))
+    assert.ok(view.homes.every((home) => home.topics.every((topic) => !topic.id.startsWith('trial-') && !topic.id.includes('disposable'))))
   })
 })

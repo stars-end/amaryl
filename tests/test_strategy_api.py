@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -2908,3 +2909,125 @@ def test_strategy_helpers_are_read_only_get_only(tmp_path: Path, fake_helper: Pa
         assert getattr(client, method)("/api/strategy/topics/fx-topic-alpha").status_code == 405
         assert getattr(client, method)("/api/strategy/index").status_code == 405
 
+
+
+# --- Paired Strategy companion rail & screenshot defect fixes -----------------
+
+
+def test_build_overview_excludes_disposable_trial_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import asyncio
+
+    from amaryl.web import strategy as strategy_mod
+
+    async def fake_run_helper(cfg: Any, subcommand: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        if subcommand == "list":
+            return {
+                "homes": [
+                    {"id": "fx-home-keep", "slot": "keep", "title": "Kept home", "status": "open"},
+                    {"id": "trial-home-alpha", "slot": "trial", "title": "Trial home", "status": "open"},
+                    {"id": "fx-home-scratch", "slot": "scratch", "title": "Disposable scratch home", "status": "open"},
+                ]
+            }
+        if subcommand == "voices":
+            return {"participants": []}
+        if subcommand == "resume" and args and args[0] == "fx-home-keep":
+            return {
+                "home": {
+                    "id": "fx-home-keep",
+                    "slot": "keep",
+                    "title": "Kept home",
+                    "status": "open",
+                    "linked_topics": [
+                        {"id": "fx-topic-keep", "title": "Kept topic", "status": "open"},
+                        {"id": "trial-topic-alpha", "title": "Trial topic", "status": "open"},
+                        {"id": "fx-topic-scratch", "title": "Disposable scratch topic", "status": "open"},
+                    ],
+                }
+            }
+        return {}
+
+    monkeypatch.setattr(strategy_mod, "_run_helper", fake_run_helper)
+    cfg = load_config(demo=True)
+    cfg.strategy_helper_cmd = ["fx-helper"]
+    body = asyncio.run(strategy_mod.build_overview(cfg))
+    assert body["available"] is True
+    home_ids = [home["id"] for home in body["homes"]]
+    assert home_ids == ["fx-home-keep"]
+    topic_ids = [topic["id"] for topic in body["homes"][0]["linked_topics"]]
+    assert topic_ids == ["fx-topic-keep"]
+
+
+def test_build_topic_consumes_plain_headline_and_tldr_with_sources_details(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    from amaryl.web import strategy as strategy_mod
+
+    raw_id = "bd-raw123.4"
+    raw_url = "https://github.com/example-org/example-repo/pull/42"
+    raw_sha = "0123456789abcdef0123456789abcdef01234567"
+
+    async def fake_run_helper(cfg: Any, subcommand: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        if subcommand == "resume":
+            return {
+                "target": {"id": "fx-topic-plain", "title": "Topic title", "status": "open"},
+                "alias": "fx-alias-plain",
+                "domain": "domain-alpha",
+                "revision": 2,
+                "headline": f"Plain headline about rollout {raw_id} {raw_url}",
+                "tldr": f"Plain takeaway: test rollback first. {raw_sha}",
+                "synthesis": {
+                    "synthesis_key": "syn-1",
+                    "summary": (
+                        f"Read-only projection, no writes enrollment or sends. "
+                        f"Summary mentions {raw_url} and {raw_sha} and {raw_id}."
+                    ),
+                    "through": 2,
+                },
+                "evidence": [raw_url, f"commit {raw_sha}"],
+            }
+        if subcommand == "participants":
+            return {"participants": []}
+        if subcommand == "catchup":
+            return {"available": False, "reason": "fixture"}
+        if subcommand == "obligations":
+            return {"obligations": []}
+        return {}
+
+    monkeypatch.setattr(strategy_mod, "_run_helper", fake_run_helper)
+    cfg = load_config(demo=True)
+    cfg.strategy_helper_cmd = ["fx-helper"]
+    body = asyncio.run(strategy_mod.build_topic(cfg, "fx-topic-plain"))
+    assert body["available"] is True
+    headline = body["headline"]
+    tldr = body["tldr"]
+    assert headline and "Plain headline" in headline
+    assert raw_id not in headline and raw_url not in headline and raw_sha not in headline
+    assert tldr and "rollback" in tldr
+    assert raw_sha not in tldr
+    details = "\n".join(body["sources_details"])
+    assert raw_url in details
+    assert raw_sha in details
+    assert raw_id in details
+    assert "read-only projection" not in tldr.lower()
+
+
+def test_build_topic_refuses_disposable_scratch_topic(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+
+    from amaryl.web import strategy as strategy_mod
+
+    async def fake_run_helper(cfg: Any, subcommand: str, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        raise AssertionError("disposable records must be rejected before calling the helper")
+
+    monkeypatch.setattr(strategy_mod, "_run_helper", fake_run_helper)
+    cfg = load_config(demo=True)
+    cfg.strategy_helper_cmd = ["fx-helper"]
+    body = asyncio.run(strategy_mod.build_topic(cfg, "trial-scratch-topic"))
+    assert body["available"] is False
+    assert body["reason"] == "disposable_record"
