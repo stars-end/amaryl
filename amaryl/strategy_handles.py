@@ -2384,6 +2384,35 @@ class StrategySessionService:
                 probe = self._call_adapter("probe_session", ref, raw_session_id)
             except StrategyNativeError:
                 probe = None
+        else:
+            # Adapters without a dedicated probe can still prove exact identity from
+            # a read payload; a matching title alone is never sufficient.
+            try:
+                payload = self._call_adapter(
+                    "read_messages",
+                    ref,
+                    raw_session_id,
+                    limit=1,
+                    cursor="",
+                )
+            except StrategyNativeError:
+                payload = None
+            if isinstance(payload, Mapping):
+                payload_sid = str(payload.get("session_id") or payload.get("sessionId") or "").strip()
+                payload_title = str(payload.get("title") or "").strip()
+                payload_dir = str(payload.get("cwd") or payload.get("directory") or "").strip()
+                if payload_sid and payload_sid != raw_session_id:
+                    raise StrategyHandleConflict("source session identity mismatch")
+                if title and payload_title and payload_title != title:
+                    raise StrategyHandleConflict("source session identity mismatch")
+                if directory and payload_dir and os.path.normpath(payload_dir) != os.path.normpath(directory):
+                    raise StrategyHandleConflict("source session identity mismatch")
+                return {
+                    "verified": bool(payload_sid == raw_session_id),
+                    "title": payload_title or title,
+                    "directory": payload_dir or directory,
+                }
+            return {"verified": False, "title": title, "directory": directory}
         if probe is None:
             return {"verified": False, "title": title, "directory": directory}
         if not isinstance(probe, Mapping):
@@ -3414,7 +3443,24 @@ class StrategySessionService:
         )
 
 
+    # Concise operation aliases for route wiring.
+    read = read_session
+    send = send_prompt
+    cancel = cancel_session
+    assets = read_assets
+    asset = fetch_asset
+    permission = reply_permission
+    stream = stream_events
+    unlink = unlink_session
+    revoke = revoke_session
+    rotate = rotate_session
+    establish = establish_session
+    preview = preview_handoff
+    confirm = confirm_handoff
+
+
 StrategyHandoffService = StrategySessionService
+StrategyHandleService = StrategySessionService
 
 
 def _registry_from(
@@ -3661,6 +3707,7 @@ __all__ = [
     "StrategyHandleInvalid",
     "StrategyHandleNotFound",
     "StrategyHandleRegistry",
+    "StrategyHandleService",
     "StrategyHandoffService",
     "StrategyHost",
     "StrategyIsolationError",
