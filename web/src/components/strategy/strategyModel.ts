@@ -632,7 +632,6 @@ export function buildStrategyOverview(data: StrategyOverviewResponse | null | un
     const participant = normalizeStrategyParticipant(rawParticipant)
     const key = (participant.role || participant.display).trim().toLowerCase()
     if (isDisposableStrategyRecord(participant.role, participant.display)) continue
-    if (key && collaboratorKeys.has(key)) continue
     if (key && participantKeys.has(key)) continue
     if (key) participantKeys.add(key)
     participants.push(participant)
@@ -1377,6 +1376,16 @@ function safeHttpHref(value: unknown): string {
   } catch {
     return ''
   }
+}
+
+/** HTTP(S) link safe to render outside Sources & details; raw locator URLs stay collapsed. */
+export function strategyVisibleHref(value: unknown): string {
+  const href = safeHttpHref(value)
+  if (!href) return ''
+  if (/(?:^|[\/.-])(?:github\.com|githubusercontent\.com)(?:[\/.:-]|$)/i.test(href)) return ''
+  if (/\b[0-9a-f]{40}\b/i.test(href)) return ''
+  if (/\bbd-[a-z0-9]+(?:\.[a-z0-9]+)*\b/i.test(href)) return ''
+  return href
 }
 
 function conversationSummaryText(raw: unknown): string {

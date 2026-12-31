@@ -2039,7 +2039,7 @@ describe('Strategy companion rail and screenshot defect fixes', () => {
     assert.ok(!mentionsExactToken(visibleOutsideDetails(listHtml), rawSha))
   })
 
-  it('never renders Unbound twice and never contradicts participant and collaborator projections', () => {
+  it('never renders Unbound twice and keeps participant and collaborator projections complete', () => {
     const unbound = normalizeStrategyParticipant({
       role: 'role-unbound',
       display: 'Unbound Lead',
@@ -2058,48 +2058,55 @@ describe('Strategy companion rail and screenshot defect fixes', () => {
         `observed ${field} must not duplicate the Unbound label`,
       )
     }
+    const roleKeys = ['alpha', 'beta', 'gamma', 'delta', 'epsilon', 'zeta']
     const raw = overview()
     raw.participants = [
+      ...roleKeys.map((key) => ({
+        role: `role-${key}`,
+        display: `${key[0].toUpperCase()}${key.slice(1)} Lead`,
+        agent: `agent-${key}`,
+        harness: `harness-${key}`,
+        host: `host-${key}`,
+        bound: key !== 'delta',
+        binding: key !== 'delta' ? { state: 'live' } : null,
+        state: key === 'delta' ? 'unbound' : 'live',
+      })),
       {
         role: 'role-alpha',
-        display: 'Alpha Lead',
-        agent: 'agent-alpha',
+        display: 'Alpha Lead duplicate',
+        agent: 'agent-alpha-duplicate',
         harness: 'harness-alpha',
         host: 'host-alpha',
-        bound: false,
-        binding: null,
-        state: 'unbound',
-      },
-      {
-        role: 'role-beta',
-        display: 'Beta Lead',
-        agent: 'agent-beta',
-        harness: 'harness-beta',
-        host: 'host-beta',
         bound: true,
         binding: { state: 'live' },
         state: 'live',
       },
     ] as never
     raw.collaborators = [
-      {
-        role: 'role-alpha',
-        display: 'Alpha Lead',
-        available: true,
-        state: 'bound',
-        capability: 'continue_in_amaryl',
-        current_conversation: { key: 'conv-1', label: 'Current conversation' },
-        conversation_history: [],
-        replaced_conversations: [],
-        positions: [],
-        open_obligations: [],
-        open_questions: [],
-        evidence: [],
-      },
+      collaboratorFixture(),
+      collaboratorFixture({ role: 'role-beta', display: 'Beta Lead' }),
+      collaboratorFixture({ role: 'role-gamma', display: 'Gamma Lead' }),
+      collaboratorFixture({ role: 'role-alpha', display: 'Alpha Lead duplicate' }),
     ] as never
     const view = buildStrategyOverview(raw)
-    assert.ok(!view.participants.some((participant) => participant.role === 'role-alpha'), 'participant duplicate of collaborator must be removed')
-    assert.equal(view.collaborators.filter((collaborator) => collaborator.role === 'role-alpha').length, 1)
+    assert.equal(view.participants.length, 6)
+    assert.equal(new Set(view.participants.map((participant) => participant.role)).size, 6)
+    assert.deepEqual(
+      view.participants.map((participant) => participant.role),
+      roleKeys.map((key) => `role-${key}`),
+    )
+    assert.equal(view.collaborators.length, 3)
+    assert.equal(new Set(view.collaborators.map((collaborator) => collaborator.role)).size, 3)
+    assert.deepEqual(
+      view.collaborators.map((collaborator) => collaborator.role),
+      ['role-alpha', 'role-beta', 'role-gamma'],
+    )
+    for (const role of ['role-alpha', 'role-beta', 'role-gamma']) {
+      assert.ok(view.participants.some((participant) => participant.role === role), `${role} participant survives alongside collaborator`)
+      assert.ok(view.collaborators.some((collaborator) => collaborator.role === role), `${role} collaborator survives alongside participant`)
+    }
+    const html = stripTags(renderToStaticMarkup(createElement(StrategyOverview, { data: raw })))
+    assert.ok(!/Unbound\s+Unbound/i.test(html), 'Unbound must never render twice')
   })
 
   it('excludes disposable trial and scratch records from ordinary discussion views', () => {

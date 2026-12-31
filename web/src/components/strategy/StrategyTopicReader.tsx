@@ -10,6 +10,7 @@ import {
   strategyPlainText,
   strategySourcesDetails,
   strategyTakeLabel,
+  strategyVisibleHref,
   type StrategyCaptureView,
   type StrategyDecisionView,
   type StrategyForumView,
@@ -402,6 +403,7 @@ function ForumReadback({ forum }: { forum: StrategyForumView }) {
   }))
   const visibleRoleStates = forum.roleStates.map((role, index) => ({
     key: `${role.role || role.identity || 'role'}-${index}`,
+    role: strategyPlainText(role.role || role.identity),
     identity: strategyPlainText(role.identity || role.role) || 'Role',
     state: strategyPlainText(role.state),
     owedReply: role.owedReply || role.outstanding,
@@ -411,6 +413,7 @@ function ForumReadback({ forum }: { forum: StrategyForumView }) {
   const visibleAuthorityRefs = forum.authorityRefs.map((ref, index) => ({
     key: `${ref.id || ref.text || 'ref'}-${index}`,
     text: strategyPlainText(ref.text || ref.title || ref.id || ref.reference) || 'Reference',
+    href: strategyVisibleHref(ref.href),
     reference: strategyPlainText(ref.reference),
     status: strategyPlainText(ref.status),
   }))
@@ -719,6 +722,7 @@ function ForumReadback({ forum }: { forum: StrategyForumView }) {
               <li
                 key={`frl-${role.key}`}
                 data-testid="strategy-topic-forum-role"
+                data-role={role.role || role.identity}
                 className="break-words text-[11px] text-foreground"
               >
                 {joinParts([
@@ -747,7 +751,18 @@ function ForumReadback({ forum }: { forum: StrategyForumView }) {
                   data-testid="strategy-topic-forum-authority-item"
                   className="break-words text-[11px] text-foreground"
                 >
-                  <span>{ref.text}</span>
+                  {ref.href ? (
+                    <a
+                      href={ref.href}
+                      target="_blank"
+                      rel="noreferrer noopener"
+                      className="underline underline-offset-2 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                    >
+                      {ref.text}
+                    </a>
+                  ) : (
+                    <span>{ref.text}</span>
+                  )}
                   {ref.reference && ref.reference !== ref.text ? (
                     <span className="text-muted-foreground"> · {ref.reference}</span>
                   ) : null}
@@ -922,16 +937,15 @@ export function StrategyTopicReaderView({
             <h2 data-testid="strategy-topic-title" className="mt-1 break-words text-[14px] font-semibold text-foreground">
               {headline}
             </h2>
+            <p className="break-words text-[11px] text-muted-foreground">
+              {strategyPlainText(topic.issueId) || 'Unknown topic'}
+              {topic.alias && topic.alias !== topic.issueId ? ` · ${strategyPlainText(topic.alias)}` : ''}
+              {topic.revision != null ? ` · revision ${topic.revision}` : ''}
+              {visibleObservedAt ? ` · observed ${visibleObservedAt}` : ''}
+            </p>
             {visibleTakeaway ? (
               <p data-testid="strategy-topic-takeaway" className="mt-0.5 break-words text-[12px] text-foreground">
                 {visibleTakeaway}
-              </p>
-            ) : null}
-            {topic.revision != null || visibleObservedAt ? (
-              <p className="break-words text-[11px] text-muted-foreground">
-                {topic.revision != null ? `Revision ${topic.revision}` : ''}
-                {topic.revision != null && visibleObservedAt ? ' · ' : ''}
-                {visibleObservedAt ? `Observed ${visibleObservedAt}` : ''}
               </p>
             ) : null}
             {topicSources.length ? (
