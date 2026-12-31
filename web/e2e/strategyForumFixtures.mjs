@@ -702,7 +702,17 @@ export async function startStrategyForumFixtures(options = {}) {
   }
 
   const forward = (req, res) => {
-    const target = new URL(req.url, upstreamUrl)
+    const parsed = new URL(req.url, 'http://fixture.local')
+    const safePath = parsed.pathname.split('/').map((seg) => encodeURIComponent(seg)).join('/')
+    const safeQuery = parsed.search
+      ? '?' +
+        parsed.search
+          .slice(1)
+          .split('&')
+          .map((pair) => pair.split('=').map((part) => encodeURIComponent(part)).join('='))
+          .join('&')
+      : ''
+    const target = new URL(safePath + safeQuery, upstreamUrl)
     const client = target.protocol === 'https:' ? https : null
     const headers = { ...req.headers, host: target.host }
     const requestFn = client ? client.request : (awaitImportHttp()).request
