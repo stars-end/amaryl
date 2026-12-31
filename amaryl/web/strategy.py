@@ -1774,6 +1774,8 @@ _STRATEGY_CONTRACT_RE = re.compile(
     r"binds only within its source text|not an adr|authorizes nothing)",
     re.I,
 )
+# Single-character alternatives avoid overlapping quantifiers on long whitespace runs.
+_STRATEGY_CLAUSE_SPLIT_RE = re.compile(r"(?<=[.!?])\s|\n|\s[\u00b7|]\s")
 
 
 def _is_disposable_record(*values: Any) -> bool:
@@ -1789,12 +1791,17 @@ def _is_disposable_record(*values: Any) -> bool:
     return False
 
 
+def _split_strategy_clauses(value: str) -> list[str]:
+    """Split on single-character separators only, so long whitespace runs stay linear."""
+    return _STRATEGY_CLAUSE_SPLIT_RE.split(value)
+
+
 def _strip_strategy_raw_details(text: str) -> str:
     value = _sanitize_markdown_links(text or "")
     value = _STRATEGY_RAW_URL_RE.sub(" ", value)
     value = _STRATEGY_RAW_BEAD_RE.sub(" ", value)
     value = _STRATEGY_RAW_SHA_RE.sub(" ", value)
-    parts = re.split(r"(?<=[.!?])\s+|\s+[\u00b7|]\s+|\n+", value)
+    parts = _split_strategy_clauses(value)
     kept = [part for part in parts if part.strip() and not _STRATEGY_CONTRACT_RE.search(part)]
     value = " ".join(kept)
     value = re.sub(r"\s+", " ", value).strip(" -:;,.")
@@ -1833,7 +1840,7 @@ def _strategy_sources_details(*values: Any) -> list[str]:
             add(bead)
         for sha in _STRATEGY_RAW_SHA_RE.findall(text):
             add(sha)
-        for clause in re.split(r"(?<=[.!?])\s+|\s+[\u00b7|]\s+|\n+", text):
+        for clause in _split_strategy_clauses(text):
             if _STRATEGY_CONTRACT_RE.search(clause):
                 add(clause.strip())
     return out

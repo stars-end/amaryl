@@ -3031,3 +3031,33 @@ def test_build_topic_refuses_disposable_scratch_topic(
     body = asyncio.run(strategy_mod.build_topic(cfg, "trial-scratch-topic"))
     assert body["available"] is False
     assert body["reason"] == "disposable_record"
+
+
+def test_plain_text_extraction_is_linear_on_long_space_runs() -> None:
+    import time
+
+    from amaryl.web import strategy as strategy_mod
+
+    raw_id = "bd-raw123.4"
+    raw_url = "https://github.com/example-org/example-repo/pull/42"
+    raw_sha = "0123456789abcdef0123456789abcdef01234567"
+    text = (
+        "Plain takeaway "
+        + " " * 20000
+        + f"mentions {raw_url} and {raw_id} and {raw_sha}."
+    )
+    started = time.perf_counter()
+    cleaned = strategy_mod._strip_strategy_raw_details(text)
+    excerpt = strategy_mod._plain_excerpt(text)
+    details = strategy_mod._strategy_sources_details(text)
+    elapsed = time.perf_counter() - started
+    assert elapsed < 1.5, f"plain-text extraction took {elapsed:.2f}s on a long space run"
+    assert "Plain takeaway" in cleaned
+    assert raw_url not in cleaned
+    assert raw_id not in cleaned
+    assert raw_sha not in cleaned
+    assert excerpt.startswith("Plain takeaway")
+    assert raw_url not in excerpt
+    assert raw_url in details
+    assert raw_id in details
+    assert raw_sha in details

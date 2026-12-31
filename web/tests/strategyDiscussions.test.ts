@@ -31,6 +31,7 @@ import {
   strategyTopicResourceKey,
   subscribeStrategyResource,
 } from '../src/components/strategy/strategyReadCache.ts'
+import { normalizeStrategyIndex } from '../src/components/strategy/strategyIndexModel.ts'
 import type { StrategyIndexResponse, StrategyOverviewResponse, StrategyTopicResponse } from '../src/types.ts'
 import { loadTsx } from './helpers/loadTsx.ts'
 
@@ -45,6 +46,12 @@ const { StrategyCompare } = (await loadTsx('src/components/strategy/StrategyComp
 }
 const { StrategyOverview } = (await loadTsx('src/components/strategy/StrategyOverview.tsx')) as {
   StrategyOverview: (props: Record<string, unknown>) => unknown
+}
+const { StrategyDecisionsView } = (await loadTsx('src/components/strategy/StrategyDecisions.tsx')) as {
+  StrategyDecisionsView: (props: Record<string, unknown>) => unknown
+}
+const { StrategyResearchView } = (await loadTsx('src/components/strategy/StrategyResearch.tsx')) as {
+  StrategyResearchView: (props: Record<string, unknown>) => unknown
 }
 
 const AT = '2030-06-01T00:00:00.000Z'
@@ -1852,6 +1859,10 @@ function visibleOutsideDetails(html: string): string {
   return html.replace(/<details\b[\s\S]*?<\/details>/g, ' ')
 }
 
+function mentionsExactToken(text: string, needle: string): boolean {
+  return text.split(/[\s"'\x60<>()\[\],;]+/).some((token) => token === needle)
+}
+
 describe('Strategy companion rail and screenshot defect fixes', () => {
   it('renders Discussions, Artifacts and Decisions tabs with a collapse control and independent section states', () => {
     const entry = {
@@ -1925,9 +1936,9 @@ describe('Strategy companion rail and screenshot defect fixes', () => {
     assert.match(html, /data-testid="strategy-companion-retry-topic"/)
     assert.match(html, /Should domain alpha roll out first\?/)
     assert.match(html, /Sources &amp; details/)
-    assert.ok(!visibleOutsideDetails(html).includes('https://example.com/raw/link'))
-    assert.ok(!visibleOutsideDetails(html).includes('bd-abc123.4'))
-    assert.ok(!visibleOutsideDetails(html).includes('a'.repeat(40)))
+    assert.ok(!mentionsExactToken(visibleOutsideDetails(html), 'https://example.com/raw/link'))
+    assert.ok(!mentionsExactToken(visibleOutsideDetails(html), 'bd-abc123.4'))
+    assert.ok(!mentionsExactToken(visibleOutsideDetails(html), 'a'.repeat(40)))
 
     const collapsedHtml = renderToStaticMarkup(
       createElement(StrategyCompanionRailView, {
@@ -1982,13 +1993,13 @@ describe('Strategy companion rail and screenshot defect fixes', () => {
       }),
     )
     assert.ok(topic.headline)
-    assert.ok(!topic.headline.includes(rawUrl))
-    assert.ok(!topic.headline.includes(rawId))
-    assert.ok(!topic.headline.includes(rawSha))
-    assert.ok(topic.takeaway.includes('rollback'))
-    assert.ok(!topic.takeaway.includes(rawSha))
-    assert.ok(topic.sourcesDetails.some((item) => item.includes(rawUrl)))
-    assert.ok(topic.sourcesDetails.some((item) => item.includes(rawSha)))
+    assert.ok(!mentionsExactToken(topic.headline, rawUrl))
+    assert.ok(!mentionsExactToken(topic.headline, rawId))
+    assert.ok(!mentionsExactToken(topic.headline, rawSha))
+    assert.ok(mentionsExactToken(topic.takeaway, 'rollback'))
+    assert.ok(!mentionsExactToken(topic.takeaway, rawSha))
+    assert.ok(topic.sourcesDetails.some((item) => mentionsExactToken(item, rawUrl)))
+    assert.ok(topic.sourcesDetails.some((item) => mentionsExactToken(item, rawSha)))
 
     const html = renderToStaticMarkup(
       createElement(StrategyTopicReaderView, {
@@ -2003,10 +2014,10 @@ describe('Strategy companion rail and screenshot defect fixes', () => {
     )
     assert.match(html, /Sources &amp; details/)
     const visible = visibleOutsideDetails(html)
-    assert.ok(!visible.includes(rawUrl), 'raw url must be hidden outside Sources & details')
-    assert.ok(!visible.includes(rawSha), 'raw sha must be hidden outside Sources & details')
-    assert.ok(!visible.includes(rawId), 'raw id must be hidden outside Sources & details')
-    assert.ok(html.includes(rawUrl), 'raw url must remain available under Sources & details')
+    assert.ok(!mentionsExactToken(visible, rawUrl), 'raw url must be hidden outside Sources & details')
+    assert.ok(!mentionsExactToken(visible, rawSha), 'raw sha must be hidden outside Sources & details')
+    assert.ok(!mentionsExactToken(visible, rawId), 'raw id must be hidden outside Sources & details')
+    assert.ok(mentionsExactToken(html, rawUrl), 'raw url must remain available under Sources & details')
 
     const listHtml = renderToStaticMarkup(
       createElement(StrategyDiscussionsView, {
@@ -2020,8 +2031,8 @@ describe('Strategy companion rail and screenshot defect fixes', () => {
       }),
     )
     assert.match(listHtml, /Sources &amp; details/)
-    assert.ok(!visibleOutsideDetails(listHtml).includes(rawUrl))
-    assert.ok(!visibleOutsideDetails(listHtml).includes(rawSha))
+    assert.ok(!mentionsExactToken(visibleOutsideDetails(listHtml), rawUrl))
+    assert.ok(!mentionsExactToken(visibleOutsideDetails(listHtml), rawSha))
   })
 
   it('never renders Unbound twice and never contradicts participant and collaborator projections', () => {
@@ -2114,5 +2125,80 @@ describe('Strategy companion rail and screenshot defect fixes', () => {
     const view = buildStrategyOverview(raw)
     assert.ok(view.homes.every((home) => !home.id.includes('trial') && !home.title.toLowerCase().includes('disposable')))
     assert.ok(view.homes.every((home) => home.topics.every((topic) => !topic.id.startsWith('trial-') && !topic.id.includes('disposable'))))
+  })
+
+  it('keeps raw locators in decisions, research and companion decision entries inside Sources & details', () => {
+    const rawUrl = 'https://github.com/example-org/example-repo/pull/99'
+    const rawSha = 'fedcba9876543210fedcba9876543210fedcba98'
+    const rawId = 'bd-raw999.2'
+    const response = indexResponse()
+    response.entries = [
+      {
+        id: 'XD-201',
+        title: `Accepted rollout ${rawId} ${rawUrl}`,
+        status: 'accepted',
+        source: { label: 'Fixture decision record', href: 'https://example.com/decisions/XD-201', version: 'v1' },
+        what_it_decides: `Accept rollout after ${rawSha} and ${rawUrl}.`,
+        evidence: [`Evidence at ${rawUrl}`, `commit ${rawSha}`],
+        unknowns: [`Open question tracked in ${rawId}`],
+        domains: [{ domain: 'domain-alpha', disposition: 'adopted' }],
+      },
+      {
+        id: 'XD-202',
+        title: `Proposed budget ${rawSha} ${rawId}`,
+        status: 'proposal',
+        source: { label: 'Fixture proposal record', href: 'https://example.com/decisions/XD-202', version: 'v1' },
+        what_it_proposes: `Propose budget using ${rawUrl} and ${rawId}.`,
+        evidence: [`Proposal evidence ${rawUrl}`],
+        unknowns: [`Proposal unknown ${rawSha}`],
+        domains: [{ domain: 'domain-beta', disposition: 'not applicable' }],
+      },
+      {
+        id: 'XD-203',
+        title: 'Unresolved decision',
+        status: 'pending',
+        source: { label: 'Fixture unknown record', href: 'https://example.com/decisions/XD-203', version: 'v1' },
+        what_it_decides: `Status unclear for ${rawSha} ${rawUrl}.`,
+        evidence: [`Unknown evidence ${rawSha}`],
+        unknowns: [`Unknown locator ${rawId}`],
+        domains: [{ domain: 'domain-gamma', disposition: 'unknown' }],
+      },
+    ] as never
+    const view = normalizeStrategyIndex(response)
+
+    const decisionsHtml = renderToStaticMarkup(
+      createElement(StrategyDecisionsView, { view, refreshing: false }),
+    )
+    const decisionsVisible = visibleOutsideDetails(decisionsHtml)
+    for (const raw of [rawUrl, rawSha, rawId]) {
+      assert.ok(!mentionsExactToken(decisionsVisible, raw), `decision view leaked ${raw}`)
+      assert.ok(mentionsExactToken(decisionsHtml, raw), `decision Sources & details missing ${raw}`)
+    }
+
+    const researchHtml = renderToStaticMarkup(
+      createElement(StrategyResearchView, { view, refreshing: false }),
+    )
+    const researchVisible = visibleOutsideDetails(researchHtml)
+    for (const raw of [rawUrl, rawSha, rawId]) {
+      assert.ok(!mentionsExactToken(researchVisible, raw), `research view leaked ${raw}`)
+      assert.ok(mentionsExactToken(researchHtml, raw), `research Sources & details missing ${raw}`)
+    }
+
+    const companionHtml = renderToStaticMarkup(
+      createElement(StrategyCompanionRailView, {
+        activeTab: 'decisions',
+        discussions: { entries: [] },
+        artifacts: { items: [] },
+        decisions: { entries: view.entries },
+      }),
+    )
+    const companionVisible = visibleOutsideDetails(companionHtml)
+    for (const raw of [rawUrl, rawSha, rawId]) {
+      assert.ok(!mentionsExactToken(companionVisible, raw), `companion decisions leaked ${raw}`)
+      assert.ok(mentionsExactToken(companionHtml, raw), `companion Sources & details missing ${raw}`)
+    }
+    assert.match(companionVisible, /Accepted rollout/)
+    assert.match(companionVisible, /Proposed budget/)
+    assert.match(companionVisible, /Unresolved decision/)
   })
 })

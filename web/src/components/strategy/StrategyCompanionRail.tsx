@@ -8,6 +8,9 @@ import {
   buildStrategyTopic,
   isDisposableStrategyRecord,
   normalizeStrategyHome,
+  strategyPlainExcerpt,
+  strategyPlainText,
+  strategySourcesDetails,
   type StrategyDiscussionEntryView,
   type StrategyTopicView,
 } from './strategyModel'
@@ -390,6 +393,28 @@ function CompanionArtifactsPanel({ state }: { state: StrategyCompanionArtifactSt
   )
 }
 
+function companionDecisionSources(entry: StrategyIndexEntryView): string[] {
+  return [
+    ...strategySourcesDetails(
+      entry.title,
+      entry.whatItDecides,
+      entry.whatItProposes,
+      entry.evidence,
+      entry.unknowns,
+    ),
+    entry.id,
+    entry.source.href || '',
+    entry.source.reference,
+    entry.referenceBead,
+    ...entry.evidence,
+    ...entry.unknowns,
+  ]
+}
+
+function companionDecisionTitle(entry: StrategyIndexEntryView): string {
+  return strategyPlainExcerpt(entry.title, 120) || 'Untitled decision'
+}
+
 function CompanionDecisionsPanel({ state }: { state: StrategyCompanionDecisionState }) {
   const entries = state.entries.filter((entry) => !isDisposableStrategyRecord(entry.id, entry.title))
   const accepted = entries.filter((entry) => entry.status === 'accepted' || entry.status === 'superseded')
@@ -417,15 +442,17 @@ function CompanionDecisionsPanel({ state }: { state: StrategyCompanionDecisionSt
                 >
                   <header className="flex min-w-0 flex-wrap items-start justify-between gap-1.5">
                     <h4 data-testid="strategy-companion-decision-title" className="break-words text-[12px] font-semibold text-foreground">
-                      {entry.title}
+                      {companionDecisionTitle(entry)}
                     </h4>
                     <span className="rounded-sm border border-border bg-background px-1.5 py-0.5 text-[10px] text-muted-foreground">
                       {entry.statusLabel}
                     </span>
                   </header>
-                  <p className="break-words text-[11px] text-foreground">{entry.whatItDecides || 'Decision text not recorded.'}</p>
+                  <p className="break-words text-[11px] text-foreground">
+                    {strategyPlainText(entry.whatItDecides) || 'Decision text not recorded.'}
+                  </p>
                   <SourcesDetails
-                    items={[entry.id, entry.source.href || '', entry.source.reference, entry.referenceBead, ...entry.evidence]}
+                    items={companionDecisionSources(entry)}
                     testId="strategy-companion-decision-sources"
                   />
                 </article>
@@ -445,10 +472,12 @@ function CompanionDecisionsPanel({ state }: { state: StrategyCompanionDecisionSt
                   data-entry-status="proposal"
                   className="flex min-w-0 flex-col gap-1 rounded-md border border-border bg-card p-2.5"
                 >
-                  <h4 className="break-words text-[12px] font-semibold text-foreground">{entry.title}</h4>
-                  <p className="break-words text-[11px] text-foreground">{entry.whatItProposes || 'Proposal text not recorded.'}</p>
+                  <h4 className="break-words text-[12px] font-semibold text-foreground">{companionDecisionTitle(entry)}</h4>
+                  <p className="break-words text-[11px] text-foreground">
+                    {strategyPlainText(entry.whatItProposes) || 'Proposal text not recorded.'}
+                  </p>
                   <SourcesDetails
-                    items={[entry.id, entry.source.href || '', entry.source.reference, entry.referenceBead]}
+                    items={companionDecisionSources(entry)}
                     testId="strategy-companion-proposal-sources"
                   />
                 </article>
@@ -463,9 +492,15 @@ function CompanionDecisionsPanel({ state }: { state: StrategyCompanionDecisionSt
           <ul className="flex min-w-0 flex-col gap-2">
             {unknown.map((entry) => (
               <li key={entry.id || entry.anchor} className="min-w-0">
-                <article data-testid="strategy-companion-unknown" className="rounded-md border border-border bg-card p-2.5">
-                  <h4 className="break-words text-[12px] font-semibold text-foreground">{entry.title}</h4>
-                  <p className="break-words text-[11px] text-muted-foreground">{entry.whatItDecides || entry.whatItProposes || 'Not recorded.'}</p>
+                <article data-testid="strategy-companion-unknown" className="flex min-w-0 flex-col gap-1 rounded-md border border-border bg-card p-2.5">
+                  <h4 className="break-words text-[12px] font-semibold text-foreground">{companionDecisionTitle(entry)}</h4>
+                  <p className="break-words text-[11px] text-muted-foreground">
+                    {strategyPlainText(entry.whatItDecides) || strategyPlainText(entry.whatItProposes) || 'Not recorded.'}
+                  </p>
+                  <SourcesDetails
+                    items={companionDecisionSources(entry)}
+                    testId="strategy-companion-unknown-sources"
+                  />
                 </article>
               </li>
             ))}

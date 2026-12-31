@@ -19,12 +19,15 @@ import {
   StrategyLinkedBeadDetail,
   StrategyUnknownsList,
 } from './StrategyIndexShared'
-import { isDisposableStrategyRecord, strategyPlainText, strategySourcesDetails } from './strategyModel'
+import { isDisposableStrategyRecord, strategyPlainExcerpt, strategyPlainText, strategySourcesDetails } from './strategyModel'
 
 function DecisionEntry({ entry, focused }: { entry: StrategyIndexEntryView; focused: boolean }) {
   const superseded = entry.status === 'superseded'
+  const visibleEvidence = entry.evidence.map((item) => strategyPlainText(item)).filter(Boolean)
+  const visibleUnknowns = entry.unknowns.map((item) => strategyPlainText(item)).filter(Boolean)
   const rawDetails = strategySourcesDetails(
     entry.id,
+    entry.title,
     entry.whatItDecides,
     entry.statusChangeRule,
     entry.evidence,
@@ -55,7 +58,7 @@ function DecisionEntry({ entry, focused }: { entry: StrategyIndexEntryView; focu
             {superseded ? 'Superseded decision record' : 'Accepted decision'}
           </span>
           <h3 data-testid="strategy-entry-title" className="break-words text-[13px] font-semibold text-foreground">
-            {entry.title}
+            {strategyPlainExcerpt(entry.title, 120) || 'Untitled decision'}
           </h3>
         </div>
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -83,8 +86,8 @@ function DecisionEntry({ entry, focused }: { entry: StrategyIndexEntryView; focu
           {strategyPlainText(entry.whatItDecides) || 'Not recorded.'}
         </p>
       </section>
-      <StrategyEvidenceList items={entry.evidence} />
-      <StrategyUnknownsList items={entry.unknowns} />
+      <StrategyEvidenceList items={visibleEvidence} />
+      <StrategyUnknownsList items={visibleUnknowns} />
       <section data-testid="strategy-entry-change-rule" className="min-w-0">
         <h4 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Status-change rule</h4>
         <p className="mt-0.5 break-words text-[11.5px] text-foreground">
@@ -227,7 +230,8 @@ export function StrategyDecisionsView({ view, focusEntryId = '', refreshing = fa
                 data-entry-id={entry.id || undefined}
                 className="break-words text-[11.5px] text-foreground"
               >
-                <span className="font-mono text-[10.5px] text-muted-foreground">{entry.id || 'no id'}</span> · {entry.title}
+                <span className="font-mono text-[10.5px] text-muted-foreground">{strategyPlainText(entry.id) || 'no id'}</span> ·{' '}
+                {strategyPlainExcerpt(entry.title, 120) || 'Untitled decision'}
               </li>
             ))}
           </ul>

@@ -157,7 +157,7 @@ export function strategyPlainText(value: unknown): string {
   text = text.replace(STRATEGY_RAW_URL_RE, ' ')
   text = text.replace(STRATEGY_RAW_BEAD_RE, ' ')
   text = text.replace(STRATEGY_RAW_SHA_RE, ' ')
-  const parts = text.split(/(?<=[.!?])\s+|\s+[\u00b7|]\s+|\n+/)
+  const parts = text.split(/(?<=[.!?])\s|\n|\s[\u00b7|]\s/)
   return parts
     .filter((part) => part.trim() && !STRATEGY_CONTRACT_RE.test(part))
     .join(' ')
@@ -207,7 +207,7 @@ export function strategySourcesDetails(...values: unknown[]): string[] {
     for (const url of text.match(STRATEGY_RAW_URL_RE) || []) add(url.replace(/[.,);\]]+$/, ''))
     for (const bead of text.match(STRATEGY_RAW_BEAD_RE) || []) add(bead)
     for (const sha of text.match(STRATEGY_RAW_SHA_RE) || []) add(sha)
-    for (const clause of text.split(/(?<=[.!?])\s+|\s+[\u00b7|]\s+|\n+/)) {
+    for (const clause of text.split(/(?<=[.!?])\s|\n|\s[\u00b7|]\s/)) {
       if (STRATEGY_CONTRACT_RE.test(clause)) add(clause.trim())
     }
   }
