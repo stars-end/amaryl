@@ -2,7 +2,7 @@
 
 A Strategy session must never share configuration, state, accounts, chair maps or
 turns with the live Execution ACP daemon. This module builds an isolated scope
-(dedicated config/state/home/workspace directories and a single private ACP
+(dedicated config, state, home and workspace directories and a single private ACP
 account), transfers one disposable Antigravity App thread through the official
 one-time CLI import into that scope, and fails closed when the saved session is
 missing instead of silently creating a blank replacement chat.
