@@ -12,6 +12,7 @@ import {
   formatCoverageLabel,
   orderedCoverageDimensionNames,
   policyBlockedReasonText,
+  sanitizeCoverageSource,
 } from '../src/views/fleetEvalsModel.ts'
 import { loadTsx } from './helpers/loadTsx.ts'
 
@@ -126,10 +127,24 @@ describe('Fleet Model Evals coverage helpers', () => {
     assert.match(coverageReasonText('implausible_worker_hours'), /implausible/)
     assert.match(coverageReasonText('unsupported_schema'), /unsupported schema/)
     assert.match(coverageReasonText('lead_attribution_ambiguous'), /ambiguous/)
+    assert.match(coverageReasonText('worker_hours_bounded'), /bounded/)
+    assert.match(coverageReasonText('slot_hours_invalid_coverage'), /invalid/i)
+    assert.match(coverageReasonText('pricing_partial'), /part of this window/)
     assert.match(policyBlockedReasonText('accepted_outcomes_proxy'), /proxy/)
     assert.match(policyBlockedReasonText('stale_schema'), /stale/)
     assert.match(policyBlockedReasonText('missing_price'), /Price evidence is missing/)
     assert.match(policyBlockedReasonText('implausible_worker_hours'), /implausible/)
+    assert.match(policyBlockedReasonText('pricing_partial'), /part of this window/)
+    assert.match(policyBlockedReasonText('worker_hours_bounded'), /bounded/)
+    assert.match(policyBlockedReasonText('slot_hours_invalid_coverage'), /invalid/i)
+    assert.equal(sanitizeCoverageSource('/fixtures/worker/.cache/magpie/pricing.json'), 'none')
+    assert.equal(sanitizeCoverageSource('summary'), 'summary')
+    assert.equal(sanitizeCoverageSource('throughput'), 'throughput')
+    assert.equal(sanitizeCoverageSource(null), null)
+    assert.equal(
+      formatCoverageDimensionValue('lead_attribution', dimension({ value: 'clean_100' }) as never),
+      'Clean (100%)',
+    )
     assert.equal(evalsCoverageStatus(payload(null) as never), null)
     assert.equal(formatCoverageLabel(null), 'coverage unknown')
     assert.equal(
@@ -282,7 +297,8 @@ describe('FleetEvalsView evidence coverage states', () => {
     assert.match(blockText(html, 'evals-coverage-dimension-acceptance'), /4\/4 verified zero/)
     assert.match(blockText(html, 'evals-coverage-dimension-pricing'), /Known/)
     assert.match(blockText(html, 'evals-coverage-dimension-pricing'), /\$12\.50/)
-    assert.match(blockText(html, 'evals-coverage-dimension-lead_attribution'), /clean_100/)
+    assert.match(blockText(html, 'evals-coverage-dimension-lead_attribution'), /Clean \(100%\)/)
+    assert.doesNotMatch(blockText(html, 'evals-coverage-dimension-lead_attribution'), /clean_100/)
   })
 
   it('renders stale schema, missing price, and implausible worker-hours failures without fake zeros', () => {
@@ -349,14 +365,18 @@ describe('FleetEvalsView evidence coverage states', () => {
     }))
     assert.match(blockText(html, 'evals-coverage-dimension-quality'), /Stale schema/)
     assert.match(blockText(html, 'evals-coverage-dimension-quality'), /unsupported schema/i)
-    assert.match(blockText(html, 'evals-coverage-dimension-quality'), /unsupported_schema/)
+    assert.match(html, /data-testid="evals-coverage-dimension-quality-reason"[^>]*title="unsupported_schema"/)
+    assert.doesNotMatch(blockText(html, 'evals-coverage-dimension-quality'), /unsupported_schema/)
     assert.match(blockText(html, 'evals-coverage-dimension-worker_hours'), /Invalid/)
     assert.match(blockText(html, 'evals-coverage-dimension-worker_hours'), /implausible/i)
-    assert.match(blockText(html, 'evals-coverage-dimension-worker_hours'), /implausible_worker_hours/)
+    assert.match(html, /data-testid="evals-coverage-dimension-worker_hours-reason"[^>]*title="implausible_worker_hours"/)
+    assert.doesNotMatch(blockText(html, 'evals-coverage-dimension-worker_hours'), /implausible_worker_hours/)
     assert.match(blockText(html, 'evals-coverage-dimension-pricing'), /Missing/)
-    assert.match(blockText(html, 'evals-coverage-dimension-pricing'), /missing_price/)
+    assert.match(html, /data-testid="evals-coverage-dimension-pricing-reason"[^>]*title="missing_price"/)
+    assert.doesNotMatch(blockText(html, 'evals-coverage-dimension-pricing'), /missing_price/)
     assert.match(blockText(html, 'evals-coverage-dimension-lead_attribution'), /Ambiguous/)
-    assert.match(blockText(html, 'evals-coverage-dimension-lead_attribution'), /lead_attribution_ambiguous/)
+    assert.match(html, /data-testid="evals-coverage-dimension-lead_attribution-reason"[^>]*title="lead_attribution_ambiguous"/)
+    assert.doesNotMatch(blockText(html, 'evals-coverage-dimension-lead_attribution'), /lead_attribution_ambiguous/)
     assert.match(blockText(html, 'evals-coverage-dimension-acceptance'), /Proxy/)
     assert.match(blockText(html, 'evals-coverage-dimension-acceptance'), /proxy: 2/)
     assert.match(blockText(html, 'evals-coverage-dimension-acceptance'), /Proxy only — not verified productivity evidence/)
@@ -365,5 +385,123 @@ describe('FleetEvalsView evidence coverage states', () => {
     assert.match(blockText(html, 'evals-cost-per-outcome'), /—/)
     assert.match(blockText(html, 'evals-outcomes-per-worker-hour'), /—/)
     assert.match(blockText(html, 'evals-requests-per-outcome'), /—/)
+  })
+
+  it('sanitizes coverage sources and renders bounded worker-hours reasons without a verified rate', () => {
+    const html = render(payload({
+      schema: 'fleet-evals-coverage-status/v1',
+      window: '7d',
+      generated_at: '2030-06-15T16:00:00Z',
+      status: 'partial',
+      reason: 'evidence_partial',
+      coverage: { known: 4, partial: 4, unknown: 0, total: 8, label: '4/8 known · 4/8 partial · 0/8 unknown' },
+      dimensions: {
+        quality: dimension({
+          status: 'known',
+          reason: 'quality_evidence_known',
+          source: 'ledger',
+          coverage: { known: 4, partial: 0, unknown: 0, total: 4, label: '4/4 known' },
+          value: { churn_7d_pct: 12.5 },
+          verified: true,
+        }),
+        worker_hours: dimension({
+          status: 'partial',
+          reason: 'worker_hours_bounded',
+          source: 'throughput',
+          coverage: { known: 0, partial: 4, unknown: 0, total: 4, label: '0/4 known · 4/4 partial · 0/4 unknown' },
+          value: 4,
+          detail: 'Worker-slot hours are bounded: lower bound 4h, observed 6h, upper bound 9h.',
+        }),
+        pricing: dimension({
+          status: 'known',
+          reason: 'pricing_known',
+          source: '/fixtures/worker/.cache/magpie/pricing-catalog.json',
+          coverage: { known: 4, partial: 0, unknown: 0, total: 4, label: '4/4 known' },
+          value: 12.5,
+          verified: true,
+        }),
+        lead_attribution: dimension({
+          status: 'known',
+          reason: 'lead_attribution_clean',
+          value: 'clean_100',
+          coverage: { known: 4, partial: 0, unknown: 0, total: 4, label: '4/4 known' },
+          verified: true,
+        }),
+        acceptance: dimension({
+          status: 'known',
+          reason: 'accepted_outcomes_known',
+          value: 12,
+          coverage: { known: 4, partial: 0, unknown: 0, total: 4, label: '4/4 known' },
+          verified: true,
+        }),
+      },
+    }, {
+      policy_economics: {
+        cost_per_accepted_outcome: 2.5,
+        accepted_outcomes_per_worker_hour: null,
+        total_requests_per_outcome: 4.25,
+        inputs: {
+          accepted_outcomes: 12,
+          total_cost_usd: 30,
+          worker_cost_usd: null,
+          total_requests: 51,
+          worker_hours: null,
+          unfinalized: false,
+          lead_attribution_ambiguous: false,
+        },
+        proxy_inputs: { accepted_outcomes: null, worker_hours: null },
+        blocked_reason: 'worker_hours_bounded',
+        blocked_reasons: {
+          cost_per_accepted_outcome: null,
+          accepted_outcomes_per_worker_hour: 'worker_hours_bounded',
+          total_requests_per_outcome: null,
+        },
+        verified: { accepted_outcomes: true, worker_hours: false, pricing: true },
+      },
+    }))
+    assert.doesNotMatch(html, /\/fixtures\/worker/)
+    assert.doesNotMatch(html, /pricing-catalog/)
+    assert.match(blockText(html, 'evals-coverage-dimension-pricing'), /Source\s+none/)
+    assert.match(blockText(html, 'evals-coverage-dimension-worker_hours'), /bounded rather than exact/)
+    assert.match(html, /data-testid="evals-coverage-dimension-worker_hours-reason"[^>]*title="worker_hours_bounded"/)
+    assert.match(blockText(html, 'evals-coverage-dimension-lead_attribution'), /Clean \(100%\)/)
+    assert.match(blockText(html, 'evals-outcomes-per-worker-hour'), /—/)
+    assert.equal((html.match(/Worker hours are bounded, not exact; the rate metric stays —\./g) || []).length, 1)
+    assert.doesNotMatch(html, /evals-cost-per-outcome-reason/)
+    assert.doesNotMatch(html, /evals-outcomes-per-worker-hour-reason/)
+    assert.doesNotMatch(html, /evals-requests-per-outcome-reason/)
+  })
+
+  it('deduplicates policy economics blocked reasons in a single note', () => {
+    const html = render(payload(null, {
+      policy_economics: {
+        cost_per_accepted_outcome: null,
+        accepted_outcomes_per_worker_hour: null,
+        total_requests_per_outcome: null,
+        inputs: {
+          accepted_outcomes: null,
+          total_cost_usd: null,
+          worker_cost_usd: null,
+          total_requests: null,
+          worker_hours: null,
+          unfinalized: false,
+          lead_attribution_ambiguous: false,
+        },
+        proxy_inputs: { accepted_outcomes: null, worker_hours: null },
+        blocked_reason: 'missing_accepted_outcomes',
+        blocked_reasons: {
+          cost_per_accepted_outcome: 'missing_accepted_outcomes',
+          accepted_outcomes_per_worker_hour: 'missing_accepted_outcomes',
+          total_requests_per_outcome: 'missing_requests',
+        },
+        verified: { accepted_outcomes: false, worker_hours: false, pricing: false },
+      },
+    }))
+    const note = blockText(html, 'evals-policy-economics-note')
+    assert.equal((note.match(/Accepted outcomes are unknown for this window; metrics stay —\./g) || []).length, 1)
+    assert.equal((note.match(/Request counts are unknown; the requests metric stays —\./g) || []).length, 1)
+    assert.doesNotMatch(html, /evals-cost-per-outcome-reason/)
+    assert.doesNotMatch(html, /evals-outcomes-per-worker-hour-reason/)
+    assert.doesNotMatch(html, /evals-requests-per-outcome-reason/)
   })
 })

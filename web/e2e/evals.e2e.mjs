@@ -270,6 +270,28 @@ const coveragePartialPayload = {
       }),
     },
   },
+  policy_economics: {
+    cost_per_accepted_outcome: 1.0417,
+    accepted_outcomes_per_worker_hour: null,
+    total_requests_per_outcome: 4.25,
+    inputs: {
+      accepted_outcomes: 12,
+      total_cost_usd: 12.5,
+      worker_cost_usd: 40.0,
+      total_requests: 51,
+      worker_hours: 0,
+      unfinalized: false,
+      lead_attribution_ambiguous: false,
+    },
+    proxy_inputs: { accepted_outcomes: null, worker_hours: null },
+    blocked_reason: 'no_worker_hours',
+    blocked_reasons: {
+      cost_per_accepted_outcome: null,
+      accepted_outcomes_per_worker_hour: 'no_worker_hours',
+      total_requests_per_outcome: null,
+    },
+    verified: { accepted_outcomes: true, worker_hours: true, pricing: true },
+  },
 }
 
 const coverageStaleSchemaPayload = {
@@ -366,14 +388,14 @@ const coverageMissingPricePayload = {
   },
   policy_economics: {
     cost_per_accepted_outcome: null,
-    accepted_outcomes_per_worker_hour: 1.5,
+    accepted_outcomes_per_worker_hour: 0.3,
     total_requests_per_outcome: 4.25,
     inputs: {
       accepted_outcomes: 12,
       total_cost_usd: null,
       worker_cost_usd: 40.0,
       total_requests: 51,
-      worker_hours: 8,
+      worker_hours: 40,
       unfinalized: false,
       lead_attribution_ambiguous: false,
     },
@@ -454,6 +476,79 @@ const coverageImplausibleHoursPayload = {
     blocked_reasons: {
       cost_per_accepted_outcome: null,
       accepted_outcomes_per_worker_hour: 'implausible_worker_hours',
+      total_requests_per_outcome: null,
+    },
+    verified: { accepted_outcomes: true, worker_hours: false, pricing: true },
+  },
+}
+
+const coverageBoundedHoursPayload = {
+  ...unproducedPayload,
+  coverage_status: {
+    schema: 'fleet-evals-coverage-status/v1',
+    window: '7d',
+    generated_at: '2030-06-15T16:00:00Z',
+    status: 'partial',
+    reason: 'evidence_partial',
+    coverage: { known: 4, partial: 1, unknown: 0, total: 5, label: '4/5 known · 1/5 partial · 0/5 unknown' },
+    dimensions: {
+      quality: coverageDimension({
+        status: 'known',
+        reason: 'quality_evidence_known',
+        coverage: cov44,
+        value: { churn_7d_pct: 12.5 },
+        verified: true,
+      }),
+      worker_hours: coverageDimension({
+        status: 'partial',
+        reason: 'worker_hours_bounded',
+        source: 'throughput',
+        coverage: { known: 0, partial: 4, unknown: 0, total: 4, label: '0/4 known · 4/4 partial · 0/4 unknown' },
+        value: 4.0,
+        detail: 'Worker-slot hours are bounded: lower bound 4h, observed 6h, upper bound 9h. bounds unresolved; lower bound.',
+      }),
+      pricing: coverageDimension({
+        status: 'known',
+        reason: 'pricing_known',
+        source: 'routing',
+        coverage: cov44,
+        value: 12.5,
+        verified: true,
+      }),
+      lead_attribution: coverageDimension({
+        status: 'known',
+        reason: 'lead_attribution_clean',
+        coverage: cov44,
+        value: 'clean_100',
+        verified: true,
+      }),
+      acceptance: coverageDimension({
+        status: 'known',
+        reason: 'accepted_outcomes_known',
+        coverage: cov44,
+        value: 12,
+        verified: true,
+      }),
+    },
+  },
+  policy_economics: {
+    cost_per_accepted_outcome: 1.0417,
+    accepted_outcomes_per_worker_hour: null,
+    total_requests_per_outcome: 4.25,
+    inputs: {
+      accepted_outcomes: 12,
+      total_cost_usd: 12.5,
+      worker_cost_usd: 40.0,
+      total_requests: 51,
+      worker_hours: null,
+      unfinalized: false,
+      lead_attribution_ambiguous: false,
+    },
+    proxy_inputs: { accepted_outcomes: null, worker_hours: null },
+    blocked_reason: 'worker_hours_bounded',
+    blocked_reasons: {
+      cost_per_accepted_outcome: null,
+      accepted_outcomes_per_worker_hour: 'worker_hours_bounded',
       total_requests_per_outcome: null,
     },
     verified: { accepted_outcomes: true, worker_hours: false, pricing: true },
@@ -586,7 +681,7 @@ const COVERAGE_EXPECTATIONS = {
       lead_attribution: {
         badge: 'Known',
         status: 'known',
-        value: 'clean_100',
+        value: 'Clean (100%)',
         coverage: '4/4 known',
         source: 'ledger',
         reason: 'Lead attribution is clean for outcomes in this window.',
@@ -603,10 +698,10 @@ const COVERAGE_EXPECTATIONS = {
       },
     },
     policy: {
-      cost: { value: '$2.50', reason: null },
-      perHour: { value: '1.50/h', reason: null },
+      cost: { value: '$1.04', reason: null },
+      perHour: { value: '—', reason: 'No worker hours are available; the rate metric stays —.' },
       requests: { value: '4.25 req', reason: null },
-      note: null,
+      note: 'No worker hours are available; the rate metric stays —.',
     },
   },
   'stale-schema': {
@@ -702,7 +797,7 @@ const COVERAGE_EXPECTATIONS = {
       lead_attribution: {
         badge: 'Known',
         status: 'known',
-        value: 'clean_100',
+        value: 'Clean (100%)',
         coverage: '4/4 known',
         source: 'ledger',
         reason: 'Lead attribution is clean for outcomes in this window.',
@@ -720,7 +815,7 @@ const COVERAGE_EXPECTATIONS = {
     },
     policy: {
       cost: { value: '—', reason: 'Price evidence is missing; the cost metric stays —.' },
-      perHour: { value: '1.50/h', reason: null },
+      perHour: { value: '0.30/h', reason: null },
       requests: { value: '4.25 req', reason: null },
       note: 'Price evidence is missing; the cost metric stays —.',
     },
@@ -761,7 +856,7 @@ const COVERAGE_EXPECTATIONS = {
       lead_attribution: {
         badge: 'Known',
         status: 'known',
-        value: 'clean_100',
+        value: 'Clean (100%)',
         coverage: '4/4 known',
         source: 'ledger',
         reason: 'Lead attribution is clean for outcomes in this window.',
@@ -782,6 +877,65 @@ const COVERAGE_EXPECTATIONS = {
       perHour: { value: '—', reason: 'Worker hours are implausible; the rate metric stays —.' },
       requests: { value: '4.25 req', reason: null },
       note: 'Worker hours are implausible; the rate metric stays —.',
+    },
+  },
+  'bounded-worker-hours': {
+    badge: 'Partial',
+    summaryCoverage: '4/5 known · 1/5 partial · 0/5 unknown',
+    summaryReason: 'Some evidence dimensions are partial, proxy, or unknown.',
+    dimensions: {
+      quality: {
+        badge: 'Known',
+        status: 'known',
+        value: 'reported',
+        coverage: '4/4 known',
+        source: 'ledger',
+        reason: 'Quality evidence covers this window.',
+        rawReason: 'quality_evidence_known',
+      },
+      worker_hours: {
+        badge: 'Partial',
+        status: 'partial',
+        value: '4.0h',
+        coverage: '0/4 known · 4/4 partial · 0/4 unknown',
+        source: 'throughput',
+        reason: 'Worker hours are bounded rather than exact for this window.',
+        rawReason: 'worker_hours_bounded',
+        detail: 'Worker-slot hours are bounded: lower bound 4h, observed 6h, upper bound 9h. bounds unresolved; lower bound.',
+      },
+      pricing: {
+        badge: 'Known',
+        status: 'known',
+        value: '$12.50',
+        coverage: '4/4 known',
+        source: 'routing',
+        reason: 'Pricing evidence covers this window.',
+        rawReason: 'pricing_known',
+      },
+      lead_attribution: {
+        badge: 'Known',
+        status: 'known',
+        value: 'Clean (100%)',
+        coverage: '4/4 known',
+        source: 'ledger',
+        reason: 'Lead attribution is clean for outcomes in this window.',
+        rawReason: 'lead_attribution_clean',
+      },
+      acceptance: {
+        badge: 'Known',
+        status: 'known',
+        value: '12',
+        coverage: '4/4 known',
+        source: 'ledger',
+        reason: 'Accepted outcomes are verified for this window.',
+        rawReason: 'accepted_outcomes_known',
+      },
+    },
+    policy: {
+      cost: { value: '$1.04', reason: null },
+      perHour: { value: '—', reason: 'Worker hours are bounded, not exact; the rate metric stays —.' },
+      requests: { value: '4.25 req', reason: null },
+      note: 'Worker hours are bounded, not exact; the rate metric stays —.',
     },
   },
   proxy: {
@@ -845,6 +999,14 @@ const COVERAGE_EXPECTATIONS = {
   },
 }
 
+const NO_VERIFIED_RATE_STATES = new Set([
+  'all-unknown',
+  'partial-verified-zero',
+  'implausible-worker-hours',
+  'bounded-worker-hours',
+  'proxy',
+])
+
 const STATES = [
   { key: 'unproduced', payload: unproducedPayload },
   { key: 'genuine-error', payload: genuinePayload },
@@ -858,6 +1020,7 @@ const STATES = [
   { key: 'stale-schema', payload: coverageStaleSchemaPayload, coverage: COVERAGE_EXPECTATIONS['stale-schema'] },
   { key: 'missing-price', payload: coverageMissingPricePayload, coverage: COVERAGE_EXPECTATIONS['missing-price'] },
   { key: 'implausible-worker-hours', payload: coverageImplausibleHoursPayload, coverage: COVERAGE_EXPECTATIONS['implausible-worker-hours'] },
+  { key: 'bounded-worker-hours', payload: coverageBoundedHoursPayload, coverage: COVERAGE_EXPECTATIONS['bounded-worker-hours'] },
   { key: 'proxy', payload: coverageProxyPayload, coverage: COVERAGE_EXPECTATIONS.proxy },
 ]
 
@@ -917,37 +1080,43 @@ for (const { width, height, tag } of VIEWPORTS) {
           : '',
       }
       if (state.coverage) {
-        const metricReason = async (id) => {
-          const loc = page.locator(`[data-testid="${id}-reason"]`)
-          if ((await loc.count()) === 0) return null
-          return (await loc.innerText()).replace(/\s+/g, ' ').trim()
-        }
-        const actual = {
-          cost: { value: policyFacts.cost, reason: await metricReason('evals-cost-per-outcome') },
-          perHour: { value: policyFacts.perHour, reason: await metricReason('evals-outcomes-per-worker-hour') },
-          requests: { value: policyFacts.requests, reason: await metricReason('evals-requests-per-outcome') },
-        }
-        for (const key of ['cost', 'perHour', 'requests']) {
+        for (const [key, value] of [
+          ['cost', policyFacts.cost],
+          ['perHour', policyFacts.perHour],
+          ['requests', policyFacts.requests],
+        ]) {
           const expected = state.coverage.policy[key]
-          if (actual[key].value !== expected.value) {
-            fail(`${tag} ${state.key}: ${key} metric should be ${JSON.stringify(expected.value)}, got ${JSON.stringify(actual[key].value)}`)
-          }
-          if (expected.reason) {
-            if (!actual[key].reason || !actual[key].reason.includes(expected.reason)) {
-              fail(`${tag} ${state.key}: ${key} blocked reason missing: expected ${JSON.stringify(expected.reason)}, got ${JSON.stringify(actual[key].reason)}`)
-            }
-          } else if (actual[key].reason !== null) {
-            fail(`${tag} ${state.key}: ${key} should not show a blocked reason, got ${JSON.stringify(actual[key].reason)}`)
+          if (value !== expected.value) {
+            fail(`${tag} ${state.key}: ${key} metric should be ${JSON.stringify(expected.value)}, got ${JSON.stringify(value)}`)
           }
         }
-        if (state.coverage.policy.note) {
-          if (policyFacts.noteCount !== 1 || !policyFacts.noteText.includes(state.coverage.policy.note)) {
-            fail(`${tag} ${state.key}: policy note wrong: count=${policyFacts.noteCount} text=${JSON.stringify(policyFacts.noteText)}`)
+        const uniqueReasons = []
+        for (const reason of [
+          state.coverage.policy.cost.reason,
+          state.coverage.policy.perHour.reason,
+          state.coverage.policy.requests.reason,
+          state.coverage.policy.note,
+        ]) {
+          if (reason && !uniqueReasons.includes(reason)) uniqueReasons.push(reason)
+        }
+        if (uniqueReasons.length) {
+          if (policyFacts.noteCount !== 1) {
+            fail(`${tag} ${state.key}: expected one deduplicated policy reasons container, got ${policyFacts.noteCount}`)
+          } else {
+            for (const reason of uniqueReasons) {
+              const occurrences = policyFacts.noteText.split(reason).length - 1
+              if (occurrences !== 1) {
+                fail(`${tag} ${state.key}: blocked reason should appear once: ${JSON.stringify(reason)} count=${occurrences} text=${JSON.stringify(policyFacts.noteText)}`)
+              }
+            }
           }
         } else if (policyFacts.noteCount !== 0) {
           fail(`${tag} ${state.key}: policy note should not render, got ${JSON.stringify(policyFacts.noteText)}`)
         }
-        log(`${tag} ${state.key}: policy metrics + per-metric reasons match coverage state`)
+        if (NO_VERIFIED_RATE_STATES.has(state.key) && policyFacts.perHour !== '—') {
+          fail(`${tag} ${state.key}: verified rate must stay — when worker hours are unavailable, got ${JSON.stringify(policyFacts.perHour)}`)
+        }
+        log(`${tag} ${state.key}: policy metrics + deduplicated reasons match coverage state`)
       } else if (state.key === 'policy-ambiguous' || state.key === 'policy-missing') {
         for (const [name, value] of [['cost', policyFacts.cost], ['per hour', policyFacts.perHour], ['requests', policyFacts.requests]]) {
           if (value !== '—') fail(`${tag} ${state.key}: ${name} should render only a dash, got ${JSON.stringify(value)}`)
@@ -975,6 +1144,11 @@ for (const { width, height, tag } of VIEWPORTS) {
         if (!policyFacts.source.includes('summary')) fail(`${tag} ${state.key}: policy source wrong: ${JSON.stringify(policyFacts.source)}`)
         if (policyFacts.noteCount !== 0) fail(`${tag} ${state.key}: blocked-reason note should not render when metrics are available`)
         log(`${tag} ${state.key}: policy economics + provenance render`)
+      }
+      for (const id of ['evals-cost-per-outcome-reason', 'evals-outcomes-per-worker-hour-reason', 'evals-requests-per-outcome-reason']) {
+        if ((await page.locator(`[data-testid="${id}"]`).count()) !== 0) {
+          fail(`${tag} ${state.key}: per-metric reason span ${id} should not render`)
+        }
       }
 
       const coverageCard = page.locator('[data-testid="evals-coverage-status"]')
@@ -1038,8 +1212,16 @@ for (const { width, height, tag } of VIEWPORTS) {
             if (!dimReason.includes(expected.reason)) {
               fail(`${tag} ${state.key}: ${name} reason wrong: expected ${JSON.stringify(expected.reason)}, got ${JSON.stringify(dimReason)}`)
             }
-            if (expected.rawReason && !dimReason.includes(`(${expected.rawReason})`)) {
-              fail(`${tag} ${state.key}: ${name} raw reason missing: expected (${expected.rawReason}), got ${JSON.stringify(dimReason)}`)
+            if (expected.rawReason) {
+              if (dimReason.includes(expected.rawReason)) {
+                fail(`${tag} ${state.key}: ${name} raw reason should not render inline: got ${JSON.stringify(dimReason)}`)
+              }
+              const rawTitle = await page
+                .locator(`[data-testid="evals-coverage-dimension-${name}-reason"]`)
+                .getAttribute('title')
+              if (rawTitle !== expected.rawReason) {
+                fail(`${tag} ${state.key}: ${name} raw reason title wrong: expected ${JSON.stringify(expected.rawReason)}, got ${JSON.stringify(rawTitle)}`)
+              }
             }
             if (expected.detail && !dimText.includes(expected.detail)) {
               fail(`${tag} ${state.key}: ${name} detail missing: ${JSON.stringify(dimText)}`)
@@ -1224,6 +1406,10 @@ for (const { width, height, tag } of VIEWPORTS) {
 
       if (SHOTS) {
         const shotName = state.coverage ? `evals-coverage-${state.key}-${tag}.png` : `evals-${state.key}-${tag}.png`
+        if (state.coverage && width <= 480) {
+          await page.locator('[data-testid="evals-coverage-status"]').scrollIntoViewIfNeeded()
+          await page.waitForTimeout(150)
+        }
         await page.screenshot({ path: path.join(SHOTS, shotName) })
       }
     } finally {

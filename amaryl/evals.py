@@ -2464,7 +2464,11 @@ COVERAGE_DIMENSION_ORDER: tuple[str, ...] = (
     "lead_attribution",
     "acceptance",
 )
-QUALITY_SCHEMA_VERSIONS: tuple[str, ...] = ("fleet-quality/v1", "fleet-quality/v2")
+QUALITY_SCHEMA_VERSIONS: tuple[str, ...] = (
+    "fleet-quality/v1",
+    "fleet-quality/v2",
+    "yolo-eval-quality/v1",
+)
 HOURS_SCHEMA_VERSIONS: tuple[str, ...] = (
     "fleet-hours/v1",
     "fleet-hours/v2",
@@ -2541,6 +2545,289 @@ _COVERAGE_LABEL_RE = re.compile(
     r"^\s*(\d+)\s*/\s*(\d+)\s*(known|partial|unknown|verified[\s_-]*zero)\s*$",
     re.IGNORECASE,
 )
+
+# Small, display-safe vocabulary for coverage evidence sources. Raw producer strings
+# (e.g. catalog metadata with host filesystem paths) are never copied into payloads.
+_COVERAGE_SOURCE_VOCABULARY: frozenset[str] = frozenset({
+    "summary",
+    "summary.pairing",
+    "ledger",
+    "routing",
+    "cost_coverage",
+    "catalog",
+    "throughput",
+    "config",
+    "none",
+})
+
+
+def _sanitize_coverage_source(value: Any, *, default: str | None = None) -> str | None:
+    raw = _clean_str(value)
+    if not raw:
+        return default
+    norm = raw.strip().lower().replace(" ", "_")
+    if norm in _COVERAGE_SOURCE_VOCABULARY:
+        return norm
+    if any(token in norm for token in ("~", "/", "\\", "host", "home", "users", "cache", "state", "magpie", "config")):
+        return default or "none"
+    for key in ("cost_coverage", "throughput", "routing", "ledger", "catalog", "summary"):
+        if key in norm:
+            return key
+    return default or "none"
+
+
+_LIVE_QUALITY_COVERAGE_FAMILIES: tuple[tuple[str, str, str], ...] = (
+    ("churn_7d_known_rows", "churn_7d_unknown_rows", "churn_7d_partial"),
+    ("churn_3d_known_rows", "churn_3d_unknown_rows", "churn_3d_partial"),
+    ("post_merge_escape_known", "post_merge_escape_unknown", "post_merge_escape_partial"),
+)
+
+
+def _extract_live_quality_coverage(raw: Any) -> dict[str, Any] | None:
+    """Derive quality coverage counts from live yolo-eval fleet known/unknown/partial fields."""
+    if not isinstance(raw, Mapping):
+        return None
+    candidates = [raw]
+    fleet = raw.get("fleet")
+    if isinstance(fleet, Mapping):
+        candidates.append(fleet)
+    for candidate in candidates:
+        known_total = 0
+        unknown_total = 0
+        partial_flag = False
+        found = False
+        for known_key, unknown_key, partial_key in _LIVE_QUALITY_COVERAGE_FAMILIES:
+            known_val = _coverage_nonneg_int(candidate.get(known_key))
+            unknown_val = _coverage_nonneg_int(candidate.get(unknown_key))
+            partial_val = candidate.get(partial_key)
+            if known_val is None and unknown_val is None and not isinstance(partial_val, bool):
+                continue
+            found = True
+            known_total += known_val or 0
+            unknown_total += unknown_val or 0
+            if partial_val is True:
+                partial_flag = True
+        if found:
+            total = known_total + unknown_total
+            return {
+                "known": known_total,
+                "partial": 0,
+                "unknown": unknown_total,
+                "total": total,
+                "label": None,
+                "verified_zero": False,
+                "partial_flag": partial_flag,
+            }
+    return None
+
+
+def _is_pricing_catalog_metadata(block: Any) -> bool:
+    """Detect catalog metadata dicts that carry no cost evidence and must not shadow routing cost."""
+    if not isinstance(block, Mapping):
+        return False
+    cost_keys = (
+        "value",
+        "total_cost_usd",
+        "cost_usd",
+        "price_usd",
+        "price",
+        "usd",
+        "amount",
+        "total_usd",
+        "cost",
+        "total",
+        "status",
+        "coverage",
+        "coverage_status",
+        "proxy",
+        "proxy_value",
+    )
+    if any(key in block and block.get(key) is not None for key in cost_keys):
+        return False
+    catalog_keys = (
+        "currency",
+        "date",
+        "models_priced",
+        "source",
+        "path",
+        "note",
+        "invalid_entries",
+        "invalid_models",
+    )
+    return any(key in block for key in catalog_keys)
+
+
+def _first_pricing_cost_block(*values: Any) -> Any:
+    for value in values:
+        if value is None:
+            continue
+        if _is_pricing_catalog_metadata(value):
+            continue
+        return value
+    return None
+
+
+def _cost_coverage_counts(raw: Any) -> dict[str, Any] | None:
+    """Consume live summary cost_coverage rows/calls for honest pricing coverage counts."""
+    if not isinstance(raw, Mapping):
+        return None
+    known = _coverage_nonneg_int(raw.get("api_equiv_priced_rows"))
+    total = _coverage_nonneg_int(raw.get("rows_total"))
+    if known is None and total is None:
+        known = _coverage_nonneg_int(raw.get("priced_calls"))
+        total = _coverage_nonneg_int(raw.get("calls_total"))
+    row_ratio = _coverage_number(raw.get("api_equiv_row_coverage"))
+    if total is None and known is not None and row_ratio and 0 < row_ratio <= 1:
+        total = int(round(known / row_ratio))
+    if known is None and total is not None and row_ratio is not None:
+        known = max(0, min(total, int(round(total * row_ratio))))
+    if known is None or total is None or total <= 0:
+        return None
+    known = max(0, min(known, total))
+    return {
+        "known": known,
+        "partial": 0,
+        "unknown": max(0, total - known),
+        "total": total,
+        "label": None,
+        "verified_zero": False,
+    }
+
+
+def _cost_coverage_detail(raw: Any) -> str:
+    if not isinstance(raw, Mapping):
+        return ""
+    parts: list[str] = []
+    unpriced_calls = _coverage_nonneg_int(raw.get("unpriced_calls"))
+    if unpriced_calls:
+        parts.append(f"{unpriced_calls} calls are unpriced.")
+    unpriced_models = raw.get("unpriced_models")
+    if isinstance(unpriced_models, list) and unpriced_models:
+        parts.append(f"{len(unpriced_models)} model(s) lack pricing.")
+    unknown_reasons = raw.get("unknown_reasons")
+    if isinstance(unknown_reasons, Mapping) and unknown_reasons:
+        reason_rows = sum(
+            int(v) for v in unknown_reasons.values() if isinstance(v, (int, float)) and not isinstance(v, bool)
+        )
+        if reason_rows > 0:
+            parts.append(f"{reason_rows} row(s) have unknown pricing reasons.")
+    return " ".join(parts)
+
+
+def _normalize_throughput_hours_block(overall: Any, *, total: int) -> dict[str, Any] | None:
+    """Translate live throughput.overall slot-hour coverage into a worker-hours block."""
+    if not isinstance(overall, Mapping):
+        return None
+    relevant = (
+        "coverage_status",
+        "occupied_worker_slot_hours",
+        "occupied_worker_slot_hours_lower",
+        "occupied_worker_slot_hours_observed",
+        "slot_hours_bounds_resolved",
+        "per_slot_hour_status",
+        "slot_hours_is_lower_bound",
+        "slot_hours_unbounded_sessions",
+        "slot_hours_uncertain_sessions",
+    )
+    if not any(key in overall for key in relevant):
+        return None
+    coverage_status = _clean_str(overall.get("coverage_status")).lower()
+    occupied = _coverage_number(overall.get("occupied_worker_slot_hours"))
+    lower = _coverage_number(overall.get("occupied_worker_slot_hours_lower"))
+    observed = _coverage_number(overall.get("occupied_worker_slot_hours_observed"))
+    bounds_resolved = overall.get("slot_hours_bounds_resolved")
+    per_slot_status = _clean_str(overall.get("per_slot_hour_status")) or None
+    is_lower_bound = overall.get("slot_hours_is_lower_bound")
+    unbounded_sessions = _coverage_nonneg_int(overall.get("slot_hours_unbounded_sessions"))
+    uncertain_sessions = _coverage_nonneg_int(overall.get("slot_hours_uncertain_sessions"))
+    row_total = total if total > 0 else 1
+    sessions = max(row_total, (unbounded_sessions or 0) + (uncertain_sessions or 0), 1)
+
+    def _fmt(value: float | None) -> str:
+        return "—" if value is None else f"{value:.4g}h"
+
+    def _bounds_detail() -> str:
+        flags: list[str] = []
+        if bounds_resolved is False:
+            flags.append("bounds unresolved")
+        elif bounds_resolved is True:
+            flags.append("bounds resolved")
+        if is_lower_bound is True:
+            flags.append("lower bound")
+        if unbounded_sessions:
+            flags.append(f"{unbounded_sessions} unbounded session(s)")
+        if uncertain_sessions:
+            flags.append(f"{uncertain_sessions} uncertain session(s)")
+        if per_slot_status:
+            flags.append(f"per-slot-hour status {per_slot_status}")
+        return "; ".join(flags)
+
+    base: dict[str, Any] = {
+        "schema": "fleet-hours/v1",
+        "source": "throughput",
+        "sessions": sessions,
+    }
+    if coverage_status == "exact":
+        value = occupied if occupied is not None and occupied > 0 else observed
+        if value is None or value <= 0:
+            return {
+                **base,
+                "status": "unknown",
+                "reason": "missing_worker_hours",
+                "coverage": {"known": 0, "partial": 0, "unknown": row_total, "total": row_total},
+                "detail": "Throughput coverage is exact but reported no positive occupied worker-slot hours.",
+            }
+        detail = f"Producer reports exact occupied worker-slot hours ({_fmt(value)})."
+        extra = _bounds_detail()
+        if extra:
+            detail = f"{detail} {extra}."
+        return {
+            **base,
+            "status": "known",
+            "reason": "worker_hours_known",
+            "value": value,
+            "coverage": {"known": row_total, "partial": 0, "unknown": 0, "total": row_total},
+            "detail": detail,
+        }
+    if coverage_status == "bounded":
+        value = lower if lower is not None and lower > 0 else (observed if observed is not None and observed > 0 else None)
+        detail = (
+            f"Worker-slot hours are bounded: lower bound {_fmt(lower)}, observed {_fmt(observed)}, "
+            f"upper bound {_fmt(occupied)}."
+        )
+        extra = _bounds_detail()
+        if extra:
+            detail = f"{detail} {extra}."
+        return {
+            **base,
+            "status": "partial",
+            "reason": "worker_hours_bounded",
+            "value": value,
+            "coverage": {"known": 0, "partial": row_total, "unknown": 0, "total": row_total},
+            "detail": detail,
+        }
+    if coverage_status == "invalid":
+        detail = (
+            f"Worker-slot coverage is invalid (occupied {_fmt(occupied)}, lower {_fmt(lower)}, "
+            f"observed {_fmt(observed)})."
+        )
+        extra = _bounds_detail()
+        if extra:
+            detail = f"{detail} {extra}."
+        return {
+            **base,
+            "status": "unknown",
+            "reason": "slot_hours_invalid_coverage",
+            "coverage": {"known": 0, "partial": 0, "unknown": row_total, "total": row_total},
+            "detail": detail,
+        }
+    return {
+        **base,
+        "status": "unknown",
+        "reason": "missing_worker_hours",
+        "coverage": {"known": 0, "partial": 0, "unknown": row_total, "total": row_total},
+        "detail": "Worker-slot coverage is missing for this window.",
+    }
 
 
 def _first_present(*values: Any) -> Any:
@@ -2628,6 +2915,9 @@ def _extract_coverage_counts(raw: Any, *, total_fallback: int | None = None) -> 
             parsed_label = _extract_coverage_counts(label, total_fallback=total_fallback)
             if parsed_label is not None:
                 return parsed_label
+        live_counts = _extract_live_quality_coverage(raw)
+        if live_counts is not None:
+            return live_counts
         return None
     known = counts.get("known")
     partial = counts.get("partial")
@@ -2650,6 +2940,11 @@ def _extract_coverage_counts(raw: Any, *, total_fallback: int | None = None) -> 
         parsed_label = _extract_coverage_counts(label, total_fallback=total_fallback)
         if parsed_label is not None:
             verified_zero = bool(parsed_label.get("verified_zero"))
+    partial_flag = (
+        isinstance(raw, Mapping)
+        and isinstance(raw.get("partial_flag"), bool)
+        and bool(raw.get("partial_flag"))
+    )
     return {
         "known": known,
         "partial": partial,
@@ -2657,6 +2952,7 @@ def _extract_coverage_counts(raw: Any, *, total_fallback: int | None = None) -> 
         "total": total,
         "label": label if isinstance(label, str) else None,
         "verified_zero": verified_zero,
+        "partial_flag": partial_flag,
     }
 
 
@@ -2747,7 +3043,7 @@ def _make_coverage_dimension(
         "status": status,
         "reason": reason,
         "window": window,
-        "source": source,
+        "source": _sanitize_coverage_source(source),
         "coverage": dict(coverage),
         "value": value,
         "proxy": bool(proxy),
@@ -2824,6 +3120,12 @@ _QUALITY_INT_KEYS = (
     "churn_rows",
     "churn_3d_finalized_rows",
     "churn_7d_finalized_rows",
+    "churn_3d_known_rows",
+    "churn_3d_unknown_rows",
+    "churn_7d_known_rows",
+    "churn_7d_unknown_rows",
+    "post_merge_escape_known",
+    "known_merged_beads",
     "lead_hold_catches_total",
     "companion_hold_catches_total",
     "lead_review_verdicts_total",
@@ -2838,6 +3140,12 @@ _QUALITY_INT_KEYS = (
 )
 _QUALITY_BOOL_KEYS = (
     "founder_steering_unknown_merged",
+    "churn_3d_partial",
+    "churn_7d_partial",
+    "post_merge_escape_partial",
+)
+# Legacy producers emit a boolean; live yolo-eval emits an integer unknown-row count.
+_QUALITY_DUAL_KEYS = (
     "post_merge_escape_unknown",
 )
 _CHURN_OVERLAY_KEYS = (
@@ -2862,6 +3170,15 @@ def _normalize_quality_metrics(raw: Mapping[str, Any]) -> dict[str, Any]:
     for key in _QUALITY_BOOL_KEYS:
         if key in raw:
             out[key] = _opt_bool(raw.get(key))
+    for key in _QUALITY_DUAL_KEYS:
+        if key in raw:
+            value = raw.get(key)
+            if isinstance(value, bool):
+                out[key] = value
+            elif value is None:
+                out[key] = None
+            else:
+                out[key] = _opt_int(value)
     return out
 
 
@@ -2885,6 +3202,14 @@ def _parse_quality_block(raw: Any, *, window: str) -> dict[str, Any] | None:
     layers_raw = raw.get("layers")
     layers = [str(x) for x in layers_raw] if isinstance(layers_raw, list) else None
     fleet_raw = raw.get("fleet")
+    fleet_map = fleet_raw if isinstance(fleet_raw, Mapping) else {}
+
+    def _breakdown(name: str) -> Any:
+        value = raw.get(name)
+        if not isinstance(value, Mapping) or not value:
+            value = fleet_map.get(name)
+        return value
+
     schema = _clean_str(raw.get("schema")) or None
     status_raw = _clean_str(raw.get("status")) or None
     reason = _clean_str(raw.get("reason")) or None
@@ -2911,10 +3236,10 @@ def _parse_quality_block(raw: Any, *, window: str) -> dict[str, Any] | None:
         "status": status_raw,
         "reason": reason,
         "fleet": _normalize_quality_metrics(fleet_raw) if isinstance(fleet_raw, Mapping) else None,
-        "by_repo": _map_rows(raw.get("by_repo")),
-        "by_lead": _map_rows(raw.get("by_lead")),
-        "by_lead_model": _map_rows(raw.get("by_lead_model")),
-        "by_worker_model": _map_rows(raw.get("by_worker_model")),
+        "by_repo": _map_rows(_breakdown("by_repo")),
+        "by_lead": _map_rows(_breakdown("by_lead")),
+        "by_lead_model": _map_rows(_breakdown("by_lead_model")),
+        "by_worker_model": _map_rows(_breakdown("by_worker_model")),
         "coverage": coverage,
         "verified_zero": _normalize_coverage_status(status_raw) == "verified_zero" or bool(coverage and coverage.get("verified_zero")),
     }
@@ -3443,6 +3768,13 @@ def _load_summary_for_window(
         win_data.get("hours_coverage"),
         payload.get("hours_coverage"),
     )
+    if hours_block_raw is None:
+        throughput_raw = win_data.get("throughput")
+        if isinstance(throughput_raw, Mapping):
+            hours_block_raw = _normalize_throughput_hours_block(
+                throughput_raw.get("overall"),
+                total=window_beads,
+            )
     acceptance_block_raw = _first_present(
         win_data.get("acceptance"),
         payload.get("acceptance"),
@@ -3451,12 +3783,15 @@ def _load_summary_for_window(
         win_data.get("acceptance_coverage"),
         payload.get("acceptance_coverage"),
     )
-    pricing_block_raw = _first_present(
+    pricing_block_raw = _first_pricing_cost_block(
         win_data.get("pricing"),
         payload.get("pricing"),
         win_data.get("price"),
         payload.get("price"),
     )
+    cost_coverage_raw = _first_present(win_data.get("cost_coverage"), payload.get("cost_coverage"))
+    if not isinstance(cost_coverage_raw, Mapping):
+        cost_coverage_raw = None
     lead_attribution_raw = _first_present(win_data.get("lead_attribution"), payload.get("lead_attribution"))
     coverage_status_raw = _first_present(win_data.get("coverage_status"), payload.get("coverage_status"))
     worker_hours_scalar_raw = _first_present(win_data.get("worker_hours"), payload.get("worker_hours"))
@@ -3497,6 +3832,7 @@ def _load_summary_for_window(
             "hours": hours_block_raw,
             "acceptance": acceptance_block_raw,
             "pricing": pricing_block_raw,
+            "cost_coverage": cost_coverage_raw,
             "lead_attribution": lead_attribution_raw,
             "worker_hours_scalar": _coverage_number(worker_hours_scalar_raw),
             "worker_hours_scalar_present": worker_hours_scalar_raw is not None,
@@ -4128,6 +4464,9 @@ def _build_quality_dimension(
         status = "known"
     else:
         status = "unknown"
+    partial_flag = bool(isinstance(counts, Mapping) and counts.get("partial_flag"))
+    if partial_flag and status == "known":
+        status = "partial"
     if counts is None and status == "known":
         coverage = _make_coverage({"known": total, "partial": 0, "unknown": 0, "total": total})
     else:
@@ -4450,10 +4789,23 @@ def _build_pricing_dimension(
     routing_total_cost_usd: float | None,
 ) -> dict[str, Any]:
     block = _producer_coverage_dimension(coverage_inputs, "pricing")
+    if _is_pricing_catalog_metadata(block):
+        block = None
+    cost_cov_raw = coverage_inputs.get("cost_coverage")
+    cost_counts = _cost_coverage_counts(cost_cov_raw)
+    cost_detail = _cost_coverage_detail(cost_cov_raw)
+
+    def _with_cost_detail(detail: str | None) -> str | None:
+        if not detail or not cost_detail:
+            return detail
+        return f"{detail} {cost_detail}"
+
     if isinstance(block, Mapping):
         explicit_status = _normalize_coverage_status(block.get("status"))
         explicit_reason = _clean_str(block.get("reason")) or None
         counts = _block_coverage_counts(block, total_fallback=None)
+        if counts is None and cost_counts is not None:
+            counts = cost_counts
         count_total = _coverage_nonneg_int(counts.get("total")) if isinstance(counts, Mapping) else None
         scalar_total = count_total if count_total and count_total > 0 else 1
         coverage_base = _make_coverage(counts, total_fallback=scalar_total)
@@ -4572,28 +4924,79 @@ def _build_pricing_dimension(
             coverage=coverage,
             value=value_num,
             verified=status == "known",
-            detail=_block_detail(block, f"Pricing coverage is {coverage['label']} for window {window}."),
+            detail=_with_cost_detail(
+                _block_detail(block, f"Pricing coverage is {coverage['label']} for window {window}.")
+            ),
         )
     if routing_total_cost_usd is not None and math.isfinite(routing_total_cost_usd) and routing_total_cost_usd > 0:
+        value = round(float(routing_total_cost_usd), 6)
+        if cost_counts is not None:
+            k = int(cost_counts.get("known") or 0)
+            u = int(cost_counts.get("unknown") or 0)
+            t = int(cost_counts.get("total") or 0)
+            coverage = _make_coverage(cost_counts, total_fallback=t if t > 0 else 1)
+            if t > 0 and k <= 0:
+                return _make_coverage_dimension(
+                    status="unknown",
+                    reason="contradicted_by_coverage",
+                    window=window,
+                    source="routing",
+                    coverage=coverage,
+                    value=None,
+                    verified=False,
+                    detail=_with_cost_detail(
+                        "Pricing coverage says no rows are priced; routing cost was not used."
+                    ),
+                )
+            if t > 0 and (k < t or u > 0):
+                return _make_coverage_dimension(
+                    status="partial",
+                    reason="pricing_partial",
+                    window=window,
+                    source="routing",
+                    coverage=coverage,
+                    value=value,
+                    verified=False,
+                    detail=_with_cost_detail(
+                        f"Routing telemetry reports ${float(routing_total_cost_usd):.4g} total cost for window {window}, "
+                        f"but pricing coverage is {coverage['label']}."
+                    ),
+                )
+            return _make_coverage_dimension(
+                status="known",
+                reason="routing_cost_telemetry",
+                window=window,
+                source="routing",
+                coverage=coverage,
+                value=value,
+                verified=True,
+                detail=_with_cost_detail(
+                    f"Routing telemetry reports ${float(routing_total_cost_usd):.4g} total cost for window {window}."
+                ),
+            )
         return _make_coverage_dimension(
             status="known",
             reason="routing_cost_telemetry",
             window=window,
             source="routing",
             coverage=_make_coverage({"known": 1, "partial": 0, "unknown": 0, "total": 1}),
-            value=round(float(routing_total_cost_usd), 6),
+            value=value,
             verified=True,
             detail=f"Routing telemetry reports ${float(routing_total_cost_usd):.4g} total cost for window {window}.",
         )
+    if cost_counts is not None:
+        coverage = _make_coverage(cost_counts, total_fallback=int(cost_counts.get("total") or 1))
+    else:
+        coverage = _make_coverage(None, total_fallback=1)
     return _make_coverage_dimension(
         status="missing",
         reason="missing_price",
         window=window,
-        source=None,
-        coverage=_make_coverage(None, total_fallback=1),
+        source="cost_coverage" if cost_counts is not None else None,
+        coverage=coverage,
         value=None,
         verified=False,
-        detail="No pricing or routing cost evidence is available for this window.",
+        detail=_with_cost_detail("No pricing or routing cost evidence is available for this window."),
     )
 
 
@@ -5318,6 +5721,7 @@ def build_evals_snapshot(
             "hours": None,
             "acceptance": None,
             "pricing": None,
+            "cost_coverage": None,
             "lead_attribution": None,
             "worker_hours_scalar": None,
             "worker_hours_scalar_present": False,

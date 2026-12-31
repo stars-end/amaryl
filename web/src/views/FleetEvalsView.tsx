@@ -73,6 +73,7 @@ import {
   policyArmText,
   policyEconomicsBlockedReason,
   policyMetricBlockedReason,
+  sanitizeCoverageSource,
   policyRevisionText,
   policySourceText,
   type EvalsPolicyEconomicsExtended,
@@ -151,6 +152,23 @@ export function FleetEvalsView({
   const coverageBanners = useMemo(() => deriveCoverageBanners(data), [data])
   const coverageStatus = useMemo(() => evalsCoverageStatus(data), [data])
   const policyEcon = data?.policy_economics as EvalsPolicyEconomicsExtended | null | undefined
+  const policyReasonTexts = useMemo(() => {
+    const reasons: string[] = []
+    const add = (text: string) => {
+      if (text && !reasons.includes(text)) reasons.push(text)
+    }
+    if (policyEcon) {
+      for (const metric of [
+        'cost_per_accepted_outcome',
+        'accepted_outcomes_per_worker_hour',
+        'total_requests_per_outcome',
+      ] as const) {
+        add(policyMetricBlockedReason(policyEcon, metric))
+      }
+    }
+    add(policyEconomicsBlockedReason(data?.policy_economics))
+    return reasons
+  }, [data, policyEcon])
   const founderQueue = useMemo(() => deriveFounderQueue(data), [data])
   const weeklyReport = data?.weekly_report ?? null
   const behavioral = data?.behavioral_findings ?? null
@@ -593,38 +611,28 @@ export function FleetEvalsView({
               <span className="mt-0.5 block font-mono text-base font-semibold text-foreground tabular-nums">
                 {formatCostPerOutcome(data?.policy_economics?.cost_per_accepted_outcome)}
               </span>
-              {policyMetricBlockedReason(policyEcon, 'cost_per_accepted_outcome') && (
-                <span className="mt-0.5 block text-[10px] leading-4 text-muted-foreground" data-testid="evals-cost-per-outcome-reason">
-                  {policyMetricBlockedReason(policyEcon, 'cost_per_accepted_outcome')}
-                </span>
-              )}
             </div>
             <div data-testid="evals-outcomes-per-worker-hour">
               <span className="text-[11px] font-medium text-muted-foreground">Accepted outcomes / worker-hour</span>
               <span className="mt-0.5 block font-mono text-base font-semibold text-foreground tabular-nums">
                 {formatOutcomesPerWorkerHour(data?.policy_economics?.accepted_outcomes_per_worker_hour)}
               </span>
-              {policyMetricBlockedReason(policyEcon, 'accepted_outcomes_per_worker_hour') && (
-                <span className="mt-0.5 block text-[10px] leading-4 text-muted-foreground" data-testid="evals-outcomes-per-worker-hour-reason">
-                  {policyMetricBlockedReason(policyEcon, 'accepted_outcomes_per_worker_hour')}
-                </span>
-              )}
             </div>
             <div data-testid="evals-requests-per-outcome">
               <span className="text-[11px] font-medium text-muted-foreground">Requests / outcome</span>
               <span className="mt-0.5 block font-mono text-base font-semibold text-foreground tabular-nums">
                 {formatRequestsPerOutcome(data?.policy_economics?.total_requests_per_outcome)}
               </span>
-              {policyMetricBlockedReason(policyEcon, 'total_requests_per_outcome') && (
-                <span className="mt-0.5 block text-[10px] leading-4 text-muted-foreground" data-testid="evals-requests-per-outcome-reason">
-                  {policyMetricBlockedReason(policyEcon, 'total_requests_per_outcome')}
-                </span>
-              )}
             </div>
-            {policyEconomicsBlockedReason(data?.policy_economics) && (
-              <p className="text-[11px] text-muted-foreground sm:col-span-3" data-testid="evals-policy-economics-note">
-                {policyEconomicsBlockedReason(data?.policy_economics)}
-              </p>
+            {policyReasonTexts.length > 0 && (
+              <div
+                className="flex flex-col gap-0.5 text-[11px] leading-4 text-muted-foreground sm:col-span-3"
+                data-testid="evals-policy-economics-note"
+              >
+                {policyReasonTexts.map((text) => (
+                  <p key={text}>{text}</p>
+                ))}
+              </div>
             )}
           </CardContent>
         </Card>
@@ -666,6 +674,7 @@ export function FleetEvalsView({
                   if (!dim) return null
                   const reasonText = coverageReasonText(dim.reason)
                   const showRawReason = Boolean(dim.reason) && reasonText !== dim.reason
+                  const sourceText = sanitizeCoverageSource(dim.source)
                   return (
                     <div
                       key={name}
@@ -695,21 +704,19 @@ export function FleetEvalsView({
                       </span>
                       <span className="break-words text-[10px] text-muted-foreground">
                         Window <span className="font-mono text-foreground/90">{dim.window}</span>
-                        {dim.source ? (
+                        {sourceText ? (
                           <>
                             {' · Source '}
-                            <span className="font-mono text-foreground/90">{dim.source}</span>
+                            <span className="font-mono text-foreground/90">{sourceText}</span>
                           </>
                         ) : null}
                       </span>
                       <span
                         className="break-words text-[10px] leading-4 text-muted-foreground"
                         data-testid={`evals-coverage-dimension-${name}-reason`}
+                        title={showRawReason && dim.reason ? dim.reason : undefined}
                       >
                         {reasonText}
-                        {showRawReason ? (
-                          <span className="ml-1 font-mono text-[10px] text-muted-foreground/80">({dim.reason})</span>
-                        ) : null}
                       </span>
                       {dim.detail ? (
                         <span className="break-words text-[10px] leading-4 text-muted-foreground">{dim.detail}</span>

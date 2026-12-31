@@ -394,6 +394,44 @@ export function formatCoverageLabel(coverage: EvalsCoverageCounts | null | undef
   return `${known}/${total} known · ${unknown}/${total} unknown`
 }
 
+const COVERAGE_SOURCE_VOCABULARY = new Set([
+  'summary',
+  'summary.pairing',
+  'ledger',
+  'routing',
+  'cost_coverage',
+  'catalog',
+  'throughput',
+  'config',
+  'none',
+])
+
+const COVERAGE_SOURCE_DENY_TOKENS = [
+  '~',
+  '/',
+  '\\',
+  'host',
+  'home',
+  'users',
+  'cache',
+  'state',
+  'magpie',
+  'config',
+]
+
+/** Display-safe coverage source; raw producer strings (e.g. host paths) are never rendered. */
+export function sanitizeCoverageSource(source: string | null | undefined): string | null {
+  const raw = typeof source === 'string' ? source.trim() : ''
+  if (!raw) return null
+  const norm = raw.toLowerCase().replace(/ /g, '_')
+  if (COVERAGE_SOURCE_VOCABULARY.has(norm)) return norm
+  if (COVERAGE_SOURCE_DENY_TOKENS.some((token) => norm.includes(token))) return 'none'
+  for (const key of ['cost_coverage', 'throughput', 'routing', 'ledger', 'catalog', 'summary']) {
+    if (norm.includes(key)) return key
+  }
+  return 'none'
+}
+
 export function coverageReasonText(reason: string | null | undefined): string {
   switch (String(reason || '')) {
     case 'quality_evidence_known':
@@ -428,6 +466,10 @@ export function coverageReasonText(reason: string | null | undefined): string {
       return 'Producer verified zero worker hours for this window.'
     case 'worker_hours_ambiguous':
       return 'Worker-hours evidence is ambiguous.'
+    case 'worker_hours_bounded':
+      return 'Worker hours are bounded rather than exact for this window.'
+    case 'slot_hours_invalid_coverage':
+      return 'Worker-slot coverage is invalid for this window.'
     case 'summary_worker_hours':
       return 'Producer summary reports worker hours for this window.'
     case 'implausible_worker_hours':
@@ -543,7 +585,9 @@ export function formatCoverageDimensionValue(name: string, dim: EvalsCoverageDim
     return formatCoverageNumber(name, dim.value)
   }
   if (name === 'lead_attribution' && typeof dim.value === 'string' && dim.value.trim()) {
-    return dim.value.trim()
+    const value = dim.value.trim()
+    if (value === 'clean_100') return 'Clean (100%)'
+    return value
   }
   if (name === 'quality' && dim.value != null) return 'reported'
   return '—'
@@ -559,10 +603,18 @@ export function policyBlockedReasonText(reason: string | null | undefined): stri
   if (reason === 'missing_price') return 'Price evidence is missing; the cost metric stays —.'
   if (reason === 'invalid_price') return 'Price evidence is invalid; the cost metric stays —.'
   if (reason === 'no_price') return 'No price is available for this window; the cost metric stays —.'
+  if (reason === 'pricing_partial') return 'Price evidence covers only part of this window; the cost metric stays —.'
+  if (reason === 'pricing_proxy') return 'Price evidence is a proxy; the cost metric stays —.'
   if (reason === 'implausible_worker_hours') return 'Worker hours are implausible; the rate metric stays —.'
   if (reason === 'worker_hours_proxy') return 'Worker hours are a proxy; the rate metric stays —.'
+  if (reason === 'worker_hours_bounded') return 'Worker hours are bounded, not exact; the rate metric stays —.'
+  if (reason === 'slot_hours_invalid_coverage') return 'Worker-slot coverage is invalid; the rate metric stays —.'
+  if (reason === 'worker_hours_partial') return 'Worker-hours evidence covers only part of this window; the rate metric stays —.'
+  if (reason === 'worker_hours_ambiguous') return 'Worker hours are ambiguous; the rate metric stays —.'
   if (reason === 'missing_worker_hours') return 'Worker hours are unknown; the rate metric stays —.'
   if (reason === 'no_worker_hours') return 'No worker hours are available; the rate metric stays —.'
+  if (reason === 'accepted_outcomes_partial') return 'Accepted-outcome evidence covers only part of this window; metrics stay —.'
+  if (reason === 'contradicted_by_coverage') return 'Coverage says all rows are unknown; the producer value was not used, so metrics stay —.'
   if (reason === 'invalid_accepted_outcomes') return 'Accepted-outcome evidence is invalid; metrics stay —.'
   if (reason === 'missing_requests') return 'Request counts are unknown; the requests metric stays —.'
   return ''

@@ -3226,3 +3226,354 @@ def test_demo_snapshot_carries_verified_coverage_status() -> None:
     assert econ["cost_per_accepted_outcome"] is not None
     assert econ["accepted_outcomes_per_worker_hour"] is not None
     assert econ["total_requests_per_outcome"] is not None
+
+
+def test_live_quality_schema_and_coverage_fields_are_accepted(tmp_path: Path) -> None:
+    def _summary(name: str, quality: dict[str, Any], *, window_beads: int = 33) -> BoardConfig:
+        return _write_summary_fixture(
+            tmp_path,
+            {
+                "schema_version": 2,
+                "generated_at": NOW.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "windows": {
+                    "7d": {
+                        "beads": window_beads,
+                        "merged": 0,
+                        "workers": [],
+                        "leads": [],
+                        "quality": quality,
+                    },
+                },
+            },
+            name=name,
+        )
+
+    live_quality = {
+        "schema": "yolo-eval-quality/v1",
+        "window": "7d",
+        "status": "ok",
+        "fleet": {
+            "churn_7d_pct": 12.5,
+            "churn_7d_fix_pct": 2.0,
+            "churn_7d_known_rows": 12,
+            "churn_7d_unknown_rows": 3,
+            "churn_7d_partial": False,
+            "churn_3d_known_rows": 10,
+            "churn_3d_unknown_rows": 0,
+            "post_merge_escape_known": 8,
+            "post_merge_escape_unknown": 0,
+            "post_merge_escape_partial": False,
+            "by_repo": {"repo-a": {"churn_7d_pct": 11.0}},
+            "by_worker_model": {"provider-a/model-alpha": {"churn_7d_finalized_rows": 5}},
+        },
+    }
+    snap = build_evals_snapshot(_summary("live-quality", live_quality), window="7d", now=NOW)
+    quality = snap["quality"]
+    assert quality is not None
+    assert quality["schema"] == "yolo-eval-quality/v1"
+    assert quality["fleet"]["churn_7d_pct"] == 12.5
+    assert quality["by_repo"]["repo-a"]["churn_7d_pct"] == 11.0
+    assert quality["by_worker_model"]["provider-a/model-alpha"]["churn_7d_finalized_rows"] == 5
+    dim = snap["coverage_status"]["dimensions"]["quality"]
+    assert dim["status"] == "partial"
+    assert dim["reason"] == "quality_evidence_partial"
+    assert dim["coverage"] == {
+        "known": 30,
+        "partial": 0,
+        "unknown": 3,
+        "total": 33,
+        "label": "30/33 known · 3/33 unknown",
+    }
+
+    # A partial flag forces partial status even when every row is known.
+    flagged = {
+        "schema": "yolo-eval-quality/v1",
+        "status": "ok",
+        "fleet": {
+            "churn_7d_known_rows": 10,
+            "churn_7d_unknown_rows": 0,
+            "churn_7d_partial": True,
+        },
+    }
+    snap_flag = build_evals_snapshot(
+        _summary("live-quality-flag", flagged, window_beads=10), window="7d", now=NOW
+    )
+    dim_flag = snap_flag["coverage_status"]["dimensions"]["quality"]
+    assert dim_flag["status"] == "partial"
+    assert dim_flag["coverage"]["known"] == 10
+    assert dim_flag["coverage"]["total"] == 10
+
+    # Live window with only unknown rows stays unknown (never coerced to known/zero).
+    unknown = {
+        "schema": "yolo-eval-quality/v1",
+        "status": "ok",
+        "fleet": {
+            "churn_7d_known_rows": 0,
+            "churn_7d_unknown_rows": 5,
+            "post_merge_escape_unknown": 2,
+        },
+    }
+    snap_unknown = build_evals_snapshot(
+        _summary("live-quality-unknown", unknown, window_beads=7), window="7d", now=NOW
+    )
+    dim_unknown = snap_unknown["coverage_status"]["dimensions"]["quality"]
+    assert dim_unknown["status"] == "unknown"
+    assert dim_unknown["coverage"]["unknown"] == 7
+    assert dim_unknown["coverage"]["total"] == 7
+    assert snap_unknown["quality"]["fleet"]["post_merge_escape_unknown"] == 2
+
+
+def _routing_cost_fixture(tmp_path: Path, name: str, *, cost_usd: float = 12.0) -> Path:
+    routing_dir = tmp_path / f"{name}-routing"
+    _econ_routing_file(
+        routing_dir,
+        [
+            {
+                "time": (NOW - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "session": "ses-w1",
+                "provider": "provider-a",
+                "served": "model-alpha",
+                "group": {"id": "worker-main", "ref": "group/worker-main"},
+                "status": 200,
+                "ttft": 800,
+                "flow": 1000,
+                "out": 200,
+                "cost_usd": cost_usd,
+            },
+        ],
+    )
+    return routing_dir
+
+
+def test_live_catalog_pricing_metadata_ignored_and_cost_coverage_consumed(tmp_path: Path) -> None:
+    routing_dir = _routing_cost_fixture(tmp_path, "catalog")
+    catalog_metadata = {
+        "currency": "USD",
+        "date": "2030-06-15",
+        "models_priced": 5,
+        "source": "/fixtures/worker/.cache/magpie/pricing-catalog.json",
+        "path": "/fixtures/worker/.state/pricing.json",
+        "note": "Catalog metadata only",
+        "invalid_entries": [],
+        "invalid_models": [],
+    }
+    base_window = {
+        "beads": 5,
+        "merged": 4,
+        "workers": [],
+        "leads": [],
+        "acceptance": {"status": "known", "value": 4, "coverage": {"known": 5, "total": 5}},
+        "hours": {
+            "schema": "fleet-hours/v1",
+            "status": "known",
+            "value": 4.0,
+            "sessions": 2,
+            "coverage": {"known": 5, "total": 5},
+        },
+        "lead_attribution": {"status": "known", "coverage": {"known": 5, "total": 5}},
+    }
+
+    def _cfg(name: str, window: dict[str, Any]) -> BoardConfig:
+        base = _write_summary_fixture(
+            tmp_path,
+            {
+                "schema_version": 2,
+                "generated_at": NOW.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "windows": {"7d": window},
+            },
+            name=name,
+        )
+        return BoardConfig(
+            demo=False,
+            evals_magpie_routing_dir=routing_dir,
+            evals_ledger_path=base.evals_ledger_path,
+        )
+
+    partial_window = {
+        **base_window,
+        "pricing": catalog_metadata,
+        "cost_coverage": {
+            "api_equiv_priced_rows": 3,
+            "rows_total": 5,
+            "api_equiv_row_coverage": 0.6,
+            "unpriced_calls": 4,
+            "unpriced_models": ["provider-x/model-unpriced"],
+            "unknown_reasons": {"missing_model": 2},
+        },
+    }
+    snap = build_evals_snapshot(_cfg("catalog-partial", partial_window), window="7d", now=NOW)
+    pricing = snap["coverage_status"]["dimensions"]["pricing"]
+    assert pricing["status"] == "partial"
+    assert pricing["reason"] == "pricing_partial"
+    assert pricing["source"] == "routing"
+    assert pricing["verified"] is False
+    assert pricing["value"] == 12.0
+    assert pricing["coverage"]["known"] == 3
+    assert pricing["coverage"]["total"] == 5
+    assert pricing["coverage"]["label"] == "3/5 known · 2/5 unknown"
+    detail = pricing["detail"]
+    assert "4 calls are unpriced." in detail
+    assert "1 model(s) lack pricing." in detail
+    assert "2 row(s) have unknown pricing reasons." in detail
+    econ = snap["policy_economics"]
+    assert econ["cost_per_accepted_outcome"] is None
+    assert econ["blocked_reasons"]["cost_per_accepted_outcome"] == "pricing_partial"
+    assert econ["verified"]["pricing"] is False
+    assert econ["inputs"]["total_cost_usd"] is None
+    serialized = json.dumps(snap)
+    assert "/fixtures/worker" not in serialized
+    assert "pricing-catalog.json" not in serialized
+    assert "Catalog metadata only" not in serialized
+
+    # Full coverage via call-count fallback keys makes routing total verified cost evidence.
+    full_window = {
+        **base_window,
+        "pricing": catalog_metadata,
+        "cost_coverage": {"priced_calls": 5, "calls_total": 5},
+    }
+    snap_full = build_evals_snapshot(_cfg("catalog-full", full_window), window="7d", now=NOW)
+    pricing_full = snap_full["coverage_status"]["dimensions"]["pricing"]
+    assert pricing_full["status"] == "known"
+    assert pricing_full["reason"] == "routing_cost_telemetry"
+    assert pricing_full["verified"] is True
+    assert pricing_full["value"] == 12.0
+    assert pricing_full["coverage"]["label"] == "5/5 known"
+    econ_full = snap_full["policy_economics"]
+    assert econ_full["cost_per_accepted_outcome"] == 3.0
+    assert econ_full["inputs"]["total_cost_usd"] == 12.0
+    assert econ_full["verified"]["pricing"] is True
+    assert econ_full["blocked_reasons"]["cost_per_accepted_outcome"] is None
+
+    # A real pricing block whose source is a host path is sanitized before serialization.
+    block_window = {
+        **base_window,
+        "pricing": {
+            "status": "known",
+            "value": 9.0,
+            "source": "/fixtures/worker/.state/pricing.json",
+            "coverage": {"known": 5, "total": 5},
+        },
+    }
+    snap_block = build_evals_snapshot(_cfg("pricing-block", block_window), window="7d", now=NOW)
+    pricing_block = snap_block["coverage_status"]["dimensions"]["pricing"]
+    assert pricing_block["status"] == "known"
+    assert pricing_block["verified"] is True
+    assert pricing_block["value"] == 9.0
+    assert pricing_block["source"] == "none"
+    assert "/fixtures/worker" not in json.dumps(snap_block)
+    assert snap_block["policy_economics"]["cost_per_accepted_outcome"] == 2.25
+
+
+def test_live_throughput_overall_hours_are_parsed_and_fail_closed(tmp_path: Path) -> None:
+    base_window = {
+        "beads": 10,
+        "merged": 8,
+        "workers": [],
+        "leads": [],
+        "acceptance": {"status": "known", "value": 4, "coverage": {"known": 10, "total": 10}},
+        "pricing": {"status": "known", "value": 8.0, "coverage": {"known": 10, "total": 10}},
+        "lead_attribution": {"status": "known", "coverage": {"known": 10, "total": 10}},
+    }
+
+    def _snap(name: str, overall: dict[str, Any]) -> dict[str, Any]:
+        cfg = _write_summary_fixture(
+            tmp_path,
+            {
+                "schema_version": 2,
+                "generated_at": NOW.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "windows": {"7d": {**base_window, "throughput": {"overall": overall}}},
+            },
+            name=name,
+        )
+        return build_evals_snapshot(cfg, window="7d", now=NOW)
+
+    exact = _snap(
+        "throughput-exact",
+        {
+            "coverage_status": "exact",
+            "occupied_worker_slot_hours": 6.0,
+            "slot_hours_bounds_resolved": True,
+            "per_slot_hour_status": "available",
+        },
+    )
+    dim_exact = exact["coverage_status"]["dimensions"]["worker_hours"]
+    assert dim_exact["status"] == "known"
+    assert dim_exact["reason"] == "worker_hours_known"
+    assert dim_exact["source"] == "throughput"
+    assert dim_exact["value"] == 6.0
+    assert dim_exact["verified"] is True
+    assert dim_exact["coverage"]["label"] == "10/10 known"
+    econ_exact = exact["policy_economics"]
+    assert econ_exact["accepted_outcomes_per_worker_hour"] == 0.667
+    assert econ_exact["inputs"]["worker_hours"] == 6.0
+    assert econ_exact["verified"]["worker_hours"] is True
+    assert econ_exact["blocked_reasons"]["accepted_outcomes_per_worker_hour"] is None
+
+    bounded = _snap(
+        "throughput-bounded",
+        {
+            "coverage_status": "bounded",
+            "occupied_worker_slot_hours": 9.0,
+            "occupied_worker_slot_hours_lower": 4.0,
+            "occupied_worker_slot_hours_observed": 6.0,
+            "slot_hours_bounds_resolved": False,
+            "slot_hours_is_lower_bound": True,
+            "slot_hours_unbounded_sessions": 2,
+            "slot_hours_uncertain_sessions": 1,
+            "per_slot_hour_status": "blocked",
+        },
+    )
+    dim_bounded = bounded["coverage_status"]["dimensions"]["worker_hours"]
+    assert dim_bounded["status"] == "partial"
+    assert dim_bounded["reason"] == "worker_hours_bounded"
+    assert dim_bounded["source"] == "throughput"
+    assert dim_bounded["value"] == 4.0
+    assert dim_bounded["verified"] is False
+    assert dim_bounded["coverage"]["partial"] == 10
+    assert dim_bounded["coverage"]["total"] == 10
+    assert "lower bound 4h" in dim_bounded["detail"]
+    assert "observed 6h" in dim_bounded["detail"]
+    assert "upper bound 9h" in dim_bounded["detail"]
+    econ_bounded = bounded["policy_economics"]
+    assert econ_bounded["accepted_outcomes_per_worker_hour"] is None
+    assert econ_bounded["blocked_reasons"]["accepted_outcomes_per_worker_hour"] == "worker_hours_bounded"
+    assert econ_bounded["verified"]["worker_hours"] is False
+    assert econ_bounded["inputs"]["worker_hours"] is None
+    assert econ_bounded["proxy_inputs"]["worker_hours"] is None
+
+    invalid = _snap(
+        "throughput-invalid",
+        {
+            "coverage_status": "invalid",
+            "occupied_worker_slot_hours": 0,
+            "occupied_worker_slot_hours_lower": 5.0,
+            "occupied_worker_slot_hours_observed": 1.0,
+            "slot_hours_bounds_resolved": False,
+        },
+    )
+    dim_invalid = invalid["coverage_status"]["dimensions"]["worker_hours"]
+    assert dim_invalid["status"] == "unknown"
+    assert dim_invalid["reason"] == "slot_hours_invalid_coverage"
+    assert dim_invalid["source"] == "throughput"
+    assert dim_invalid["value"] is None
+    assert dim_invalid["verified"] is False
+    assert dim_invalid["coverage"]["unknown"] == 10
+    assert dim_invalid["coverage"]["total"] == 10
+    econ_invalid = invalid["policy_economics"]
+    assert econ_invalid["accepted_outcomes_per_worker_hour"] is None
+    assert econ_invalid["blocked_reasons"]["accepted_outcomes_per_worker_hour"] == "slot_hours_invalid_coverage"
+    assert econ_invalid["verified"]["worker_hours"] is False
+    assert econ_invalid["inputs"]["worker_hours"] is None
+
+    missing = _snap("throughput-missing", {"coverage_status": "missing"})
+    dim_missing = missing["coverage_status"]["dimensions"]["worker_hours"]
+    assert dim_missing["status"] == "unknown"
+    assert dim_missing["reason"] == "missing_worker_hours"
+    assert dim_missing["source"] == "throughput"
+    assert dim_missing["value"] is None
+    assert dim_missing["verified"] is False
+    assert dim_missing["coverage"]["unknown"] == 10
+    econ_missing = missing["policy_economics"]
+    assert econ_missing["accepted_outcomes_per_worker_hour"] is None
+    assert econ_missing["blocked_reasons"]["accepted_outcomes_per_worker_hour"] == "missing_worker_hours"
+    assert econ_missing["verified"]["worker_hours"] is False
