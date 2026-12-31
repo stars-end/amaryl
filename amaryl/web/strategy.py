@@ -1765,6 +1765,80 @@ def _first_item_text(item: Any) -> str:
     return ""
 
 
+_STRATEGY_RAW_URL_RE = re.compile(r"https?://[^\s<>\"'`]+", re.I)
+_STRATEGY_RAW_BEAD_RE = re.compile(r"\bbd-[a-z0-9]+(?:\.[a-z0-9]+)*\b", re.I)
+_STRATEGY_RAW_SHA_RE = re.compile(r"\b[0-9a-f]{40}\b", re.I)
+_STRATEGY_CONTRACT_RE = re.compile(
+    r"(read[- ]only projection|no writes?,? enrollment or sends|kind\s*=\s*['\"]?strategy['\"]?|"
+    r"zero read[- ]time inference|status[- ]change rule|authority caveat|"
+    r"binds only within its source text|not an adr|authorizes nothing)",
+    re.I,
+)
+
+
+def _is_disposable_record(*values: Any) -> bool:
+    """True for disposable trial/scratch records that ordinary views hide by default."""
+    for value in values:
+        text = _text(value).lower()
+        if not text:
+            continue
+        if text.startswith(("trial-", "trial_", "trial ")) or " trial-" in text:
+            return True
+        if "disposable" in text:
+            return True
+    return False
+
+
+def _strip_strategy_raw_details(text: str) -> str:
+    value = _sanitize_markdown_links(text or "")
+    value = _STRATEGY_RAW_URL_RE.sub(" ", value)
+    value = _STRATEGY_RAW_BEAD_RE.sub(" ", value)
+    value = _STRATEGY_RAW_SHA_RE.sub(" ", value)
+    parts = re.split(r"(?<=[.!?])\s+|\s+[\u00b7|]\s+|\n+", value)
+    kept = [part for part in parts if part.strip() and not _STRATEGY_CONTRACT_RE.search(part)]
+    value = " ".join(kept)
+    value = re.sub(r"\s+", " ", value).strip(" -:;,.")
+    return value
+
+
+def _plain_excerpt(text: Any, limit: int = 160) -> str:
+    cleaned = _strip_strategy_raw_details(_text(text))
+    if not cleaned:
+        return ""
+    match = re.match(r"(.+?[.!?])(?:\s|$)", cleaned)
+    excerpt = match.group(1) if match else cleaned
+    if len(excerpt) > limit:
+        excerpt = excerpt[:limit].rsplit(" ", 1)[0].rstrip(" ,;:-") + "\u2026"
+    return excerpt
+
+
+def _strategy_sources_details(*values: Any) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+
+    def add(item: str) -> None:
+        text = item.strip()
+        if not text or text in seen:
+            return
+        seen.add(text)
+        out.append(text)
+
+    for value in values:
+        text = _text(value)
+        if not text:
+            continue
+        for url in _STRATEGY_RAW_URL_RE.findall(text):
+            add(url.rstrip(".,);]"))
+        for bead in _STRATEGY_RAW_BEAD_RE.findall(text):
+            add(bead)
+        for sha in _STRATEGY_RAW_SHA_RE.findall(text):
+            add(sha)
+        for clause in re.split(r"(?<=[.!?])\s+|\s+[\u00b7|]\s+|\n+", text):
+            if _STRATEGY_CONTRACT_RE.search(clause):
+                add(clause.strip())
+    return out
+
+
 def _normalize_home(
     raw: Any,
     resume_data: Any = None,
@@ -1807,7 +1881,15 @@ def _normalize_home(
                 break
     open_questions = _normalize_text_items(pick("open_questions", "open_question"))
     evidence = _normalize_text_items(pick("evidence"))
-    linked_topics = _normalize_ref_items(pick("linked_topics", "topics", "linked_topic_ids", "linked"))
+    linked_topics = [
+        item
+        for item in _normalize_ref_items(pick("linked_topics", "topics", "linked_topic_ids", "linked"))
+        if not _is_disposable_record(
+            item if isinstance(item, str) else _ci_get(item, "id"),
+            item if isinstance(item, str) else _ci_get(item, "title"),
+            item if isinstance(item, str) else _ci_get(item, "alias"),
+        )
+    ]
     related_decisions = _normalize_ref_items(
         pick("related_decisions", "decision_links", "related_decision_links", "related_links", "related")
     )
@@ -1863,6 +1945,13 @@ async def build_overview(cfg: Any) -> dict[str, Any]:
             or _ci_get(entry, "slot")
         )
         if not home_id or home_id in seen:
+            continue
+        if _is_disposable_record(
+            home_id,
+            _ci_get(entry, "title"),
+            _ci_get(entry, "description"),
+            _ci_get(entry, "slot"),
+        ):
             continue
         try:
             validate_bead_id(home_id)
@@ -3154,11 +3243,35 @@ def _normalize_topic(
     status = _text(pick("status"))
     dispatch = _bool_or_none(pick("dispatch", "is_dispatch"))
 
+    headline_raw = _text(pick("headline", "plain_headline", "title_plain")) or title
+    tldr_raw = _text(pick("tldr", "takeaway", "plain_takeaway", "summary_plain"))
+    if not tldr_raw:
+        for candidate in (current_synthesis, synthesis):
+            if isinstance(candidate, dict):
+                tldr_raw = _text(candidate.get("summary") or candidate.get("text"))
+                if tldr_raw:
+                    break
+    if not tldr_raw and captures:
+        tldr_raw = _text(captures[-1].get("summary") if isinstance(captures[-1], dict) else "")
+    headline = _plain_excerpt(headline_raw, 120) or "Strategy discussion"
+    tldr = _plain_excerpt(tldr_raw, 200)
+    raw_evidence = pick("evidence")
+    source_values: list[Any] = [issue_id, alias, title, headline_raw, tldr_raw, raw_evidence]
+    for collection in (evidence, open_questions, uncertainties):
+        source_values.extend(collection if isinstance(collection, list) else [])
+    for item in captures + syntheses:
+        if isinstance(item, dict):
+            source_values.extend([item.get("summary"), item.get("evidence")])
+    sources_details = _strategy_sources_details(*source_values)
+
     return {
         "available": True,
         "observed_at": observed,
         "issue_id": sanitize_text(issue_id),
         "title": title,
+        "headline": headline,
+        "tldr": tldr,
+        "sources_details": sources_details,
         "alias": alias,
         "domain": domain,
         "status": status,
@@ -3195,6 +3308,8 @@ def _normalize_topic(
 async def build_topic(cfg: Any, issue_id: str, since_revision: int | None = None) -> dict[str, Any]:
     if not getattr(cfg, "strategy_helper_cmd", None):
         return unavailable("helper_unconfigured")
+    if _is_disposable_record(issue_id):
+        return unavailable("disposable_record")
     observed = observed_at()
     results = await asyncio.gather(
         _run_helper(cfg, "resume", issue_id, since_revision=since_revision),
@@ -3725,6 +3840,16 @@ async def build_index(cfg: Any) -> dict[str, Any]:
         return unavailable("index_unavailable")
 
     entries, warnings = parse_decisions_index(text)
+    entries = [
+        entry
+        for entry in entries
+        if not _is_disposable_record(
+            entry.get("id"),
+            entry.get("title"),
+            entry.get("source_reference"),
+            entry.get("reference_bead"),
+        )
+    ]
     if not entries and warnings:
         return unavailable("index_malformed")
     return {

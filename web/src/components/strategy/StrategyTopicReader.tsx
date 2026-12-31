@@ -6,6 +6,9 @@ import {
   buildStrategyDecisions,
   buildStrategyTopic,
   captureIdentityLabel,
+  strategyPlainExcerpt,
+  strategyPlainText,
+  strategySourcesDetails,
   strategyTakeLabel,
   type StrategyCaptureView,
   type StrategyForumView,
@@ -68,7 +71,22 @@ function SynthesisCard({
           {synthesis.revision != null && synthesis.revision !== synthesis.commentRevision ? ` · v${synthesis.revision}` : ''}
         </span>
       </header>
-      <p className="break-words text-[12px] text-foreground">{synthesis.text}</p>
+      <p className="break-words text-[12px] text-foreground">
+        {strategyPlainText(synthesis.text) || strategyPlainExcerpt(synthesis.text) || 'Synthesis recorded.'}
+      </p>
+      {(() => {
+        const details = strategySourcesDetails(synthesis.text, synthesis.evidence)
+        return details.length ? (
+          <details data-testid={`${testId}-sources`} className="mt-1 text-[11px] text-muted-foreground">
+            <summary className="cursor-pointer select-none font-medium">Sources &amp; details</summary>
+            <ul className="mt-1 flex flex-col gap-0.5 break-all">
+              {details.map((item, index) => (
+                <li key={`${testId}-src-${index}`}>{item}</li>
+              ))}
+            </ul>
+          </details>
+        ) : null
+      })()}
       <dl className="mt-2 grid gap-1 text-[11px] text-muted-foreground sm:grid-cols-2">
         {synthesis.role ? (
           <div>
@@ -618,6 +636,15 @@ export function StrategyTopicReaderView({
   }
 
   const title = topic.title || topic.issueId || 'Strategy topic'
+  const headline = topic.headline || strategyPlainExcerpt(title, 120) || 'Strategy discussion'
+  const topicSources = Array.from(
+    new Set([
+      topic.issueId,
+      topic.alias && topic.alias !== topic.issueId ? topic.alias : '',
+      ...(topic.sourcesDetails || []),
+      ...strategySourcesDetails(topic.title, topic.currentSynthesis?.text, topic.synthesis?.text),
+    ]),
+  ).filter(Boolean)
 
   return (
     <div data-testid="strategy-topic-reader" data-topic-id={topic.issueId} className="flex min-w-0 flex-col gap-3">
@@ -637,14 +664,30 @@ export function StrategyTopicReaderView({
               ← Back to discussions
             </a>
             <h2 data-testid="strategy-topic-title" className="mt-1 break-words text-[14px] font-semibold text-foreground">
-              {title}
+              {headline}
             </h2>
-            <p className="break-words text-[11px] text-muted-foreground">
-              {topic.issueId || 'Unknown topic'}
-              {topic.alias && topic.alias !== topic.issueId ? ` · ${topic.alias}` : ''}
-              {topic.revision != null ? ` · revision ${topic.revision}` : ''}
-              {topic.observedAt ? ` · observed ${topic.observedAt}` : ''}
-            </p>
+            {topic.takeaway ? (
+              <p data-testid="strategy-topic-takeaway" className="mt-0.5 break-words text-[12px] text-foreground">
+                {topic.takeaway}
+              </p>
+            ) : null}
+            {topic.revision != null || topic.observedAt ? (
+              <p className="break-words text-[11px] text-muted-foreground">
+                {topic.revision != null ? `Revision ${topic.revision}` : ''}
+                {topic.revision != null && topic.observedAt ? ' · ' : ''}
+                {topic.observedAt ? `Observed ${topic.observedAt}` : ''}
+              </p>
+            ) : null}
+            {topicSources.length ? (
+              <details data-testid="strategy-topic-sources" className="mt-1 text-[11px] text-muted-foreground">
+                <summary className="cursor-pointer select-none font-medium">Sources &amp; details</summary>
+                <ul className="mt-1 flex min-w-0 flex-col gap-0.5 break-all">
+                  {topicSources.map((item, index) => (
+                    <li key={`topic-src-${index}`}>{item}</li>
+                  ))}
+                </ul>
+              </details>
+            ) : null}
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             <span
@@ -1176,13 +1219,25 @@ export function StrategyTopicReaderView({
   )
 }
 
+const TOPIC_LOAD_TIMEOUT_MS = 12000
+
 export function StrategyTopicReader({ topicId, checkpoint, onSetCheckpoint, onBack }: ReaderProps) {
   const [index, setIndex] = useState<StrategyIndexResponse | null>(null)
   const [tick, setTick] = useState(0)
+  const [timedOut, setTimedOut] = useState(false)
   const topicResource = useStrategyTopicResource(topicId, checkpoint, tick)
   const data = topicResource.data
   const loading = topicResource.loading
   const error = topicResource.error
+
+  useEffect(() => {
+    if (!loading || data) {
+      setTimedOut(false)
+      return
+    }
+    const timer = setTimeout(() => setTimedOut(true), TOPIC_LOAD_TIMEOUT_MS)
+    return () => clearTimeout(timer)
+  }, [loading, data, topicId, tick])
 
   useEffect(() => {
     let cancelled = false
@@ -1202,6 +1257,43 @@ export function StrategyTopicReader({ topicId, checkpoint, onSetCheckpoint, onBa
 
   const topic = useMemo(() => buildStrategyTopic(data, { checkpoint }), [data, checkpoint])
 
+  if (loading && !data && timedOut) {
+    return (
+      <div
+        data-testid="strategy-topic-timeout"
+        role="alert"
+        className="mx-auto flex max-w-xl flex-col gap-2 rounded-lg border border-border bg-card p-4"
+      >
+        <h2 className="text-[13px] font-semibold text-foreground">Topic discussion</h2>
+        <p className="text-[12px] text-foreground">This topic discussion is taking longer than expected.</p>
+        <p className="text-[11px] text-muted-foreground">
+          The helper has not answered yet. Nothing was inferred while waiting.
+        </p>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            className="min-h-8 cursor-pointer rounded-md border border-border bg-background px-2.5 text-[11px] font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            onClick={() => {
+              setTimedOut(false)
+              setTick((value) => value + 1)
+            }}
+          >
+            Retry
+          </button>
+          <a
+            href="#/strategy/discussions"
+            onClick={(event) => {
+              event.preventDefault()
+              onBack()
+            }}
+            className="inline-flex min-h-8 items-center rounded-md border border-border bg-background px-2.5 text-[11px] font-medium text-foreground underline-offset-2 hover:underline"
+          >
+            Back to discussions
+          </a>
+        </div>
+      </div>
+    )
+  }
   if (loading && !data) {
     return (
       <div

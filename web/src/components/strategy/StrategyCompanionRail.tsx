@@ -262,9 +262,19 @@ function CompanionDiscussionsPanel({
                   </span>
                 </header>
                 {isPending ? (
-                  <p data-testid="strategy-companion-discussion-replies" className="text-[11px] text-muted-foreground">
-                    Pending replies — topic details are still loading.
-                  </p>
+                  <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+                    <span data-testid="strategy-companion-discussion-replies">Pending replies — topic details are still loading.</span>
+                    {state.onRetryTopic ? (
+                      <button
+                        type="button"
+                        data-testid="strategy-companion-retry-topic"
+                        onClick={() => state.onRetryTopic?.(entry.id)}
+                        className="min-h-7 cursor-pointer rounded-md border border-border bg-background px-2 text-[10.5px] font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                      >
+                        Retry topic
+                      </button>
+                    ) : null}
+                  </div>
                 ) : failed ? (
                   <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
                     <span data-testid="strategy-companion-discussion-replies">Replies unavailable</span>
@@ -642,7 +652,6 @@ export function StrategyCompanionRail({
   const [artifactsError, setArtifactsError] = useState<string | null>(null)
   const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(null)
   const [tick, setTick] = useState(0)
-  const [topicTick, setTopicTick] = useState(0)
   const [indexTick, setIndexTick] = useState(0)
   const [artifactTick, setArtifactTick] = useState(0)
   const requestedTopics = useRef<Set<string>>(new Set())
@@ -746,6 +755,24 @@ export function StrategyCompanionRail({
   }, [overview])
 
   const idsKey = topicIds.join('|')
+  const topicFallbacks = useMemo(() => {
+    const fallbacks: Record<string, { title?: string; alias?: string; domain?: string; status?: string }> = {}
+    if (overview && overview.available === true) {
+      for (const rawHome of Array.isArray(overview.homes) ? overview.homes : []) {
+        const home = normalizeStrategyHome(rawHome)
+        const record = asRecord(rawHome) || {}
+        const domain =
+          typeof record.domain === 'string' ? record.domain : typeof record.slot === 'string' ? record.slot : ''
+        for (const topic of home.topics) {
+          if (!topic.id || fallbacks[topic.id]) continue
+          fallbacks[topic.id] = { title: topic.title, alias: topic.alias, domain, status: topic.status }
+        }
+      }
+    }
+    return fallbacks
+  }, [overview])
+  const topicFallbacksRef = useRef(topicFallbacks)
+  topicFallbacksRef.current = topicFallbacks
 
   const loadTopic = useCallback(
     (id: string, fallback: { title?: string; alias?: string; domain?: string; status?: string } = {}) => {
@@ -759,7 +786,10 @@ export function StrategyCompanionRail({
       withTimeout(getStrategyTopic(id), topicTimeoutMs, 'Topic timed out while loading.')
         .then((response: StrategyTopicResponse) => {
           if (!mounted.current) return
-          setTopics((current) => ({ ...current, [id]: buildStrategyTopic(response, fallback) }))
+          setTopics((current) => ({
+            ...current,
+            [id]: buildStrategyTopic(response, { ...(topicFallbacksRef.current[id] || {}), ...fallback }),
+          }))
         })
         .catch((err: unknown) => {
           if (!mounted.current) return
@@ -775,38 +805,16 @@ export function StrategyCompanionRail({
 
   useEffect(() => {
     if (!idsKey) return
-    const fallbacks: Record<string, { title?: string; alias?: string; domain?: string; status?: string }> = {}
-    if (overview && overview.available === true) {
-      for (const rawHome of Array.isArray(overview.homes) ? overview.homes : []) {
-        const home = normalizeStrategyHome(rawHome)
-        const record = asRecord(rawHome) || {}
-        const domain =
-          typeof record.domain === 'string' ? record.domain : typeof record.slot === 'string' ? record.slot : ''
-        for (const topic of home.topics) {
-          if (!topic.id || fallbacks[topic.id]) continue
-          fallbacks[topic.id] = { title: topic.title, alias: topic.alias, domain, status: topic.status }
-        }
-      }
-    }
     for (const id of idsKey.split('|').filter(Boolean)) {
       if (requestedTopics.current.has(id)) continue
       requestedTopics.current.add(id)
-      loadTopic(id, fallbacks[id] || {})
+      loadTopic(id, topicFallbacks[id] || {})
     }
-  }, [idsKey, overview, loadTopic])
-
-  useEffect(() => {
-    if (topicTick === 0) return
-    requestedTopics.current.clear()
-    setTopics({})
-    setTopicErrors({})
-    setPendingTopics([])
-  }, [topicTick])
+  }, [idsKey, topicFallbacks, loadTopic])
 
   const retryTopic = useCallback(
     (id: string) => {
-      const fallback: { title?: string; alias?: string } = {}
-      loadTopic(id, fallback)
+      loadTopic(id, topicFallbacksRef.current[id] || {})
     },
     [loadTopic],
   )

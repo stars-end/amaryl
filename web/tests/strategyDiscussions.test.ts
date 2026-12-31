@@ -11,7 +11,6 @@ import {
   buildStrategyForum,
   buildStrategyOverview,
   normalizeStrategyParticipant,
-  buildStrategyOverview,
   buildStrategyTopic,
   captureIdentityLabel,
   filterStrategyDiscussions,

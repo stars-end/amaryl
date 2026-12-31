@@ -18,8 +18,19 @@ import {
   StrategyLinkedBeadDetail,
   StrategyUnknownsList,
 } from './StrategyIndexShared'
+import { isDisposableStrategyRecord, strategyPlainText, strategySourcesDetails } from './strategyModel'
 
 function ResearchEntry({ entry }: { entry: StrategyIndexEntryView }) {
+  const rawDetails = strategySourcesDetails(
+    entry.id,
+    entry.whatItProposes,
+    entry.statusChangeRule,
+    entry.evidence,
+    entry.unknowns,
+    entry.source.href,
+    entry.source.reference,
+    entry.referenceBeadReference,
+  )
   return (
     <article
       data-testid="strategy-research-entry"
@@ -37,11 +48,6 @@ function ResearchEntry({ entry }: { entry: StrategyIndexEntryView }) {
           </h3>
         </div>
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-          {entry.id ? (
-            <span data-testid="strategy-entry-id" className="font-mono text-[10.5px] text-muted-foreground">
-              {entry.id}
-            </span>
-          ) : null}
           <span
             data-testid="strategy-entry-status-label"
             className="rounded-sm border border-border bg-secondary px-1.5 py-0.5 text-[10.5px] font-medium text-foreground"
@@ -61,31 +67,50 @@ function ResearchEntry({ entry }: { entry: StrategyIndexEntryView }) {
           Partial entry: this proposal is missing a stable id and is kept as recorded rather than repaired.
         </p>
       ) : null}
-      <StrategyEntrySource entry={entry} />
       <section data-testid="strategy-entry-proposes" className="min-w-0">
         <h4 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">What it proposes</h4>
-        <p className="mt-0.5 break-words text-[11.5px] text-foreground">{entry.whatItProposes || 'Not recorded.'}</p>
+        <p className="mt-0.5 break-words text-[11.5px] text-foreground">
+          {strategyPlainText(entry.whatItProposes) || 'Not recorded.'}
+        </p>
       </section>
       <StrategyEvidenceList items={entry.evidence} />
       <StrategyUnknownsList items={entry.unknowns} />
       <section data-testid="strategy-entry-change-rule" className="min-w-0">
         <h4 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Status-change rule</h4>
         <p className="mt-0.5 break-words text-[11.5px] text-foreground">
-          {entry.statusChangeRule || 'No status-change rule recorded.'}
+          {strategyPlainText(entry.statusChangeRule) || 'No status-change rule recorded.'}
         </p>
       </section>
-      {entry.referenceBead ? <StrategyLinkedBeadDetail reference={entry.referenceBead} /> : null}
-      {!entry.referenceBead && entry.referenceBeadReference ? (
-        <p data-testid="strategy-entry-reference-invalid" className="text-[11px] text-muted-foreground">
-          A recorded reference is not a valid record id and is not linked.
-        </p>
-      ) : null}
-      {!entry.referenceBead && !entry.referenceBeadReference ? (
-        <p data-testid="strategy-entry-reference-none" className="text-[11px] text-muted-foreground">
-          No reference record recorded.
-        </p>
-      ) : null}
       <StrategyDomainRows rows={entry.domains} />
+      <details data-testid="strategy-entry-sources" className="min-w-0 text-[11px] text-muted-foreground">
+        <summary className="cursor-pointer select-none font-medium">Sources &amp; details</summary>
+        <div className="mt-1 flex min-w-0 flex-col gap-1.5">
+          {entry.id ? (
+            <p data-testid="strategy-entry-id" className="break-all font-mono text-[10.5px] text-muted-foreground">
+              {entry.id}
+            </p>
+          ) : null}
+          <StrategyEntrySource entry={entry} />
+          {entry.referenceBead ? <StrategyLinkedBeadDetail reference={entry.referenceBead} /> : null}
+          {!entry.referenceBead && entry.referenceBeadReference ? (
+            <p data-testid="strategy-entry-reference-invalid" className="text-[11px] text-muted-foreground">
+              A recorded reference is not a valid record id and is not linked.
+            </p>
+          ) : null}
+          {!entry.referenceBead && !entry.referenceBeadReference ? (
+            <p data-testid="strategy-entry-reference-none" className="text-[11px] text-muted-foreground">
+              No reference record recorded.
+            </p>
+          ) : null}
+          {rawDetails.length ? (
+            <ul className="flex min-w-0 flex-col gap-0.5 break-all">
+              {rawDetails.map((item, index) => (
+                <li key={`research-src-${index}`}>{item}</li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
+      </details>
     </article>
   )
 }
@@ -97,6 +122,9 @@ export interface StrategyResearchViewProps {
 }
 
 export function StrategyResearchView({ view, refreshing = false, onRefresh }: StrategyResearchViewProps) {
+  const research = view.research.filter((entry) => !isDisposableStrategyRecord(entry.id, entry.title))
+  const decisions = view.decisions.filter((entry) => !isDisposableStrategyRecord(entry.id, entry.title))
+  const unknownStatus = view.unknownStatus.filter((entry) => !isDisposableStrategyRecord(entry.id, entry.title))
   return (
     <div data-testid="strategy-research" data-available={view.available ? 'true' : 'false'} className="flex min-w-0 flex-col gap-3">
       <header className="flex min-w-0 flex-wrap items-start justify-between gap-2">
@@ -124,14 +152,21 @@ export function StrategyResearchView({ view, refreshing = false, onRefresh }: St
           Fresh read · observed {view.observedAt}
         </p>
       ) : null}
-      <StrategyIndexWarnings warnings={view.warnings} />
+      {view.warnings.length ? (
+        <details data-testid="strategy-research-sources" className="min-w-0 text-[11px] text-muted-foreground">
+          <summary className="cursor-pointer select-none font-medium">Sources &amp; details</summary>
+          <div className="mt-1 flex min-w-0 flex-col gap-1.5">
+            <StrategyIndexWarnings warnings={view.warnings} />
+          </div>
+        </details>
+      ) : null}
       {view.malformedCount > 0 ? (
         <p data-testid="strategy-research-partial" className="text-[11px] text-muted-foreground">
           Partial index: {view.malformedCount} malformed {view.malformedCount === 1 ? 'entry is' : 'entries are'} kept as
           recorded and never repaired or guessed.
         </p>
       ) : null}
-      {view.research.length === 0 ? (
+      {research.length === 0 ? (
         <section
           data-testid="strategy-research-empty"
           role="status"
@@ -141,9 +176,9 @@ export function StrategyResearchView({ view, refreshing = false, onRefresh }: St
           <p className="text-[11px] text-muted-foreground">
             The cross-domain decisions index has no proposal entries right now. Nothing is synthesized to fill the space.
           </p>
-          {view.decisions.length > 0 ? (
+          {decisions.length > 0 ? (
             <p className="text-[11px] text-muted-foreground">
-              {view.decisions.length} accepted or superseded {view.decisions.length === 1 ? 'entry is' : 'entries are'} listed in{' '}
+              {decisions.length} accepted or superseded {decisions.length === 1 ? 'entry is' : 'entries are'} listed in{' '}
               <a href={strategyDecisionDestinationHref()} className="text-foreground underline underline-offset-2">
                 Decisions
               </a>
@@ -153,14 +188,14 @@ export function StrategyResearchView({ view, refreshing = false, onRefresh }: St
         </section>
       ) : (
         <ul data-testid="strategy-research-list" className="flex min-w-0 flex-col gap-2.5">
-          {view.research.map((entry, index) => (
+          {research.map((entry, index) => (
             <li key={`${entry.id || 'proposal'}-${index}`} className="min-w-0">
               <ResearchEntry entry={entry} />
             </li>
           ))}
         </ul>
       )}
-      {view.decisions.length > 0 ? (
+      {decisions.length > 0 ? (
         <p data-testid="strategy-research-decisions-note" className="text-[11px] text-muted-foreground">
           Accepted and superseded entries are listed in{' '}
           <a href={strategyDecisionDestinationHref()} className="text-foreground underline underline-offset-2">
@@ -169,14 +204,14 @@ export function StrategyResearchView({ view, refreshing = false, onRefresh }: St
           .
         </p>
       ) : null}
-      {view.unknownStatus.length > 0 ? (
+      {unknownStatus.length > 0 ? (
         <section data-testid="strategy-research-unknown-status" className="min-w-0 rounded-lg border border-border bg-card p-3">
           <h3 className="text-[12px] font-semibold text-foreground">Entries with unknown status</h3>
           <p className="mt-0.5 text-[11px] text-muted-foreground">
             These entries are not shown as proposals because their status is missing or unrecognized.
           </p>
           <ul className="mt-1 flex min-w-0 flex-col gap-1">
-            {view.unknownStatus.map((entry, index) => (
+            {unknownStatus.map((entry, index) => (
               <li
                 key={`unknown-${entry.id || index}`}
                 data-testid="strategy-unknown-status-entry"

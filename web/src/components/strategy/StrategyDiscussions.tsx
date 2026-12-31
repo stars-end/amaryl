@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getStrategyTopic } from '../../api'
 import type { StrategyOverviewResponse, StrategyTopicResponse } from '../../types'
 import {
@@ -8,6 +8,7 @@ import {
   filterStrategyDiscussions,
   normalizeStrategyHome,
   strategyDiscussionFacets,
+  strategySourcesDetails,
   type StrategyDiscussionEntryView,
   type StrategyDiscussionFilters,
   type StrategyTopicView,
@@ -34,6 +35,8 @@ export interface StrategyDiscussionsViewProps {
   onViewChange?: (view: 'list' | 'compare') => void
   loadingTopics?: boolean
   onRetryTopics?: () => void
+  onRetryTopic?: (topicId: string) => void
+  topicErrors?: Record<string, string | undefined>
 }
 
 export function StrategyDiscussionsView({
@@ -46,6 +49,8 @@ export function StrategyDiscussionsView({
   onViewChange,
   loadingTopics = false,
   onRetryTopics,
+  onRetryTopic,
+  topicErrors,
 }: StrategyDiscussionsViewProps) {
   const [view, setView] = useState<'list' | 'compare'>(initialView)
   const [filters, setFilters] = useState<StrategyDiscussionFilters>(EMPTY_STRATEGY_DISCUSSION_FILTERS)
@@ -76,7 +81,7 @@ export function StrategyDiscussionsView({
         <div className="min-w-0">
           <h2 className="text-[13px] font-semibold tracking-tight text-foreground">Discussions</h2>
           <p className="text-[11px] text-muted-foreground">
-            One entry per shared question under every linked home · read-only projection, no writes, enrollment or sends.
+            One plain-English entry per shared question under every linked home.
           </p>
         </div>
         <div
@@ -292,7 +297,7 @@ export function StrategyDiscussionsView({
                             }}
                             className="break-words text-[13px] font-semibold text-foreground underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                           >
-                            {entry.title}
+                            {entry.headline || entry.title}
                           </a>
                           <p className="break-words text-[11px] text-muted-foreground">
                             {entry.alias}
@@ -305,7 +310,7 @@ export function StrategyDiscussionsView({
                             data-testid="strategy-discussion-state"
                             className="rounded-sm border border-border bg-background px-1.5 py-0.5 text-[10px] text-muted-foreground"
                           >
-                            {entry.stateLabel}
+                            {entry.state === 'pending' ? 'Loading topic…' : entry.state === 'error' ? 'Topic could not be loaded' : entry.stateLabel}
                           </span>
                           {entry.ambiguous ? (
                             <span className="rounded-sm border border-border bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
@@ -331,21 +336,33 @@ export function StrategyDiscussionsView({
                         <div className="min-w-0">
                           <h4 className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Participants</h4>
                           <p data-testid="strategy-discussion-participants" className="break-words text-foreground">
-                            {entry.participants.length
-                              ? entry.participants.map((participant) => participant.display || participant.role).join(', ')
-                              : 'No participants recorded'}
+                            {entry.state === 'pending'
+                              ? 'Loading participants…'
+                              : entry.state !== 'ready' && !entry.participants.length
+                                ? 'Participants unavailable'
+                                : entry.participants.length
+                                  ? entry.participants.map((participant) => participant.display || participant.role).join(', ')
+                                  : 'No participants recorded'}
                           </p>
                         </div>
                         <div className="min-w-0">
                           <h4 className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Mode</h4>
                           <p data-testid="strategy-discussion-modes" className="break-words text-foreground">
-                            {entry.modes.length ? entry.modes.join(', ') : 'No round mode recorded'}
+                            {entry.state === 'pending'
+                              ? 'Loading round mode…'
+                              : entry.modes.length
+                                ? entry.modes.join(', ')
+                                : 'No round mode recorded'}
                           </p>
                         </div>
                         <div className="min-w-0">
                           <h4 className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Open request</h4>
                           <p data-testid="strategy-discussion-open-request" className="break-words text-foreground">
-                            {entry.hasOpenRequest ? entry.openRequestText || 'Open request recorded' : 'No open request'}
+                            {entry.state === 'pending'
+                              ? 'Loading open request…'
+                              : entry.hasOpenRequest
+                                ? entry.openRequestText || 'Open request recorded'
+                                : 'No open request'}
                           </p>
                         </div>
                         <div className="min-w-0">
@@ -358,12 +375,46 @@ export function StrategyDiscussionsView({
                       <div className="min-w-0">
                         <h4 className="text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">Synthesis</h4>
                         <p data-testid="strategy-discussion-synthesis" className="break-words text-[11px] text-foreground">
-                          {entry.synthesisSummary}
+                          {entry.state === 'pending' ? 'Loading topic…' : entry.takeaway || entry.synthesisSummary}
                         </p>
                       </div>
                       {entry.reason && entry.state !== 'ready' ? (
                         <p className="break-words text-[11px] text-muted-foreground">{entry.reason}</p>
                       ) : null}
+                      {entry.state === 'error' || topicErrors?.[entry.id] ? (
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+                          <span>Replies unavailable</span>
+                          {onRetryTopic ? (
+                            <button
+                              type="button"
+                              data-testid="strategy-discussion-retry-topic"
+                              onClick={() => onRetryTopic(entry.id)}
+                              className="min-h-8 cursor-pointer rounded-md border border-border bg-background px-2.5 text-[11px] font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                            >
+                              Retry topic
+                            </button>
+                          ) : null}
+                        </div>
+                      ) : null}
+                      {(() => {
+                        const details = Array.from(
+                          new Set([
+                            ...entry.sourcesDetails,
+                            ...strategySourcesDetails(entry.title, entry.synthesisSummary, entry.openRequestText),
+                            'Read-only projection · no writes, enrollment or sends · kind=\'strategy\'.',
+                          ]),
+                        ).filter(Boolean)
+                        return (
+                          <details data-testid="strategy-discussion-sources" className="text-[11px] text-muted-foreground">
+                            <summary className="cursor-pointer select-none font-medium">Sources &amp; details</summary>
+                            <ul className="mt-1 flex min-w-0 flex-col gap-0.5 break-all">
+                              {details.map((item, index) => (
+                                <li key={`disc-src-${index}`}>{item}</li>
+                              ))}
+                            </ul>
+                          </details>
+                        )
+                      })()}
                       <div className="flex flex-wrap items-center gap-2 border-t border-border pt-2 text-[11px] text-muted-foreground">
                         <span data-testid="strategy-discussion-checkpoint">
                           {pinned != null
@@ -427,6 +478,18 @@ interface TopicFallback {
   status?: string
 }
 
+const DISCUSSIONS_TOPIC_TIMEOUT_MS = 12000
+
+function withTopicTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | null = null
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms)
+  })
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer) clearTimeout(timer)
+  }) as Promise<T>
+}
+
 export function StrategyDiscussions({
   overview,
   overviewLoading,
@@ -440,8 +503,10 @@ export function StrategyDiscussions({
 }: DiscussionsContainerProps) {
   const [topics, setTopics] = useState<Record<string, StrategyTopicView>>({})
   const [topicErrors, setTopicErrors] = useState<Record<string, string>>({})
-  const [loadingTopics, setLoadingTopics] = useState(false)
-  const [tick, setTick] = useState(0)
+  const [pendingIds, setPendingIds] = useState<string[]>([])
+  const mountedRef = useRef(true)
+  const requestVersionsRef = useRef<Record<string, number>>({})
+  const startedRef = useRef<Set<string>>(new Set())
 
   const { topicIds, topicFallbacks } = useMemo(() => {
     const ids = new Set<string>()
@@ -470,50 +535,84 @@ export function StrategyDiscussions({
     return { topicIds: [...ids].sort(), topicFallbacks: fallbacks }
   }, [overview])
   const idsKey = topicIds.join('|')
-  const fallbacksKey = topicIds
-    .map((id) => {
-      const item = topicFallbacks[id]
-      return [id, item?.title || '', item?.alias || '', item?.domain || '', item?.status || ''].join('~')
+  const topicFallbacksRef = useRef(topicFallbacks)
+  topicFallbacksRef.current = topicFallbacks
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  const loadTopic = useCallback((id: string) => {
+    const version = (requestVersionsRef.current[id] || 0) + 1
+    requestVersionsRef.current[id] = version
+    setPendingIds((current) => (current.includes(id) ? current : [...current, id]))
+    setTopicErrors((current) => {
+      if (!(id in current)) return current
+      const next = { ...current }
+      delete next[id]
+      return next
     })
-    .join('|')
+    withTopicTimeout(getStrategyTopic(id), DISCUSSIONS_TOPIC_TIMEOUT_MS, 'Topic timed out while loading.')
+      .then((response: StrategyTopicResponse) => {
+        if (!mountedRef.current || requestVersionsRef.current[id] !== version) return
+        setTopics((current) => ({
+          ...current,
+          [id]: buildStrategyTopic(response, { ...(topicFallbacksRef.current[id] || {}) }),
+        }))
+      })
+      .catch((err: unknown) => {
+        if (!mountedRef.current || requestVersionsRef.current[id] !== version) return
+        setTopicErrors((current) => ({
+          ...current,
+          [id]: err instanceof Error && err.message ? err.message : 'Could not load topic.',
+        }))
+      })
+      .finally(() => {
+        if (!mountedRef.current || requestVersionsRef.current[id] !== version) return
+        setPendingIds((current) => current.filter((item) => item !== id))
+      })
+  }, [])
 
   useEffect(() => {
     if (!idsKey) {
+      startedRef.current.clear()
       setTopics({})
       setTopicErrors({})
-      setLoadingTopics(false)
+      setPendingIds([])
       return
     }
-    let cancelled = false
-    setLoadingTopics(true)
     const ids = idsKey.split('|').filter(Boolean)
-    Promise.allSettled(
-      ids.map(async (id) => {
-        const response: StrategyTopicResponse = await getStrategyTopic(id)
-        return [id, response] as const
-      }),
-    ).then((results) => {
-      if (cancelled) return
-      const nextTopics: Record<string, StrategyTopicView> = {}
-      const nextErrors: Record<string, string> = {}
-      results.forEach((result, index) => {
-        const id = ids[index]
-        if (result.status === 'fulfilled') {
-          nextTopics[id] = buildStrategyTopic(result.value[1], { ...(topicFallbacks[id] || {}) })
-        } else {
-          const reason = result.reason
-          nextErrors[id] = reason instanceof Error && reason.message ? reason.message : 'Could not load topic.'
-        }
-      })
-      setTopics(nextTopics)
-      setTopicErrors(nextErrors)
-      setLoadingTopics(false)
-    })
-    return () => {
-      cancelled = true
+    const active = new Set(ids)
+    for (const id of [...startedRef.current]) {
+      if (!active.has(id)) startedRef.current.delete(id)
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [idsKey, fallbacksKey, tick])
+    setTopics((current) => {
+      const next: Record<string, StrategyTopicView> = {}
+      for (const id of ids) if (current[id]) next[id] = current[id]
+      return next
+    })
+    setTopicErrors((current) => {
+      const next: Record<string, string> = {}
+      for (const id of ids) if (current[id]) next[id] = current[id]
+      return next
+    })
+    setPendingIds((current) => current.filter((id) => active.has(id)))
+    for (const id of ids) {
+      if (startedRef.current.has(id)) continue
+      startedRef.current.add(id)
+      loadTopic(id)
+    }
+  }, [idsKey, loadTopic])
+
+  const retryTopic = (id: string) => {
+    loadTopic(id)
+  }
+  const retryAllTopics = () => {
+    for (const id of topicIds) loadTopic(id)
+  }
 
   if (overviewLoading && !overview) {
     return (
@@ -574,8 +673,10 @@ export function StrategyDiscussions({
       onOpenTopic={onOpenTopic}
       initialView={initialView}
       onViewChange={onViewChange}
-      loadingTopics={loadingTopics}
-      onRetryTopics={() => setTick((value) => value + 1)}
+      loadingTopics={pendingIds.length > 0}
+      onRetryTopics={retryAllTopics}
+      onRetryTopic={retryTopic}
+      topicErrors={topicErrors}
     />
   )
 }

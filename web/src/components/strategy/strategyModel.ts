@@ -132,6 +132,89 @@ function firstString(...values: unknown[]): string {
   return ''
 }
 
+const STRATEGY_RAW_URL_RE = /https?:\/\/[^\s<>"'`]+/gi
+const STRATEGY_RAW_BEAD_RE = /\bbd-[a-z0-9]+(?:\.[a-z0-9]+)*\b/gi
+const STRATEGY_RAW_SHA_RE = /\b[0-9a-f]{40}\b/gi
+const STRATEGY_CONTRACT_RE =
+  /(read[- ]only projection|no writes?,? enrollment or sends|kind\s*=\s*['"]?strategy['"]?|zero read[- ]time inference|status[- ]change rule|authority caveat|binds only within its source text|not an adr|authorizes nothing)/i
+
+/** Disposable trial/scratch records never appear in ordinary Strategy views. */
+export function isDisposableStrategyRecord(...values: unknown[]): boolean {
+  for (const value of values) {
+    const text = safeString(value).trim().toLowerCase()
+    if (!text) continue
+    if (text.startsWith('trial-') || text.startsWith('trial_') || text.startsWith('trial ') || text.includes(' trial-')) return true
+    if (text.includes('disposable')) return true
+  }
+  return false
+}
+
+/** Deterministic plain-text cleanup: removes raw ids, URLs, SHAs and contract boilerplate. */
+export function strategyPlainText(value: unknown): string {
+  let text = safeString(value)
+  if (!text) return ''
+  text = text.replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/gi, '$1')
+  text = text.replace(STRATEGY_RAW_URL_RE, ' ')
+  text = text.replace(STRATEGY_RAW_BEAD_RE, ' ')
+  text = text.replace(STRATEGY_RAW_SHA_RE, ' ')
+  const parts = text.split(/(?<=[.!?])\s+|\s+[\u00b7|]\s+|\n+/)
+  return parts
+    .filter((part) => part.trim() && !STRATEGY_CONTRACT_RE.test(part))
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^[\s\-:;,.]+|[\s\-:;,]+$/g, '')
+}
+
+/** Plain-English excerpt fallback: first sentence, deterministic, zero read-time inference. */
+export function strategyPlainExcerpt(value: unknown, limit = 160): string {
+  const text = strategyPlainText(value)
+  if (!text) return ''
+  const match = text.match(/^(.+?[.!?])(?:\s|$)/)
+  let excerpt = match ? match[1] : text
+  if (excerpt.length > limit) {
+    excerpt = excerpt.slice(0, limit).replace(/\s+\S*$/, '').replace(/[\s,;:-]+$/, '') + '\u2026'
+  }
+  return excerpt
+}
+
+/** Raw locators, references and contract boilerplate that belong under Sources & details. */
+export function strategySourcesDetails(...values: unknown[]): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  const add = (item: string) => {
+    const text = item.trim()
+    if (!text || seen.has(text)) return
+    seen.add(text)
+    out.push(text)
+  }
+  const visit = (value: unknown, depth = 0) => {
+    if (value == null || depth > 2) return
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        if (typeof item === 'string') add(item)
+        visit(item, depth + 1)
+      }
+      return
+    }
+    if (isRecord(value)) {
+      for (const key of ['href', 'url', 'source_href', 'summary', 'text', 'statement', 'title', 'id', 'reference']) {
+        if (key in value) visit(value[key], depth + 1)
+      }
+      return
+    }
+    const text = safeString(value)
+    if (!text) return
+    for (const url of text.match(STRATEGY_RAW_URL_RE) || []) add(url.replace(/[.,);\]]+$/, ''))
+    for (const bead of text.match(STRATEGY_RAW_BEAD_RE) || []) add(bead)
+    for (const sha of text.match(STRATEGY_RAW_SHA_RE) || []) add(sha)
+    for (const clause of text.split(/(?<=[.!?])\s+|\s+[\u00b7|]\s+|\n+/)) {
+      if (STRATEGY_CONTRACT_RE.test(clause)) add(clause.trim())
+    }
+  }
+  for (const value of values) visit(value)
+  return out
+}
+
 /** Display text for a string or a summary/text/title/statement object; never serializes arbitrary keys. */
 export function strategyTextItem(item: unknown): string {
   if (typeof item === 'string' || typeof item === 'number') return safeString(item)
@@ -261,10 +344,10 @@ function buildObserved(
   }
   if (state === 'unbound') {
     return {
-      harness: observedField('harness', 'Observed harness', 'Unbound', 'unbound'),
-      model: observedField('model', 'Observed model', 'Unbound', 'unbound'),
-      version: observedField('version', 'Observed version', 'Unbound', 'unbound'),
-      binding: observedField('binding', 'Binding state', 'Unbound', 'unbound'),
+      harness: observedField('harness', 'Observed harness', 'Not recorded', 'unbound'),
+      model: observedField('model', 'Observed model', 'Not recorded', 'unbound'),
+      version: observedField('version', 'Observed version', 'Not recorded', 'unbound'),
+      binding: observedField('binding', 'Binding state', 'No binding recorded', 'unbound'),
     }
   }
   if (state === 'stale') {
@@ -460,6 +543,7 @@ function normalizeHomeTopic(ref: StrategyHomeRef | string, index: number): Strat
     status = firstString(ref.status)
   }
   if (!id) return null
+  if (isDisposableStrategyRecord(id, title, alias)) return null
   return {
     id,
     title: title || id || `Topic ${index + 1}`,
@@ -523,15 +607,36 @@ export function normalizeStrategyParticipant(raw: StrategyParticipant): Strategy
 
 export function buildStrategyOverview(data: StrategyOverviewResponse | null | undefined): StrategyOverviewView {
   if (!data) return { observedAt: null, homes: [], participants: [], collaborators: [] }
-  const homes = Array.isArray(data.homes) ? data.homes.map((home, index) => normalizeStrategyHome(home, index)) : []
-  const participants = Array.isArray(data.participants)
-    ? data.participants.map((participant) => normalizeStrategyParticipant(participant))
+  const homes = Array.isArray(data.homes)
+    ? data.homes
+        .map((home, index) => normalizeStrategyHome(home, index))
+        .filter((home) => !isDisposableStrategyRecord(home.id, home.title))
     : []
-  const collaborators = Array.isArray(data.collaborators)
+  const rawCollaborators = Array.isArray(data.collaborators)
     ? data.collaborators
         .map((entry) => normalizeCollaborator(entry))
         .filter((item): item is StrategyCollaboratorView => item !== null)
     : []
+  const collaborators: StrategyCollaboratorView[] = []
+  const collaboratorKeys = new Set<string>()
+  for (const collaborator of rawCollaborators) {
+    if (isDisposableStrategyRecord(collaborator.role, collaborator.display)) continue
+    const key = (collaborator.role || collaborator.display).trim().toLowerCase()
+    if (!key || collaboratorKeys.has(key)) continue
+    collaboratorKeys.add(key)
+    collaborators.push(collaborator)
+  }
+  const participants: StrategyParticipantView[] = []
+  const participantKeys = new Set<string>()
+  for (const rawParticipant of Array.isArray(data.participants) ? data.participants : []) {
+    const participant = normalizeStrategyParticipant(rawParticipant)
+    const key = (participant.role || participant.display).trim().toLowerCase()
+    if (isDisposableStrategyRecord(participant.role, participant.display)) continue
+    if (key && collaboratorKeys.has(key)) continue
+    if (key && participantKeys.has(key)) continue
+    if (key) participantKeys.add(key)
+    participants.push(participant)
+  }
   return {
     observedAt: safeString(data.observed_at) || null,
     homes,
@@ -707,6 +812,9 @@ export interface StrategyTopicView {
   observedAt: string | null
   issueId: string
   title: string
+  headline: string
+  takeaway: string
+  sourcesDetails: string[]
   alias: string
   domain: string
   revision: number | null
@@ -780,6 +888,9 @@ export interface StrategyDiscussionHomeView {
 export interface StrategyDiscussionEntryView {
   id: string
   title: string
+  headline: string
+  takeaway: string
+  sourcesDetails: string[]
   alias: string
   status: string
   href: string
@@ -2497,6 +2608,9 @@ export function buildStrategyTopic(
       observedAt: null,
       issueId: '',
       title: fallbackTitle,
+      headline: strategyPlainExcerpt(fallbackTitle, 120),
+      takeaway: '',
+      sourcesDetails: [],
       alias: fallbackAlias,
       domain: fallbackDomain,
       revision: null,
@@ -2563,6 +2677,9 @@ export function buildStrategyTopic(
       observedAt: safeString(data.observed_at) || null,
       issueId,
       title: topicTitle,
+      headline: strategyPlainExcerpt(topicTitle, 120) || 'Strategy discussion',
+      takeaway: '',
+      sourcesDetails: strategySourcesDetails(issueId, topicAlias, topicTitle),
       alias: topicAlias,
       domain: topicDomain,
       ...statusInfo,
@@ -2826,12 +2943,46 @@ export function buildStrategyTopic(
     }
   }
 
+  const rawHeadline = firstString(raw.headline, raw.plain_headline, raw.title_plain, raw.title, fallbackTitle) || topicTitle
+  const rawTldr = firstString(
+    raw.tldr,
+    raw.takeaway,
+    raw.plain_takeaway,
+    raw.summary_plain,
+    currentSynthesis?.summary,
+    currentSynthesis?.text,
+    synthesis?.summary,
+    allCaptures.length ? allCaptures[allCaptures.length - 1].summary : '',
+  )
+  const headline = strategyPlainExcerpt(rawHeadline, 120) || 'Strategy discussion'
+  const takeaway = strategyPlainExcerpt(rawTldr, 200)
+  const sourcesDetails = strategySourcesDetails(
+    issueId,
+    topicAlias,
+    topicTitle,
+    rawHeadline,
+    rawTldr,
+    raw.sources_details,
+    raw.evidence,
+    raw.open_questions,
+    raw.uncertainties,
+    currentSynthesis?.summary,
+    currentSynthesis?.text,
+    synthesis?.summary,
+    syntheses.map((entry) => entry.summary),
+    allCaptures.map((entry) => entry.summary),
+    evidence.map((entry) => entry.text),
+  )
+
   return {
     available: true,
     reason: null,
     observedAt: safeString(data.observed_at) || null,
     issueId,
     title: topicTitle,
+    headline,
+    takeaway,
+    sourcesDetails,
     alias: topicAlias,
     domain: topicDomain,
     revision,
@@ -2928,11 +3079,14 @@ export function buildStrategyDiscussions(
       domainKey: normalizeDomainKey(domain || home.title || home.id),
       status: firstString(rawRecord.status, rawRecord.state),
     }
+    if (isDisposableStrategyRecord(home.id, home.title, domain)) return
     for (const topicRef of home.topics) {
       const id = topicRef.id
       if (!id) continue
+      if (isDisposableStrategyRecord(id, topicRef.title, topicRef.alias)) continue
       const existing = entries.get(id)
       const topic = topicsById[id]
+      if (topic && isDisposableStrategyRecord(topic.title, topic.alias)) continue
       const error = topicErrors[id]
       const topicHomes: StrategyDiscussionHomeView[] = topic
         ? topic.homes.map((item) => ({
@@ -2998,9 +3152,20 @@ export function buildStrategyDiscussions(
         : state === 'pending'
           ? 'Loading topic…'
           : 'Topic unavailable'
+      const entryHeadline = loaded?.headline || strategyPlainExcerpt(title, 120) || 'Discussion'
+      const entryTakeaway = loaded?.takeaway || strategyPlainExcerpt(synthesisSummary, 200)
+      const entrySourcesDetails = Array.from(
+        new Set([
+          ...(loaded?.sourcesDetails || []),
+          ...strategySourcesDetails(id, alias, title, synthesisSummary, topic?.openRequestText || ''),
+        ]),
+      )
       const entry: StrategyDiscussionEntryView = {
         id,
         title,
+        headline: entryHeadline,
+        takeaway: entryTakeaway,
+        sourcesDetails: entrySourcesDetails,
         alias,
         status,
         href: topicRef.href || `#/strategy/discussions/${encodeURIComponent(id)}`,
