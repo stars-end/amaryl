@@ -7,8 +7,8 @@ import copy
 import hashlib
 import json
 import os
-import stat
 import sys
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -25,6 +25,7 @@ from amaryl.agy_acp import (
 from amaryl.config import BoardConfig
 from amaryl.strategy_agy_handoff import (
     IMPORTED_DESTINATION_LABEL,
+    NATIVE_TRANSFER_INSTRUCTION,
     NO_SYNC_NOTICE,
     StrategyAgyHandoff,
     build_handoff_preview,
@@ -49,9 +50,7 @@ def main():
             app_data_name = args[i + 1]
     home = Path(os.environ.get("HOME") or str(Path.home()))
     app_dir = home / ".gemini" / app_data_name
-    imports_dir = app_dir / "strategy-imports"
     sessions_dir = app_dir / "sessions"
-    imports_dir.mkdir(parents=True, exist_ok=True)
     sessions_dir.mkdir(parents=True, exist_ok=True)
     calls_path = app_dir / "calls.jsonl"
     (app_dir / "launch.json").write_text(
@@ -63,6 +62,7 @@ def main():
                 "has_chair_map_env": "AMARYL_AGY_CHAIR_MAP" in os.environ,
                 "strategy_env": os.environ.get("AMARYL_STRATEGY_ACP", ""),
                 "path": os.environ.get("PATH", ""),
+                "env_keys": sorted(os.environ.keys()),
             }
         ),
         encoding="utf-8",
@@ -101,12 +101,12 @@ def main():
         ]
 
     def find_session(sid):
-        for path in list(imports_dir.glob("*.json")) + list(sessions_dir.glob("*.json")):
+        for path in sessions_dir.glob("*.json"):
             try:
                 data = json.loads(path.read_text(encoding="utf-8"))
             except Exception:
                 continue
-            if data.get("cli_session_id") == sid or data.get("sessionId") == sid:
+            if data.get("sessionId") == sid:
                 return path, data
         return None, None
 
@@ -199,14 +199,14 @@ def main():
         elif method == "session/list":
             log(method, params)
             rows = []
-            for path in imports_dir.glob("*.json"):
+            for path in sessions_dir.glob("*.json"):
                 try:
                     data = json.loads(path.read_text(encoding="utf-8"))
                 except Exception:
                     continue
                 rows.append(
                     {
-                        "sessionId": data.get("cli_session_id"),
+                        "sessionId": data.get("sessionId"),
                         "cwd": params.get("cwd", ""),
                         "title": data.get("title", ""),
                         "updatedAt": "2026-12-31T00:00:00Z",
@@ -316,9 +316,43 @@ def _sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def _scope_app_dir(scope_root: Path) -> Path:
+    return strategy_scope_paths(scope_root).cli_app_data_dir
+
+
+def _native_sessions_dir(scope_root: Path) -> Path:
+    return _scope_app_dir(scope_root) / "sessions"
+
+
+def _place_native_session(
+    scope_root: Path,
+    session_id: str,
+    thread: dict,
+    *,
+    model: str = "strategy-model-1",
+    thought: str = "high",
+) -> Path:
+    sessions_dir = _native_sessions_dir(scope_root)
+    sessions_dir.mkdir(parents=True, exist_ok=True)
+    path = sessions_dir / f"{session_id}.json"
+    path.write_text(
+        json.dumps(
+            {
+                "sessionId": session_id,
+                "cwd": str(strategy_scope_paths(scope_root).workspace_dir),
+                "title": thread.get("title", ""),
+                "messages": copy.deepcopy(thread.get("messages", [])),
+                "model": model,
+                "thought": thought,
+            }
+        ),
+        encoding="utf-8",
+    )
+    return path
+
+
 def _read_calls(scope_root: Path) -> list[dict]:
-    app_dir = strategy_scope_paths(scope_root).cli_app_data_dir
-    calls = app_dir / "calls.jsonl"
+    calls = _scope_app_dir(scope_root) / "calls.jsonl"
     if not calls.is_file():
         return []
     return [json.loads(line) for line in calls.read_text(encoding="utf-8").splitlines() if line.strip()]
@@ -344,6 +378,18 @@ def _decoy_thread() -> dict:
             {"role": "assistant", "text": "Decoy reply"},
         ],
     }
+
+
+def _base_cfg(tmp_path: Path, **overrides) -> BoardConfig:
+    values = {
+        "agy_enabled": True,
+        "state_dir": tmp_path / "exec-state",
+        "credential_file": tmp_path / "exec-config" / "board-token",
+        "agy_sessions_file": tmp_path / "exec-config" / "agy-sessions.json",
+        "agy_control_socket": tmp_path / "exec-config" / "agy-acp.sock",
+    }
+    values.update(overrides)
+    return BoardConfig(**values)
 
 
 def test_handoff_preview_metadata_and_stable_idempotent_key():
@@ -394,6 +440,14 @@ def test_handoff_preview_metadata_and_stable_idempotent_key():
     assert preview["no_sync_notice"] == NO_SYNC_NOTICE
     assert "never sync back" in preview["no_sync_notice"]
     assert preview["source_kept_intact"] is True
+    assert preview["native_transfer"] == {
+        "programmatic_import": False,
+        "native_transfer_required": True,
+        "instruction": NATIVE_TRANSFER_INSTRUCTION,
+    }
+    assert "native CLI session id" in NATIVE_TRANSFER_INSTRUCTION
+    assert "session_id" not in preview
+    assert "native_session_id" not in preview
     assert thread == original
 
 
@@ -423,6 +477,7 @@ def test_handoff_preview_reports_history_omissions():
     assert (2, "unsupported_role") in reasons
     assert (3, "empty_text") in reasons
     assert "attachments" in history["omitted_fields"]
+    assert preview["native_transfer"]["programmatic_import"] is False
 
 
 def test_strategy_scope_isolation_config_command_and_env(tmp_path: Path):
@@ -451,6 +506,7 @@ def test_strategy_scope_isolation_config_command_and_env(tmp_path: Path):
     assert scope_cfg.agy_sandbox is True
     assert scope_cfg.agy_dangerously_skip_permissions is False
     assert scope_cfg.agy_settings_file is None
+    assert scope_cfg.roster_path is None
     assert scope_cfg.agy_sessions_file != cfg.resolved_agy_sessions_file
     assert scope_cfg.agy_control_socket != cfg.resolved_agy_control_socket
     assert scope_cfg.agy_queue_db != cfg.resolved_agy_queue_db
@@ -486,7 +542,6 @@ def test_strategy_scope_isolation_config_command_and_env(tmp_path: Path):
     assert not agy_chair_map_path(cfg).exists()
     assert not (scope_root / "state" / "agy-chair-map.json").exists()
 
-    # Explicit collision with Execution paths is refused.
     colliding = isolated_strategy_config(
         cfg,
         scope_root=tmp_path / "exec-config",
@@ -501,6 +556,213 @@ def test_strategy_scope_isolation_config_command_and_env(tmp_path: Path):
     )
     with pytest.raises(StrategyIsolationError):
         isolated_strategy_config(bad_cfg, scope_root=tmp_path / "collide")
+
+
+def test_strategy_scope_blocks_execution_roster_and_carryover(tmp_path: Path):
+    fake_script = _write_fake_script(tmp_path)
+    exec_workspace = tmp_path / "exec-workspace"
+    exec_workspace.mkdir()
+    trusted_workspace = tmp_path / "trusted-workspace"
+    trusted_workspace.mkdir()
+    roster = tmp_path / "roster.json"
+    roster.write_text(
+        json.dumps({"leads": [{"slug": "exec", "repo": str(exec_workspace)}]}),
+        encoding="utf-8",
+    )
+    cfg = BoardConfig(
+        agy_enabled=True,
+        agy_bin=str(fake_script),
+        state_dir=tmp_path / "exec-state",
+        credential_file=tmp_path / "exec-config" / "board-token",
+        agy_sessions_file=tmp_path / "exec-config" / "agy-sessions.json",
+        agy_control_socket=tmp_path / "exec-config" / "agy-acp.sock",
+        roster_path=roster,
+        agy_targets={"exec:agy": exec_workspace},
+        acp_trusted_roots=[trusted_workspace],
+    )
+    scope_root = tmp_path / "strategy-scope"
+    scope_cfg = isolated_strategy_config(cfg, scope_root=scope_root)
+    assert scope_cfg.roster_path is None
+    assert scope_cfg.agy_targets == {}
+    assert scope_cfg.acp_trusted_roots == [strategy_scope_paths(scope_root).workspace_dir]
+
+    mgr = AgyAcpManager(
+        scope_cfg,
+        enable_control_socket=False,
+        strategy_scope=True,
+        strategy_home=strategy_scope_paths(scope_root).home_dir,
+    )
+    assert mgr._discover_roster_targets() == {}
+    assert mgr._trusted_roots() == [strategy_scope_paths(scope_root).workspace_dir]
+    workspaces = mgr.available_workspaces()
+    assert all(
+        str(exec_workspace) not in row["cwd"] and str(trusted_workspace) not in row["cwd"]
+        for row in workspaces
+    )
+    with pytest.raises(StrategyIsolationError):
+        asyncio.run(mgr.seed_carryover_from_account("other"))
+
+    # Even a direct manager carrying a populated roster must ignore it in strategy scope.
+    direct = AgyAcpManager(
+        replace(scope_cfg, roster_path=roster),
+        enable_control_socket=False,
+        strategy_scope=True,
+        strategy_home=strategy_scope_paths(scope_root).home_dir,
+    )
+    assert direct._discover_roster_targets() == {}
+    assert direct._trusted_roots() == [strategy_scope_paths(scope_root).workspace_dir]
+    assert direct.available_workspaces() == []
+    with pytest.raises(StrategyIsolationError):
+        asyncio.run(direct.seed_carryover_from_account("strategy"))
+
+
+def test_strategy_acp_env_is_allowlisted_and_scrubbed(tmp_path: Path, monkeypatch):
+    fake_home = tmp_path / "host-home"
+    shim_dir = fake_home / ".local" / "share" / "opencode-server" / "agy-bin"
+    shim_dir.mkdir(parents=True)
+    normal_bin = tmp_path / "normal-bin"
+    normal_bin.mkdir()
+    agy_bin_dir = tmp_path / "agy-bin"
+    agy_bin_dir.mkdir()
+    shim_alias = tmp_path / "shim-alias"
+    shim_alias.symlink_to(shim_dir, target_is_directory=True)
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.setenv(
+        "PATH",
+        os.pathsep.join(
+            [
+                str(normal_bin),
+                str(agy_bin_dir),
+                str(agy_bin_dir) + os.sep,
+                str(shim_alias),
+            ]
+        ),
+    )
+    allowed = {
+        "LANG": "en_US.UTF-8",
+        "LC_ALL": "C",
+        "LC_CTYPE": "C.UTF-8",
+        "TERM": "xterm-256color",
+        "TMPDIR": str(tmp_path / "tmpdir"),
+        "USER": "worker",
+        "LOGNAME": "worker",
+        "SHELL": "/bin/bash",
+        "TZ": "UTC",
+    }
+    for key, value in allowed.items():
+        monkeypatch.setenv(key, value)
+    forbidden = {
+        "BEADS_ACTOR": "exec-actor",
+        "BEADS_DIR": str(tmp_path / "beads"),
+        "BD_ACTOR": "exec-actor",
+        "BD_BRANCH": "feature-x",
+        "GH_TOKEN": "ghp_example_token_value",
+        "GITHUB_TOKEN": "ghp_example_token_value",
+        "GH_HOST": "github.example.com",
+        "OP_SESSION": "example-session",
+        "OP_SERVICE_ACCOUNT_TOKEN": "example-token",
+        "OPENCODE_SERVER": "http://127.0.0.1:1",
+        "OPENCODE_SESSION_ID": "example-session-id",
+        "AMARYL_STATE_DIR": str(tmp_path / "exec-state"),
+        "AMARYL_AGY_ACP": "1",
+        "AMARYL_AGY_CHAIR_MAP": str(tmp_path / "chair-map.json"),
+        "AMARYL_CREDENTIAL_FILE": str(tmp_path / "board-token"),
+        "AMARYL_ROSTER_PATH": str(tmp_path / "roster.json"),
+        "AGY_SESSION": "exec-session",
+        "ANTIGRAVITY_HOME": str(tmp_path / "antigravity"),
+        "GOOGLE_APPLICATION_CREDENTIALS": str(tmp_path / "credentials.json"),
+    }
+    for key, value in forbidden.items():
+        monkeypatch.setenv(key, value)
+
+    cfg = _base_cfg(tmp_path, agy_bin="/bin/true")
+    scope_root = tmp_path / "strategy-scope"
+    scope_cfg = isolated_strategy_config(cfg, scope_root=scope_root)
+    mgr = AgyAcpManager(
+        scope_cfg,
+        enable_control_socket=False,
+        strategy_scope=True,
+        strategy_home=strategy_scope_paths(scope_root).home_dir,
+    )
+    env = mgr._acp_env()
+    for key, value in allowed.items():
+        assert env[key] == value
+    assert env["HOME"] == str(strategy_scope_paths(scope_root).home_dir)
+    assert env["XDG_CONFIG_HOME"] == str(strategy_scope_paths(scope_root).home_dir / ".config")
+    assert env["XDG_DATA_HOME"] == str(strategy_scope_paths(scope_root).home_dir / ".local" / "share")
+    assert env["XDG_STATE_HOME"] == str(strategy_scope_paths(scope_root).home_dir / ".local" / "state")
+    assert env["XDG_CACHE_HOME"] == str(strategy_scope_paths(scope_root).home_dir / ".cache")
+    assert env["AMARYL_STRATEGY_ACP"] == "1"
+    for key in forbidden:
+        assert key not in env
+    assert sorted(key for key in env if key.startswith("AMARYL_")) == ["AMARYL_STRATEGY_ACP"]
+    for prefix in ("BEADS_", "BD_", "GH_", "OP_", "OPENCODE_", "AGY_", "ANTIGRAVITY_"):
+        assert not any(key.startswith(prefix) for key in env)
+    parts = env["PATH"].split(os.pathsep)
+    assert str(normal_bin) in parts
+    assert all(Path(part).name != "agy-bin" for part in parts)
+    assert str(shim_alias) not in parts
+    assert all(Path(part).resolve() != shim_dir.resolve() for part in parts)
+
+
+def test_isolated_strategy_config_refuses_collisions_without_creating_dirs(tmp_path: Path, monkeypatch):
+    fake_script = _write_fake_script(tmp_path)
+    cases = []
+
+    scope = tmp_path / "case-sessions" / "scope"
+    cases.append(("sessions_file", scope, _base_cfg(tmp_path, agy_bin=str(fake_script), agy_sessions_file=scope / "state" / "agy-sessions.json"), None))
+
+    scope = tmp_path / "case-queue" / "scope"
+    cases.append(("queue_db", scope, _base_cfg(tmp_path, agy_bin=str(fake_script), agy_queue_db=scope / "state" / "acp-queue.sqlite"), None))
+
+    scope = tmp_path / "case-telemetry" / "scope"
+    cases.append(("telemetry_file", scope, _base_cfg(tmp_path, agy_bin=str(fake_script), agy_turn_telemetry_file=scope / "state" / "agy-turn-telemetry.jsonl"), None))
+
+    scope = tmp_path / "case-socket" / "scope"
+    cases.append(("control_socket", scope, _base_cfg(tmp_path, agy_bin=str(fake_script), agy_control_socket=scope / "run" / "agy-acp.sock"), None))
+
+    scope = tmp_path / "case-chair" / "scope"
+    cases.append(
+        (
+            "chair_map_file",
+            scope,
+            _base_cfg(tmp_path, agy_bin=str(fake_script)),
+            {"AMARYL_AGY_CHAIR_MAP": str(scope / "state" / "agy-chair-map.json")},
+        )
+    )
+
+    scope = tmp_path / "case-state" / "scope"
+    cases.append(("state_dir", scope, _base_cfg(tmp_path, agy_bin=str(fake_script), state_dir=scope / "state"), None))
+
+    scope = tmp_path / "case-credential" / "scope"
+    cases.append(("credential_file", scope, _base_cfg(tmp_path, agy_bin=str(fake_script), credential_file=scope / "config" / "board-token"), None))
+
+    scope = tmp_path / "case-home" / "scope"
+    cases.append(("home_dir", scope, _base_cfg(tmp_path, agy_bin=str(fake_script)), {"HOME": str(scope / "home")}))
+
+    scope = tmp_path / "case-target" / "scope"
+    cases.append(("workspace_target", scope, _base_cfg(tmp_path, agy_bin=str(fake_script), agy_targets={"exec:agy": scope / "workspace"}), None))
+
+    scope = tmp_path / "case-trusted" / "scope"
+    cases.append(("workspace_trusted_root", scope, _base_cfg(tmp_path, agy_bin=str(fake_script), acp_trusted_roots=[scope]), None))
+
+    scope = tmp_path / "case-roster" / "scope"
+    roster = tmp_path / "case-roster" / "roster.json"
+    roster.parent.mkdir(parents=True, exist_ok=True)
+    roster.write_text(json.dumps({"leads": [{"slug": "exec", "repo": str(scope / "workspace")}]}), encoding="utf-8")
+    cases.append(("workspace_roster", scope, _base_cfg(tmp_path, agy_bin=str(fake_script), roster_path=roster), None))
+
+    for name, scope, cfg, env in cases:
+        assert not scope.exists(), name
+        with monkeypatch.context() as patch:
+            for key, value in (env or {}).items():
+                patch.setenv(key, value)
+            with pytest.raises(StrategyIsolationError):
+                isolated_strategy_config(cfg, scope_root=scope)
+            assert not scope.exists(), name
+            with pytest.raises(StrategyIsolationError):
+                StrategyAgyHandoff(cfg, scope_root=scope)
+            assert not scope.exists(), name
 
 
 def test_one_time_handoff_private_turn_restart_and_decoy_isolation(tmp_path: Path):
@@ -554,7 +816,6 @@ def test_one_time_handoff_private_turn_restart_and_decoy_isolation(tmp_path: Pat
     exec_mgr = AgyAcpManager(cfg, enable_control_socket=False)
     assert asyncio.run(exec_mgr.get_session("exec:agy", ensure_loaded=False))["session_id"] == "exec-session-1"
 
-    # Disposable App export with a same-title decoy thread.
     app_dir = tmp_path / "app-export"
     app_dir.mkdir()
     main_thread = _main_thread()
@@ -567,6 +828,11 @@ def test_one_time_handoff_private_turn_restart_and_decoy_isolation(tmp_path: Pat
     decoy_sha = _sha256(decoy_file)
 
     scope_root = tmp_path / "strategy-scope"
+    main_sid = "native-main-0001"
+    decoy_sid = "native-decoy-0002"
+    main_native = _place_native_session(scope_root, main_sid, main_thread)
+    decoy_native = _place_native_session(scope_root, decoy_sid, decoy_thread)
+    decoy_native_sha = _sha256(decoy_native)
 
     async def _run():
         handoff = StrategyAgyHandoff(cfg, scope_root=scope_root)
@@ -583,11 +849,16 @@ def test_one_time_handoff_private_turn_restart_and_decoy_isolation(tmp_path: Pat
                 source_app="Antigravity App",
             )
             assert preview["handoff_key"] != decoy_preview["handoff_key"]
+            assert preview["native_transfer"]["programmatic_import"] is False
             key = preview["handoff_key"]
-            result = await handoff.confirm(preview, source_thread=main_thread)
+            result = await handoff.confirm(
+                preview,
+                source_thread=main_thread,
+                native_session_id=main_sid,
+            )
             assert result["ok"] is True
             assert result["deduped"] is False
-            assert result["session_id"].startswith("agy-import-")
+            assert result["session_id"] == main_sid
             target = result["target_name"]
             snap = result["snapshot"]
             assert snap["loaded"] is True
@@ -602,13 +873,15 @@ def test_one_time_handoff_private_turn_restart_and_decoy_isolation(tmp_path: Pat
             assert snap["handoff"]["responding_client"] == ""
             assert snap["handoff"]["responding_model"] == ""
             assert snap["handoff"]["source"]["thread_id"] == "thread-main-001"
+            assert snap["handoff"]["native_session_id"] == main_sid
+            assert snap["handoff"]["programmatic_import"] is False
+            assert snap["handoff"]["native_transfer_required"] is True
+            assert snap["handoff"]["turns"] == 0
+            imported_at = snap["handoff"]["imported_at"]
 
-            # One-time CLI import: only the selected thread, decoy never imported.
-            imports_dir = handoff.scope.cli_imports_dir
-            assert sorted(p.name for p in imports_dir.glob("*.json")) == [f"{key}.json"]
-            assert not (imports_dir / f"{decoy_preview['handoff_key']}.json").exists()
             assert _sha256(main_file) == main_sha
             assert _sha256(decoy_file) == decoy_sha
+            assert _sha256(decoy_native) == decoy_native_sha
 
             launch = json.loads((handoff.scope.cli_app_data_dir / "launch.json").read_text(encoding="utf-8"))
             assert launch["home"] == str(handoff.scope.home_dir)
@@ -618,11 +891,25 @@ def test_one_time_handoff_private_turn_restart_and_decoy_isolation(tmp_path: Pat
             assert "--sandbox" in launch["argv"]
             assert "--dangerously-skip-permissions" not in launch["argv"]
             assert "--settings" not in launch["argv"]
+            for forbidden_key in (
+                "BEADS_ACTOR",
+                "BD_ACTOR",
+                "GH_TOKEN",
+                "GITHUB_TOKEN",
+                "OP_SESSION",
+                "OPENCODE_SERVER",
+                "AGY_SESSION",
+                "ANTIGRAVITY_HOME",
+                "GOOGLE_APPLICATION_CREDENTIALS",
+                "AMARYL_AGY_ACP",
+                "AMARYL_AGY_CHAIR_MAP",
+            ):
+                assert forbidden_key not in launch["env_keys"]
             calls = _read_calls(scope_root)
             assert [c["method"] for c in calls if c["method"] == "session/new"] == []
             assert len([c for c in calls if c["method"] == "session/load"]) == 1
+            assert len([c for c in calls if c["method"] == "session/list"]) >= 1
 
-            # One private strategy turn.
             await handoff.send_turn(key, "Private strategy follow-up")
             for _ in range(100):
                 cur = handoff.snapshot(key)
@@ -649,18 +936,18 @@ def test_one_time_handoff_private_turn_restart_and_decoy_isolation(tmp_path: Pat
             }
             assert sum(1 for m in cur["messages"] if "Private strategy follow-up" in m.get("text", "")) == 2
 
-            # Retry does not duplicate the import or reload the session.
+            # Idempotent retry works without resupplying the native session id.
             again = await handoff.confirm(preview, source_thread=main_thread)
             assert again["deduped"] is True
             assert again["target_name"] == target
+            assert again["handoff"]["turns"] == 1
+            assert again["handoff"]["imported_at"] == imported_at
             calls = _read_calls(scope_root)
             assert [c["method"] for c in calls if c["method"] == "session/new"] == []
             assert len([c for c in calls if c["method"] == "session/load"]) == 1
-            assert sorted(p.name for p in imports_dir.glob("*.json")) == [f"{key}.json"]
         finally:
             await handoff.stop()
 
-        # Restart: saved session reloads once with prior context + private turn, no App reopen.
         handoff2 = StrategyAgyHandoff(cfg, scope_root=scope_root)
         await handoff2.start()
         try:
@@ -669,13 +956,15 @@ def test_one_time_handoff_private_turn_restart_and_decoy_isolation(tmp_path: Pat
             assert reloaded["deduped"] is True
             snap2 = reloaded["snapshot"]
             assert snap2["loaded"] is True
-            assert snap2["session_id"] == result["session_id"]
+            assert snap2["session_id"] == main_sid
             texts = [m["text"] for m in snap2["messages"]]
             assert texts[0] == "Prior strategy prompt"
             assert texts[1] == "Prior strategy reply"
             assert sum(1 for t in texts if "Private strategy follow-up" in t and t.startswith("[source:")) == 1
             assert sum(1 for t in texts if "Strategy reply:" in t and "Private strategy follow-up" in t) == 1
             assert len(texts) == 4
+            assert snap2["handoff"]["turns"] == 1
+            assert snap2["handoff"]["imported_at"] == imported_at
             assert snap2["handoff"]["responding_model"] == "strategy-model-1"
             assert snap2["handoff"]["responding_client"] == "Fake Strategy ACP 2.0.0"
             calls = _read_calls(scope_root)
@@ -683,12 +972,12 @@ def test_one_time_handoff_private_turn_restart_and_decoy_isolation(tmp_path: Pat
             assert len([c for c in calls if c["method"] == "session/load"]) == 2
             assert _sha256(main_file) == main_sha
             assert _sha256(decoy_file) == decoy_sha
+            assert _sha256(decoy_native) == decoy_native_sha
         finally:
             await handoff2.stop()
 
     asyncio.run(_run())
 
-    # Execution state, socket, chair map and live snapshot untouched.
     assert _sha256(exec_sessions) == exec_before["sessions"]
     assert _sha256(exec_socket) == exec_before["socket"]
     assert _sha256(exec_chair_map) == exec_before["chair_map"]
@@ -724,49 +1013,295 @@ def test_missing_saved_session_fails_closed_without_blank_chat(tmp_path: Path, m
             tampered = copy.deepcopy(preview)
             tampered["handoff_key"] = "agh1_" + "0" * 32
             with pytest.raises(StrategyHandoffConflictError):
-                await handoff.confirm(tampered, source_thread=thread)
+                await handoff.confirm(tampered, source_thread=thread, native_session_id="native-main-0001")
 
-            # Simulate a missing CLI import target: confirm reports honest failure/fallback.
-            import amaryl.strategy_agy_handoff as handoff_mod
-
-            monkeypatch.setattr(
-                handoff_mod,
-                "import_source_thread_to_cli",
-                lambda *args, **kwargs: {
-                    "path": tmp_path / "missing-import.json",
-                    "cli_session_id": "agy-import-missing",
-                    "created": False,
-                },
-            )
+            # No native session id: honest unsupported result, never a blank session.
             with pytest.raises(StrategyHandoffLoadError) as excinfo:
                 await handoff.confirm(preview, source_thread=thread)
             fallback = excinfo.value.fallback
-            assert fallback["status"] == "failed"
+            assert fallback["status"] == "unsupported"
+            assert fallback["programmatic_import"] is False
+            assert fallback["native_transfer_required"] is True
+            assert fallback["instruction"] == NATIVE_TRANSFER_INSTRUCTION
             assert fallback["blank_session_created"] is False
             assert fallback["source_kept_intact"] is True
             assert fallback["source_thread_id"] == "thread-main-001"
-            assert fallback["retry_allowed"] is True
+            assert handoff.store.get(preview["handoff_key"]) is None
+            assert handoff.manager._sessions == {}
+            calls = _read_calls(scope_root)
+            assert [c["method"] for c in calls if c["method"] == "session/new"] == []
+            assert [c["method"] for c in calls if c["method"] == "session/load"] == []
+
+            # Unknown native session id: fail closed after session/list validation.
+            with pytest.raises(StrategyHandoffLoadError) as excinfo2:
+                await handoff.confirm(
+                    preview,
+                    source_thread=thread,
+                    native_session_id="native-missing-9999",
+                )
+            fallback2 = excinfo2.value.fallback
+            assert fallback2["status"] == "failed"
+            assert fallback2["programmatic_import"] is False
+            assert fallback2["native_transfer_required"] is True
+            assert fallback2["blank_session_created"] is False
+            assert fallback2["source_kept_intact"] is True
+            assert fallback2["source_thread_id"] == "thread-main-001"
             record = handoff.store.get(preview["handoff_key"])
             assert record is not None
             assert record["status"] == "failed"
             assert record["fallback"]["blank_session_created"] is False
             target = record["target_name"]
-            snap = handoff.snapshot(preview["handoff_key"])
-            assert snap["loaded"] is False
-            assert snap["messages"] == []
-            assert snap["error"]
-            assert "blank replacement" in snap["error"] or "could not be loaded" in snap["error"]
-            assert "blank-sid" not in snap["session_id"]
+            assert target not in handoff.manager._sessions
+            assert handoff.snapshot(preview["handoff_key"]) == {}
+            calls = _read_calls(scope_root)
+            assert [c["method"] for c in calls if c["method"] == "session/new"] == []
+            assert len([c for c in calls if c["method"] == "session/list"]) >= 1
+            assert [c["method"] for c in calls if c["method"] == "session/load"] == []
+
+            # Malformed native session id also fails closed.
+            with pytest.raises(StrategyHandoffLoadError) as excinfo3:
+                await handoff.confirm(preview, source_thread=thread, native_session_id="bad id!")
+            assert excinfo3.value.fallback["status"] == "failed"
+            assert excinfo3.value.fallback["blank_session_created"] is False
+
+            # Listed but unloadable native session: session/load fails closed, no session/new.
+            async def fake_list(cwd: str) -> list[dict]:
+                return [
+                    {
+                        "sessionId": "native-unloadable-1",
+                        "cwd": cwd,
+                        "title": "Missing native session",
+                        "updatedAt": "",
+                    }
+                ]
+
+            monkeypatch.setattr(handoff.manager, "list_saved_conversations_for_cwd", fake_list)
+            with pytest.raises(StrategyHandoffLoadError) as excinfo4:
+                await handoff.confirm(
+                    preview,
+                    source_thread=thread,
+                    native_session_id="native-unloadable-1",
+                )
+            assert excinfo4.value.fallback["status"] == "failed"
+            assert excinfo4.value.fallback["blank_session_created"] is False
+            assert excinfo4.value.fallback["source_kept_intact"] is True
+            assert "native-unloadable-1" not in handoff.manager._sessions
             calls = _read_calls(scope_root)
             assert [c["method"] for c in calls if c["method"] == "session/new"] == []
             assert len([c for c in calls if c["method"] == "session/load"]) == 1
+            assert "blank-sid" not in json.dumps(handoff.store.all())
+        finally:
+            await handoff.stop()
 
-            # Further prompts on the failed handoff also fail closed, never creating blank chat.
+    asyncio.run(_run())
+
+
+def test_failed_handoff_preserves_prior_working_target_and_mapping(tmp_path: Path):
+    fake_script = _write_fake_script(tmp_path)
+    cfg = _base_cfg(tmp_path, agy_bin=str(fake_script))
+    scope_root = tmp_path / "strategy-scope"
+    main_thread = _main_thread()
+    main_sid = "native-main-0001"
+    _place_native_session(scope_root, main_sid, main_thread)
+
+    async def _run():
+        handoff = StrategyAgyHandoff(cfg, scope_root=scope_root)
+        await handoff.start()
+        try:
+            preview = handoff.preview(
+                main_thread,
+                source_host="strategy.example.com",
+                source_app="Antigravity App",
+            )
+            result = await handoff.confirm(preview, source_thread=main_thread, native_session_id=main_sid)
+            target = result["target_name"]
+            prior_rec = handoff.manager._sessions[target]
+            prior_sid = prior_rec.session_id
+            prior_messages = copy.deepcopy(prior_rec.messages)
+            prior_by_sid = dict(handoff.manager._by_sid)
+            assert prior_rec.loaded is True
+            assert prior_by_sid[prior_sid] == target
+
             with pytest.raises(StrategyHandoffLoadError):
-                await handoff.manager.send_prompt(target, "Should not create a blank chat")
+                await handoff.manager.attach_handoff_session(
+                    target,
+                    cwd=str(handoff.scope.workspace_dir),
+                    session_id="native-missing-9999",
+                    handoff={"handoff_key": "agh1_" + "f" * 32, "imported": True},
+                    label="Should not replace",
+                    title="Should not replace",
+                )
+            assert handoff.manager._sessions[target] is prior_rec
+            assert prior_rec.session_id == prior_sid
+            assert prior_rec.messages == prior_messages
+            assert prior_rec.loaded is True
+            assert prior_rec.error == ""
+            assert handoff.manager._by_sid == prior_by_sid
+            assert handoff.manager._handoff_staging == {}
+            assert handoff.manager._handoff_staging_by_sid == {}
+            snap = await handoff.manager.get_session(target, ensure_loaded=False)
+            assert snap["session_id"] == prior_sid
+            assert snap["loaded"] is True
+            assert [m["text"] for m in snap["messages"]] == [
+                "Prior strategy prompt",
+                "Prior strategy reply",
+            ]
+
+            before_by_sid = dict(handoff.manager._by_sid)
+            with pytest.raises(StrategyHandoffLoadError):
+                await handoff.manager.attach_handoff_session(
+                    "strategy-empty:agy",
+                    cwd=str(handoff.scope.workspace_dir),
+                    session_id="native-missing-8888",
+                    handoff={"handoff_key": "agh1_" + "e" * 32, "imported": True},
+                )
+            assert "strategy-empty:agy" not in handoff.manager._sessions
+            assert handoff.manager._by_sid == before_by_sid
+            assert handoff.manager._handoff_staging == {}
+            assert handoff.manager._handoff_staging_by_sid == {}
             calls = _read_calls(scope_root)
             assert [c["method"] for c in calls if c["method"] == "session/new"] == []
-            assert handoff.snapshot(preview["handoff_key"])["messages"] == []
+            assert len([c for c in calls if c["method"] == "session/load"]) == 3
+        finally:
+            await handoff.stop()
+
+    asyncio.run(_run())
+
+
+def test_cross_key_target_collision_raises_conflict(tmp_path: Path):
+    fake_script = _write_fake_script(tmp_path)
+    cfg = _base_cfg(tmp_path, agy_bin=str(fake_script))
+    scope_root = tmp_path / "strategy-scope"
+    main_thread = _main_thread()
+    decoy_thread = _decoy_thread()
+    main_sid = "native-main-0001"
+    decoy_sid = "native-decoy-0002"
+    _place_native_session(scope_root, main_sid, main_thread)
+    _place_native_session(scope_root, decoy_sid, decoy_thread)
+
+    async def _run():
+        handoff = StrategyAgyHandoff(cfg, scope_root=scope_root)
+        await handoff.start()
+        try:
+            main_preview = handoff.preview(
+                main_thread,
+                source_host="strategy.example.com",
+                source_app="Antigravity App",
+            )
+            decoy_preview = handoff.preview(
+                decoy_thread,
+                source_host="strategy.example.com",
+                source_app="Antigravity App",
+            )
+            result = await handoff.confirm(
+                main_preview,
+                source_thread=main_thread,
+                native_session_id=main_sid,
+            )
+            target = result["target_name"]
+            with pytest.raises(StrategyHandoffConflictError):
+                await handoff.confirm(
+                    decoy_preview,
+                    source_thread=decoy_thread,
+                    target_name=target,
+                    native_session_id=decoy_sid,
+                )
+            assert handoff.store.get(decoy_preview["handoff_key"]) is None
+            rec = handoff.manager._sessions[target]
+            assert rec.session_id == main_sid
+            assert rec.handoff["handoff_key"] == main_preview["handoff_key"]
+            calls = _read_calls(scope_root)
+            assert [c["method"] for c in calls if c["method"] == "session/new"] == []
+            assert len([c for c in calls if c["method"] == "session/load"]) == 1
+        finally:
+            await handoff.stop()
+
+    asyncio.run(_run())
+
+
+def test_imported_record_reattach_after_map_clear_preserves_turns_and_imported_at(tmp_path: Path):
+    fake_script = _write_fake_script(tmp_path)
+    cfg = _base_cfg(tmp_path, agy_bin=str(fake_script))
+    scope_root = tmp_path / "strategy-scope"
+    main_thread = _main_thread()
+    main_sid = "native-main-0001"
+    native_file = _place_native_session(scope_root, main_sid, main_thread)
+
+    async def _run():
+        handoff = StrategyAgyHandoff(cfg, scope_root=scope_root)
+        await handoff.start()
+        try:
+            preview = handoff.preview(
+                main_thread,
+                source_host="strategy.example.com",
+                source_app="Antigravity App",
+            )
+            key = preview["handoff_key"]
+            result = await handoff.confirm(preview, source_thread=main_thread, native_session_id=main_sid)
+            target = result["target_name"]
+            sid = result["session_id"]
+            imported_at = result["handoff"]["imported_at"]
+            await handoff.send_turn(key, "Private strategy follow-up")
+            for _ in range(100):
+                cur = handoff.snapshot(key)
+                if cur.get("state") == "idle" and cur.get("handoff", {}).get("turns") == 1:
+                    break
+                await asyncio.sleep(0.05)
+            cur = handoff.snapshot(key)
+            assert cur["handoff"]["turns"] == 1
+
+            # Wait for the debounced persisted save to include the private turn.
+            for _ in range(100):
+                try:
+                    data = json.loads(handoff.scope.sessions_file.read_text(encoding="utf-8"))
+                    row = next(r for r in data["sessions"] if r["target_name"] == target)
+                    if int((row.get("handoff") or {}).get("turns") or 0) == 1:
+                        break
+                except Exception:
+                    pass
+                await asyncio.sleep(0.02)
+
+            handoff.manager._sessions.clear()
+            handoff.manager._by_sid.clear()
+            assert handoff.snapshot(key) == {}
+
+            reattached = await handoff.confirm(preview, source_thread=main_thread)
+            assert reattached["deduped"] is True
+            assert reattached["target_name"] == target
+            assert reattached["session_id"] == sid
+            snap = reattached["snapshot"]
+            assert snap["loaded"] is True
+            assert snap["session_id"] == sid
+            assert snap["handoff"]["turns"] == 1
+            assert snap["handoff"]["imported_at"] == imported_at
+            assert snap["handoff"]["responding_client"] == "Fake Strategy ACP 2.0.0"
+            assert snap["handoff"]["responding_model"] == "strategy-model-1"
+            texts = [m["text"] for m in snap["messages"]]
+            assert texts[0] == "Prior strategy prompt"
+            assert texts[1] == "Prior strategy reply"
+            assert sum(1 for t in texts if "Private strategy follow-up" in t and t.startswith("[source:")) == 1
+            assert len(texts) == 4
+            record = handoff.store.get(key)
+            assert record["status"] == "imported"
+            assert record["handoff"]["turns"] == 1
+            assert record["handoff"]["imported_at"] == imported_at
+            calls = _read_calls(scope_root)
+            assert [c["method"] for c in calls if c["method"] == "session/new"] == []
+            assert len([c for c in calls if c["method"] == "session/load"]) == 2
+
+            # Stored imported session that can no longer load fails closed honestly.
+            native_file.unlink()
+            handoff.manager._sessions.clear()
+            handoff.manager._by_sid.clear()
+            with pytest.raises(StrategyHandoffLoadError) as excinfo:
+                await handoff.confirm(preview, source_thread=main_thread)
+            assert excinfo.value.fallback["status"] == "failed"
+            assert excinfo.value.fallback["blank_session_created"] is False
+            assert excinfo.value.fallback["source_kept_intact"] is True
+            assert target not in handoff.manager._sessions
+            assert handoff.manager._by_sid == {}
+            calls = _read_calls(scope_root)
+            assert [c["method"] for c in calls if c["method"] == "session/new"] == []
         finally:
             await handoff.stop()
 

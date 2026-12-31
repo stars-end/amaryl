@@ -140,6 +140,17 @@ AGY_CHAIR_MAP_FILENAME = "agy-chair-map.json"
 AMARYL_AGY_ACP_ENV = "AMARYL_AGY_ACP"
 AMARYL_AGY_CHAIR_MAP_ENV = "AMARYL_AGY_CHAIR_MAP"
 AMARYL_STRATEGY_ACP_ENV = "AMARYL_STRATEGY_ACP"
+STRATEGY_ACP_ENV_ALLOWLIST = (
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TERM",
+    "TMPDIR",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "TZ",
+)
 
 _ACTIVE_TOOL_STATUSES = frozenset({"in_progress", "pending", "running", "streaming", "started", "queued"})
 _TERMINAL_TOOL_STATUSES = frozenset({
@@ -1134,6 +1145,8 @@ class AgyAcpManager:
         )
         self._sessions: dict[str, AgySessionRecord] = {}
         self._by_sid: dict[str, str] = {}
+        self._handoff_staging: dict[str, AgySessionRecord] = {}
+        self._handoff_staging_by_sid: dict[str, AgySessionRecord] = {}
         self._subscribers: dict[str, set[asyncio.Queue[tuple[str, dict[str, Any]] | None]]] = {}
         self._session_event_subscribers: set[asyncio.Queue[dict[str, Any] | None]] = set()
         self._closing = False
@@ -1227,6 +1240,8 @@ class AgyAcpManager:
         return lock
 
     def _discover_roster_targets(self) -> dict[str, Path]:
+        if self._strategy_scope:
+            return {}
         out: dict[str, Path] = {}
         roster = self.cfg.roster_path
         if roster is None or not roster.is_file():
@@ -1329,21 +1344,36 @@ class AgyAcpManager:
     def _acp_env(self) -> dict[str, str]:
         if not self._strategy_scope:
             return acp_launch_env(self.cfg)
-        # Isolated strategy scope: no execution authority, no gh shim, no chair map,
-        # and an isolated HOME/XDG tree so agy cannot see execution accounts/config.
-        env = self.cfg.agent_env()
-        env.pop(AMARYL_AGY_ACP_ENV, None)
-        env.pop(AMARYL_AGY_CHAIR_MAP_ENV, None)
-        shim = agy_gh_shim_dir()
-        parts = [
-            p
-            for p in env.get("PATH", "").split(os.pathsep)
-            if p and Path(p) != shim and not p.endswith("agy-bin")
-        ]
+        # Isolated strategy scope: build an allowlisted environment instead of inheriting
+        # the host/execution environment, so no execution authority, credentials, gh shim,
+        # chair map or account configuration can leak into the strategy ACP process.
+        env: dict[str, str] = {}
+        for key in STRATEGY_ACP_ENV_ALLOWLIST:
+            value = os.environ.get(key)
+            if value is not None and value != "":
+                env[key] = value
+        shim_dir = agy_gh_shim_dir()
+        try:
+            shim_resolved = shim_dir.expanduser().resolve()
+        except OSError:
+            shim_resolved = shim_dir
+        raw_path = os.environ.get("PATH", "")
+        parts: list[str] = []
+        for entry in raw_path.split(os.pathsep):
+            if not entry:
+                continue
+            entry_path = Path(entry)
+            if entry_path.name == "agy-bin":
+                continue
+            try:
+                resolved = entry_path.expanduser().resolve()
+            except OSError:
+                resolved = entry_path
+            if resolved == shim_resolved:
+                continue
+            parts.append(entry)
         if parts:
             env["PATH"] = os.pathsep.join(parts)
-        else:
-            env.pop("PATH", None)
         home = self._strategy_home or (self.cfg.state_dir.parent / "home")
         env["HOME"] = str(home)
         env["XDG_CONFIG_HOME"] = str(home / ".config")
@@ -2431,6 +2461,8 @@ class AgyAcpManager:
         command: list[str] | None = None,
     ) -> dict[str, Any]:
         """Capture recent conversation context from an inactive account via unmodified `agy acp`."""
+        if self._strategy_scope:
+            raise StrategyIsolationError("Strategy ACP scope cannot seed carryover from execution accounts.")
         clean_from = str(from_account_id or "").strip()
         if not self.cfg.agy_accounts:
             raise ValueError("No Antigravity accounts configured in [agy.accounts].")
@@ -2623,6 +2655,18 @@ class AgyAcpManager:
     async def _rpc_notify(self, method: str, params: dict[str, Any]) -> None:
         await self._write_json({"jsonrpc": "2.0", "method": method, "params": params})
 
+    def _record_for_sid(self, sid: str) -> AgySessionRecord | None:
+        """Resolve a session id to its record, including a staged handoff load."""
+        if not sid:
+            return None
+        staged = self._handoff_staging_by_sid.get(sid)
+        if staged is not None:
+            return staged
+        target_name = self._by_sid.get(sid)
+        if not target_name:
+            return None
+        return self._sessions.get(target_name)
+
     async def _handle_server_request(self, msg: dict[str, Any]) -> None:
         """Answer unexpected server-to-client requests so stdio never deadlocks."""
         req_id = msg.get("id")
@@ -2631,8 +2675,7 @@ class AgyAcpManager:
         if method == "session/request_permission":
             if isinstance(params, dict):
                 sid = str(params.get("sessionId") or "")
-                tname = self._by_sid.get(sid)
-                perm_rec = self._sessions.get(tname) if tname else None
+                perm_rec = self._record_for_sid(sid)
                 if perm_rec is not None and not perm_rec._replaying:
                     perm_rec._last_acp_activity_at = time.monotonic()
                     perm_rec._turn_reply_ready = False
@@ -2660,8 +2703,7 @@ class AgyAcpManager:
                     option_id = str(options[0].get("optionId") or "")
             if not self.cfg.agy_dangerously_skip_permissions and isinstance(params, dict):
                 sid = str(params.get("sessionId") or "")
-                tname = self._by_sid.get(sid)
-                rec = self._sessions.get(tname) if tname else None
+                rec = self._record_for_sid(sid)
                 if rec is not None:
                     perm_summary = self._permission_summary(rec, params)
                     self._emit_session_event(
@@ -3077,8 +3119,7 @@ class AgyAcpManager:
             if not isinstance(params, dict):
                 return
             sid = str(params.get("sessionId") or "")
-            target_name = self._by_sid.get(sid)
-            rec = self._sessions.get(target_name) if target_name else None
+            rec = self._record_for_sid(sid)
             if rec is not None and not rec._replaying and (rec.state == "working" or rec.active_turn_ids):
                 self._reconcile_stalled_turns(rec, reason=f"notification:{method}")
             return
@@ -3087,12 +3128,10 @@ class AgyAcpManager:
         if not isinstance(params, dict):
             return
         sid = str(params.get("sessionId") or "")
-        target_name = self._by_sid.get(sid)
-        if not target_name:
-            return
-        rec = self._sessions.get(target_name)
+        rec = self._record_for_sid(sid)
         if rec is None:
             return
+        target_name = rec.target_name
         upd = params.get("update")
         if not isinstance(upd, dict):
             return
@@ -3431,7 +3470,8 @@ class AgyAcpManager:
                 self._by_sid.pop(rec.session_id, None)
                 rec.session_id = ""
             if rec.session_id:
-                self._by_sid[rec.session_id] = rec.target_name
+                if self._sessions.get(rec.target_name) is rec:
+                    self._by_sid[rec.session_id] = rec.target_name
                 rec.messages = []
                 rec._replaying = True
                 try:
@@ -3568,8 +3608,10 @@ class AgyAcpManager:
     ) -> dict[str, Any]:
         """Register an imported Strategy handoff target and load it fail-closed.
 
-        Never calls session/new: a missing saved session raises StrategyHandoffLoadError
-        and leaves the record unloaded with an honest error.
+        Stages a fresh record and loads it before touching the live target map, so a
+        failed handoff can never overwrite or wipe an existing working target. Never
+        calls session/new: a missing saved session raises StrategyHandoffLoadError and
+        restores the previous record and session-id mapping.
         """
         if not self._strategy_scope:
             raise StrategyIsolationError(
@@ -3578,33 +3620,64 @@ class AgyAcpManager:
         clean_target = str(target_name or "").strip()
         if not TARGET_NAME_RE.fullmatch(clean_target):
             raise ValueError("Invalid target_name.")
-        rec = self._sessions.get(clean_target)
-        if rec is None:
-            rec = AgySessionRecord(
-                target_name=clean_target,
-                cwd=str(cwd),
-                label=label or _default_label(clean_target),
-                title=title,
-                adhoc=True,
-                session_id=str(session_id or "").strip(),
-                handoff=dict(handoff),
-            )
-            self._sessions[clean_target] = rec
-        else:
-            rec.cwd = str(cwd)
-            rec.label = label or rec.label or _default_label(clean_target)
-            rec.title = title or rec.title
-            rec.adhoc = True
-            rec.session_id = str(session_id or "").strip()
-            rec.handoff = dict(handoff)
-            rec.loaded = False
-            rec.loading = False
-            rec.messages = []
-        if rec.session_id:
-            self._by_sid[rec.session_id] = clean_target
-        await self._ensure_loaded(rec)
+        clean_sid = str(session_id or "").strip()
+        staged = AgySessionRecord(
+            target_name=clean_target,
+            cwd=str(cwd),
+            label=label or _default_label(clean_target),
+            title=title,
+            adhoc=True,
+            session_id=clean_sid,
+            handoff=dict(handoff),
+        )
+        previous_rec = self._sessions.get(clean_target)
+        previous_by_sid = dict(self._by_sid)
+        previous_staging = self._handoff_staging.get(clean_target)
+        previous_staging_by_sid = self._handoff_staging_by_sid.get(clean_sid) if clean_sid else None
+        self._handoff_staging[clean_target] = staged
+        if clean_sid:
+            self._handoff_staging_by_sid[clean_sid] = staged
+        try:
+            await self._ensure_loaded(staged)
+        except BaseException as exc:
+            if previous_staging is None:
+                self._handoff_staging.pop(clean_target, None)
+            else:
+                self._handoff_staging[clean_target] = previous_staging
+            if clean_sid:
+                if previous_staging_by_sid is None:
+                    self._handoff_staging_by_sid.pop(clean_sid, None)
+                else:
+                    self._handoff_staging_by_sid[clean_sid] = previous_staging_by_sid
+            if previous_rec is None:
+                self._sessions.pop(clean_target, None)
+            else:
+                self._sessions[clean_target] = previous_rec
+            self._by_sid.clear()
+            self._by_sid.update(previous_by_sid)
+            if isinstance(exc, StrategyHandoffLoadError):
+                raise
+            if isinstance(exc, Exception):
+                raise StrategyHandoffLoadError(
+                    f"Strategy handoff session {clean_sid or clean_target} could not be loaded: "
+                    f"{exc or type(exc).__name__}"
+                ) from exc
+            raise
+        self._handoff_staging.pop(clean_target, None)
+        if clean_sid:
+            self._handoff_staging_by_sid.pop(clean_sid, None)
+        if (
+            previous_rec is not None
+            and previous_rec.session_id
+            and previous_rec.session_id != staged.session_id
+            and self._by_sid.get(previous_rec.session_id) == clean_target
+        ):
+            self._by_sid.pop(previous_rec.session_id, None)
+        self._sessions[clean_target] = staged
+        if staged.session_id:
+            self._by_sid[staged.session_id] = clean_target
         await self._save_persisted_async()
-        return self._snapshot_for(rec)
+        return self._snapshot_for(staged)
 
     async def create_session(
         self,
@@ -3686,6 +3759,29 @@ class AgyAcpManager:
                 pass
             raise
 
+    async def list_saved_conversations_for_cwd(self, cwd: str) -> list[dict[str, Any]]:
+        """List native saved CLI conversations visible in this manager's isolated scope."""
+        clean_cwd = str(cwd or "").strip()
+        if not clean_cwd:
+            raise ValueError("Working directory is required to list saved conversations.")
+        if self.cfg.demo:
+            return []
+        await self._ensure_process()
+        res = await self._rpc_call("session/list", {"cwd": clean_cwd}, timeout=20.0)
+        sessions = res.get("sessions")
+        if not isinstance(sessions, list):
+            return []
+        return [
+            {
+                "sessionId": str(s.get("sessionId") or ""),
+                "cwd": str(s.get("cwd") or clean_cwd),
+                "title": str(s.get("title") or "(untitled)"),
+                "updatedAt": str(s.get("updatedAt") or ""),
+            }
+            for s in sessions
+            if isinstance(s, dict) and s.get("sessionId")
+        ][:50]
+
     async def list_saved_conversations(self, target_name: str) -> list[dict[str, Any]]:
         rec = self._sessions.get(target_name)
         if rec is None:
@@ -3699,21 +3795,7 @@ class AgyAcpManager:
                     "updatedAt": rec.updated_at,
                 }
             ]
-        await self._ensure_process()
-        res = await self._rpc_call("session/list", {"cwd": rec.cwd}, timeout=20.0)
-        sessions = res.get("sessions")
-        if not isinstance(sessions, list):
-            return []
-        return [
-            {
-                "sessionId": str(s.get("sessionId") or ""),
-                "cwd": str(s.get("cwd") or rec.cwd),
-                "title": str(s.get("title") or "(untitled)"),
-                "updatedAt": str(s.get("updatedAt") or ""),
-            }
-            for s in sessions
-            if isinstance(s, dict) and s.get("sessionId")
-        ][:50]
+        return await self.list_saved_conversations_for_cwd(rec.cwd)
 
     async def switch_conversation(self, target_name: str, session_id: str) -> dict[str, Any]:
         rec = self._sessions.get(target_name)

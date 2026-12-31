@@ -3,9 +3,9 @@
 A Strategy session must never share configuration, state, accounts, chair maps or
 turns with the live Execution ACP daemon. This module builds an isolated scope
 (dedicated config, state, home and workspace directories and a single private ACP
-account), transfers one disposable Antigravity App thread through the official
-one-time CLI import into that scope, and fails closed when the saved session is
-missing instead of silently creating a blank replacement chat.
+account), attaches a disposable Antigravity App thread after the user performs the
+native one-time App/CLI transfer into that scope, and fails closed when the saved
+session is missing instead of silently creating a blank replacement chat.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from .agy_acp import (
+    SESSION_ID_RE,
     AgyAcpManager,
     StrategyHandoffConflictError,
     StrategyHandoffLoadError,
@@ -38,6 +39,12 @@ IMPORTED_DESTINATION_LABEL = "Imported"
 NO_SYNC_NOTICE = (
     "This imported strategy session is a one-time copy. New turns stay in this "
     "isolated strategy scope and never sync back to the source Antigravity App thread."
+)
+NATIVE_TRANSFER_INSTRUCTION = (
+    "Amaryl cannot programmatically import an Antigravity App thread. In Antigravity "
+    "App or the agy CLI, run the native one-time transfer for this thread (for example "
+    "/resume and the Other tab) to produce a native CLI session id, then confirm this "
+    "handoff with that native CLI session id. The source App thread is left unchanged."
 )
 _SUPPORTED_HISTORY_ROLES = frozenset({"user", "assistant"})
 _TARGET_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+:agy$")
@@ -65,10 +72,6 @@ class StrategyScopePaths:
     def cli_app_data_dir(self) -> Path:
         return self.home_dir / ".gemini" / self.app_data_dir_name
 
-    @property
-    def cli_imports_dir(self) -> Path:
-        return self.cli_app_data_dir / "strategy-imports"
-
     def ensure(self) -> "StrategyScopePaths":
         for directory in (
             self.root,
@@ -77,7 +80,6 @@ class StrategyScopePaths:
             self.home_dir,
             self.run_dir,
             self.workspace_dir,
-            self.cli_imports_dir,
         ):
             directory.mkdir(parents=True, exist_ok=True)
             try:
@@ -108,6 +110,78 @@ def strategy_scope_paths(root: str | Path) -> StrategyScopePaths:
     )
 
 
+def _resolved(path: str | Path) -> Path:
+    return Path(path).expanduser().resolve()
+
+
+def _paths_overlap(a: Path, b: Path) -> bool:
+    return a == b or a in b.parents or b in a.parents
+
+
+def _roster_target_paths(cfg: BoardConfig) -> list[Path]:
+    roster = cfg.roster_path
+    if roster is None:
+        return []
+    try:
+        data = json.loads(Path(roster).expanduser().read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    leads = data.get("leads") if isinstance(data, dict) else None
+    if not isinstance(leads, list):
+        return []
+    home = Path.home()
+    out: list[Path] = []
+    for row in leads:
+        if not isinstance(row, dict):
+            continue
+        slug = str(row.get("slug") or row.get("lead") or "").strip()
+        repo = str(row.get("repo") or "").strip()
+        if not slug or not repo:
+            continue
+        candidate = Path(repo).expanduser() if repo.startswith(("/", "~")) else (home / repo)
+        out.append(candidate)
+    return out
+
+
+def _validate_strategy_scope_collisions(cfg: BoardConfig, paths: StrategyScopePaths) -> None:
+    """Refuse any Strategy scope path that collides with Execution state or workspaces."""
+    if _resolved(paths.state_dir) == _resolved(cfg.state_dir):
+        raise StrategyIsolationError(
+            f"Strategy scope state_dir collides with the Execution ACP state directory: {_resolved(paths.state_dir)}"
+        )
+    isolated_files = {
+        "sessions_file": (paths.sessions_file, cfg.resolved_agy_sessions_file),
+        "queue_db": (paths.queue_db, cfg.resolved_agy_queue_db),
+        "telemetry_file": (paths.telemetry_file, cfg.resolved_agy_turn_telemetry_file),
+        "control_socket": (paths.control_socket, cfg.resolved_agy_control_socket),
+        "chair_map_file": (paths.chair_map_file, agy_chair_map_path(cfg)),
+        "credential_file": (paths.config_dir / "board-token", cfg.credential_file),
+        "account_state_file": (paths.state_dir / "agy-account.json", cfg.agy_account_state_file),
+        "carryover_file": (paths.state_dir / "agy-carryover.json", cfg.agy_carryover_file),
+    }
+    for name, (isolated, execution) in isolated_files.items():
+        isolated_resolved = _resolved(isolated)
+        if isolated_resolved == _resolved(execution):
+            raise StrategyIsolationError(
+                f"Strategy scope {name} collides with the Execution ACP path: {isolated_resolved}"
+            )
+    if _resolved(paths.home_dir) == _resolved(Path.home()):
+        raise StrategyIsolationError(
+            f"Strategy scope home_dir must not resolve to the current user home: {_resolved(paths.home_dir)}"
+        )
+    workspace = _resolved(paths.workspace_dir)
+    execution_workspaces: list[Path] = []
+    execution_workspaces.extend(Path(p) for p in cfg.agy_targets.values())
+    execution_workspaces.extend(Path(p) for p in cfg.acp_trusted_roots)
+    execution_workspaces.extend(_roster_target_paths(cfg))
+    for root in execution_workspaces:
+        resolved_root = _resolved(root)
+        if _paths_overlap(workspace, resolved_root):
+            raise StrategyIsolationError(
+                f"Strategy scope workspace_dir overlaps an Execution workspace root: {workspace}"
+            )
+
+
 def isolated_strategy_config(
     cfg: BoardConfig,
     *,
@@ -115,31 +189,15 @@ def isolated_strategy_config(
 ) -> BoardConfig:
     """Clone ``cfg`` into an isolated Strategy ACP scope.
 
-    Refuses any scope path that collides with an Execution path, and forces
-    embedded mode with sandbox on, skip-permissions off, no settings file and a
-    single private account whose app-data-dir lives under the isolated HOME.
+    Validates every collision with Execution paths, accounts, roster and workspaces
+    before creating any directory, and forces embedded mode with sandbox on,
+    skip-permissions off, no settings file, no roster and a single private account
+    whose app-data-dir lives under the isolated home directory.
     """
     root = Path(scope_root).expanduser() if scope_root is not None else (cfg.state_dir / "strategy-agy")
-    paths = strategy_scope_paths(root).ensure()
-    execution_paths = {
-        "sessions_file": Path(cfg.resolved_agy_sessions_file).expanduser().resolve(),
-        "queue_db": Path(cfg.resolved_agy_queue_db).expanduser().resolve(),
-        "telemetry_file": Path(cfg.resolved_agy_turn_telemetry_file).expanduser().resolve(),
-        "control_socket": Path(cfg.resolved_agy_control_socket).expanduser().resolve(),
-        "chair_map_file": Path(agy_chair_map_path(cfg)).expanduser().resolve(),
-    }
-    isolated_paths = {
-        "sessions_file": paths.sessions_file,
-        "queue_db": paths.queue_db,
-        "telemetry_file": paths.telemetry_file,
-        "control_socket": paths.control_socket,
-        "chair_map_file": paths.chair_map_file,
-    }
-    for name, isolated in isolated_paths.items():
-        if isolated.resolve() == execution_paths[name]:
-            raise StrategyIsolationError(
-                f"Strategy scope {name} collides with the Execution ACP path: {isolated}"
-            )
+    paths = strategy_scope_paths(root)
+    _validate_strategy_scope_collisions(cfg, paths)
+    paths.ensure()
     accounts = {
         STRATEGY_ACCOUNT_ID: AgyAccountConfig(
             id=STRATEGY_ACCOUNT_ID,
@@ -152,6 +210,7 @@ def isolated_strategy_config(
         demo=False,
         state_dir=paths.state_dir,
         credential_file=paths.config_dir / "board-token",
+        roster_path=None,
         agy_enabled=True,
         agy_mode="embedded",
         agy_accounts=accounts,
@@ -264,84 +323,12 @@ def build_handoff_preview(
         "history": coverage,
         "no_sync_notice": NO_SYNC_NOTICE,
         "source_kept_intact": True,
-    }
-
-
-def _cli_session_id_for(handoff_key: str) -> str:
-    suffix = handoff_key[len(HANDOFF_KEY_PREFIX):] if handoff_key.startswith(HANDOFF_KEY_PREFIX) else handoff_key
-    return f"agy-import-{suffix}"
-
-
-def cli_import_path(scope: StrategyScopePaths, handoff_key: str) -> Path:
-    return scope.cli_imports_dir / f"{handoff_key}.json"
-
-
-def import_source_thread_to_cli(
-    scope: StrategyScopePaths,
-    source_thread: dict[str, Any],
-    *,
-    handoff_key: str,
-    source_host: str,
-    source_app: str,
-) -> dict[str, Any]:
-    """One-time App -> CLI import into the isolated CLI app-data-dir.
-
-    Writes the synthetic CLI-importable thread record used by the isolated ACP
-    server. Retries with the same handoff key are idempotent and never duplicate
-    or rewrite the imported record; the source App thread is never modified.
-    """
-    thread = _validate_source_thread(source_thread)
-    thread_id = str(thread.get("thread_id") or "").strip()
-    expected = handoff_key_for(
-        source_host=source_host,
-        source_app=source_app,
-        source_thread_id=thread_id,
-    )
-    if handoff_key != expected:
-        raise StrategyHandoffConflictError("Handoff key does not match the source thread identity")
-    scope.ensure()
-    path = cli_import_path(scope, handoff_key)
-    cli_session_id = _cli_session_id_for(handoff_key)
-    payload = {
-        "version": 1,
-        "handoff_key": handoff_key,
-        "cli_session_id": cli_session_id,
-        "source": {
-            "host": str(source_host).strip(),
-            "app": str(source_app).strip(),
-            "thread_id": thread_id,
-            "title": str(thread.get("title") or "").strip(),
+        "native_transfer": {
+            "programmatic_import": False,
+            "native_transfer_required": True,
+            "instruction": NATIVE_TRANSFER_INSTRUCTION,
         },
-        "title": str(thread.get("title") or "").strip(),
-        "messages": [
-            {"role": str(m.get("role") or "").strip().lower(), "text": str(m.get("text") or "")}
-            for m in thread.get("messages") or []
-            if isinstance(m, dict)
-            and str(m.get("role") or "").strip().lower() in _SUPPORTED_HISTORY_ROLES
-            and str(m.get("text") or "").strip()
-        ],
-        "imported_at": stamp_now(),
     }
-    if path.exists():
-        try:
-            existing = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            raise StrategyHandoffConflictError(f"Unreadable CLI import record: {path}") from exc
-        if (
-            not isinstance(existing, dict)
-            or existing.get("handoff_key") != handoff_key
-            or str((existing.get("source") or {}).get("thread_id") or "") != thread_id
-        ):
-            raise StrategyHandoffConflictError(
-                f"CLI import path already holds a different handoff: {path}"
-            )
-        return {
-            "path": path,
-            "cli_session_id": str(existing.get("cli_session_id") or cli_session_id),
-            "created": False,
-        }
-    _atomic_write_json_0600(path, payload)
-    return {"path": path, "cli_session_id": cli_session_id, "created": True}
 
 
 @dataclass
@@ -373,6 +360,10 @@ class StrategyHandoffStore:
         row = self._read()["handoffs"].get(handoff_key)
         return dict(row) if isinstance(row, dict) else None
 
+    def all(self) -> dict[str, dict[str, Any]]:
+        rows = self._read()["handoffs"]
+        return {str(key): dict(row) for key, row in rows.items() if isinstance(row, dict)}
+
     def upsert(self, handoff_key: str, record: dict[str, Any]) -> dict[str, Any]:
         data = self._read()
         existing = data["handoffs"].get(handoff_key)
@@ -383,6 +374,37 @@ class StrategyHandoffStore:
         data["handoffs"][handoff_key] = merged
         self._write(data)
         return dict(merged)
+
+
+def _handoff_fallback(
+    error: str,
+    *,
+    source_thread_id: str,
+    status: str = "failed",
+    retry_allowed: bool = True,
+    message: str = "",
+) -> dict[str, Any]:
+    return {
+        "status": status,
+        "error": error,
+        "programmatic_import": False,
+        "native_transfer_required": True,
+        "instruction": NATIVE_TRANSFER_INSTRUCTION,
+        "blank_session_created": False,
+        "source_kept_intact": True,
+        "source_thread_id": source_thread_id,
+        "retry_allowed": retry_allowed,
+        "message": message
+        or (
+            "The native CLI session could not be loaded in the isolated strategy scope. "
+            "The source thread remains unchanged and no blank replacement chat was created."
+        ),
+    }
+
+
+def _handoff_label(title: str) -> str:
+    clean = str(title or "").strip()
+    return f"{IMPORTED_DESTINATION_LABEL} · {clean}" if clean else IMPORTED_DESTINATION_LABEL
 
 
 class StrategyAgyHandoff:
@@ -396,7 +418,8 @@ class StrategyAgyHandoff:
         command: list[str] | None = None,
     ) -> None:
         root = scope_root if scope_root is not None else (cfg.state_dir / "strategy-agy")
-        self.scope = strategy_scope_paths(root).ensure()
+        self.scope = strategy_scope_paths(root)
+        # Validate all collisions before creating any scope directory.
         self.cfg = isolated_strategy_config(cfg, scope_root=self.scope.root)
         self.manager = AgyAcpManager(
             self.cfg,
@@ -428,74 +451,284 @@ class StrategyAgyHandoff:
             destination_target=destination_target,
         )
 
+    def _assert_target_available_for_handoff(self, target: str, handoff_key: str) -> None:
+        rec = self.manager._sessions.get(target)
+        if rec is not None:
+            existing_key = str((rec.handoff or {}).get("handoff_key") or "")
+            if existing_key != handoff_key:
+                raise StrategyHandoffConflictError(
+                    f"Strategy target {target} is already bound to a different handoff."
+                )
+        for other_key, row in self.store.all().items():
+            if other_key == handoff_key:
+                continue
+            if str(row.get("target_name") or "") == target:
+                raise StrategyHandoffConflictError(
+                    f"Strategy target {target} is already owned by another handoff."
+                )
+
+    def _record_failed_handoff(
+        self,
+        handoff_key: str,
+        *,
+        preview: dict[str, Any],
+        target: str,
+        native_session_id: str,
+        handoff: dict[str, Any],
+        error: str,
+        fallback: dict[str, Any],
+    ) -> None:
+        self.store.upsert(
+            handoff_key,
+            {
+                "status": "failed",
+                "target_name": target,
+                "session_id": native_session_id,
+                "native_session_id": native_session_id,
+                "error": error,
+                "fallback": fallback,
+                "preview": preview,
+                "handoff": handoff,
+            },
+        )
+
+    def _handoff_for_reattach(
+        self,
+        target: str,
+        handoff_key: str,
+        existing: dict[str, Any],
+    ) -> dict[str, Any]:
+        stored = existing.get("handoff") if isinstance(existing.get("handoff"), dict) else {}
+        handoff = dict(stored)
+        persisted = self.manager._load_persisted().get(target)
+        if isinstance(persisted, dict):
+            persisted_handoff = persisted.get("handoff")
+            if isinstance(persisted_handoff, dict):
+                for key, value in persisted_handoff.items():
+                    if value not in (None, "", [], {}):
+                        handoff[key] = value
+        handoff["handoff_key"] = handoff_key
+        return handoff
+
+    async def _confirm_existing_imported(
+        self,
+        preview: dict[str, Any],
+        existing: dict[str, Any],
+        *,
+        handoff_key: str,
+        thread: dict[str, Any],
+        source_thread_id: str,
+    ) -> dict[str, Any]:
+        target = str(existing.get("target_name") or "").strip()
+        if not target or not _TARGET_NAME_RE.fullmatch(target):
+            error = "Stored strategy handoff has an invalid target name."
+            fallback = _handoff_fallback(error, source_thread_id=source_thread_id)
+            raise StrategyHandoffLoadError(error, fallback=fallback)
+        self._assert_target_available_for_handoff(target, handoff_key)
+        rec = self.manager._sessions.get(target)
+        if rec is None:
+            stored_sid = str(existing.get("session_id") or "").strip()
+            persisted = self.manager._load_persisted().get(target)
+            if not stored_sid and isinstance(persisted, dict):
+                stored_sid = str(persisted.get("session_id") or "").strip()
+            stored_handoff = self._handoff_for_reattach(target, handoff_key, existing)
+            if not stored_sid:
+                stored_sid = str(stored_handoff.get("native_session_id") or "").strip()
+            if not stored_sid or not stored_handoff:
+                error = "Stored strategy handoff has no saved native CLI session to re-attach."
+                fallback = _handoff_fallback(
+                    error,
+                    source_thread_id=source_thread_id,
+                    retry_allowed=False,
+                )
+                raise StrategyHandoffLoadError(error, fallback=fallback)
+            source_info = stored_handoff.get("source") if isinstance(stored_handoff.get("source"), dict) else {}
+            title = str(source_info.get("title") or "").strip()
+            if not title:
+                preview_source = preview.get("source") if isinstance(preview.get("source"), dict) else {}
+                title = str(preview_source.get("title") or "").strip()
+            try:
+                snapshot = await self.manager.attach_handoff_session(
+                    target,
+                    cwd=str(self.scope.workspace_dir),
+                    session_id=stored_sid,
+                    handoff=stored_handoff,
+                    label=_handoff_label(title),
+                    title=title,
+                )
+            except StrategyHandoffLoadError as exc:
+                fallback = _handoff_fallback(str(exc), source_thread_id=source_thread_id)
+                self.store.upsert(
+                    handoff_key,
+                    {
+                        "status": "imported",
+                        "target_name": target,
+                        "session_id": stored_sid,
+                        "handoff": stored_handoff,
+                        "error": str(exc),
+                        "fallback": fallback,
+                    },
+                )
+                raise StrategyHandoffLoadError(str(exc), fallback=fallback) from exc
+            rec = self.manager._sessions.get(target)
+            if rec is None:
+                error = "Strategy handoff re-attach did not produce a session record."
+                fallback = _handoff_fallback(error, source_thread_id=source_thread_id)
+                raise StrategyHandoffLoadError(error, fallback=fallback)
+        else:
+            if not rec.loaded:
+                try:
+                    await self.manager._ensure_loaded(rec)
+                except StrategyHandoffLoadError as exc:
+                    fallback = _handoff_fallback(str(exc), source_thread_id=source_thread_id)
+                    self.store.upsert(
+                        handoff_key,
+                        {
+                            "status": "imported",
+                            "target_name": target,
+                            "session_id": rec.session_id,
+                            "handoff": dict(rec.handoff or existing.get("handoff") or {}),
+                            "error": str(exc),
+                            "fallback": fallback,
+                        },
+                    )
+                    raise StrategyHandoffLoadError(str(exc), fallback=fallback) from exc
+            await self.manager._save_persisted_async()
+            snapshot = self.manager._snapshot_for(rec)
+        handoff = dict(rec.handoff or {})
+        updated = self.store.upsert(
+            handoff_key,
+            {
+                "status": "imported",
+                "target_name": target,
+                "session_id": rec.session_id,
+                "native_session_id": str(
+                    handoff.get("native_session_id") or existing.get("native_session_id") or rec.session_id
+                ),
+                "handoff": handoff,
+                "snapshot": snapshot,
+                "error": "",
+                "fallback": {},
+            },
+        )
+        return {
+            "ok": True,
+            "deduped": True,
+            "handoff_key": handoff_key,
+            "target_name": target,
+            "session_id": rec.session_id,
+            "preview": preview,
+            "handoff": handoff,
+            "snapshot": snapshot,
+            "record": updated,
+        }
+
     async def confirm(
         self,
         preview: dict[str, Any],
         *,
         source_thread: dict[str, Any],
         target_name: str = "",
+        native_session_id: str = "",
     ) -> dict[str, Any]:
-        """Perform (or idempotently re-attach) the confirmed one-time handoff."""
+        """Attach (or idempotently re-attach) the confirmed one-time handoff."""
         if not isinstance(preview, dict) or preview.get("confirmation_required") is not True:
             raise ValueError("A confirmed pre-confirmation preview is required for handoff")
         thread = _validate_source_thread(source_thread)
         source = preview.get("source") if isinstance(preview.get("source"), dict) else {}
         source_host = str(source.get("host") or "")
         source_app = str(source.get("app") or "")
+        source_thread_id = str(thread.get("thread_id") or "")
         expected_key = handoff_key_for(
             source_host=source_host,
             source_app=source_app,
-            source_thread_id=str(thread.get("thread_id") or ""),
+            source_thread_id=source_thread_id,
         )
         handoff_key = str(preview.get("handoff_key") or "")
         if handoff_key != expected_key:
             raise StrategyHandoffConflictError("Preview handoff key does not match the source thread")
-        if str(source.get("thread_id") or "") != str(thread.get("thread_id") or ""):
+        if str(source.get("thread_id") or "") != source_thread_id:
             raise StrategyHandoffConflictError("Preview source thread does not match the source thread")
 
         existing = self.store.get(handoff_key)
         if existing is not None and existing.get("status") == "imported":
-            target = str(existing.get("target_name") or "")
-            rec = self.manager._sessions.get(target) if target else None
-            if rec is not None:
-                if not rec.loaded:
-                    await self.manager._ensure_loaded(rec)
-                await self.manager._save_persisted_async()
-                snapshot = self.manager._snapshot_for(rec)
-                updated = self.store.upsert(
-                    handoff_key,
-                    {
-                        "status": "imported",
-                        "target_name": target,
-                        "session_id": rec.session_id,
-                        "handoff": dict(rec.handoff or {}),
-                        "snapshot": snapshot,
-                    },
-                )
-                return {
-                    "ok": True,
-                    "deduped": True,
-                    "handoff_key": handoff_key,
-                    "target_name": target,
-                    "session_id": rec.session_id,
-                    "preview": preview,
-                    "handoff": dict(rec.handoff or {}),
-                    "snapshot": snapshot,
-                    "record": updated,
-                }
+            return await self._confirm_existing_imported(
+                preview,
+                existing,
+                handoff_key=handoff_key,
+                thread=thread,
+                source_thread_id=source_thread_id,
+            )
 
         destination = preview.get("destination") if isinstance(preview.get("destination"), dict) else {}
         target = str(target_name or destination.get("target_name") or "").strip() or f"strategy-{handoff_key[-8:]}:agy"
         if not _TARGET_NAME_RE.fullmatch(target):
             raise ValueError(f"Invalid strategy handoff target name: {target}")
+        self._assert_target_available_for_handoff(target, handoff_key)
+
+        clean_native_sid = str(native_session_id or "").strip()
+        if not clean_native_sid:
+            error = "A native CLI session id from the Antigravity App/CLI transfer is required."
+            fallback = _handoff_fallback(
+                error,
+                status="unsupported",
+                source_thread_id=source_thread_id,
+                message=(
+                    "Amaryl does not import Antigravity App threads programmatically. "
+                    "Perform the native transfer first and supply the resulting native CLI session id; "
+                    "the source thread remains unchanged and no blank replacement chat was created."
+                ),
+            )
+            raise StrategyHandoffLoadError(error, fallback=fallback)
+
+        if not SESSION_ID_RE.fullmatch(clean_native_sid):
+            error = f"Invalid native CLI session id: {clean_native_sid}"
+            fallback = _handoff_fallback(error, source_thread_id=source_thread_id)
+            self._record_failed_handoff(
+                handoff_key,
+                preview=preview,
+                target=target,
+                native_session_id=clean_native_sid,
+                handoff={"handoff_key": handoff_key, "source": dict(source)},
+                error=error,
+                fallback=fallback,
+            )
+            raise StrategyHandoffLoadError(error, fallback=fallback)
+
+        try:
+            saved = await self.manager.list_saved_conversations_for_cwd(str(self.scope.workspace_dir))
+        except Exception as exc:
+            error = f"Could not list saved native CLI sessions in the isolated strategy scope: {exc}"
+            fallback = _handoff_fallback(error, source_thread_id=source_thread_id)
+            self._record_failed_handoff(
+                handoff_key,
+                preview=preview,
+                target=target,
+                native_session_id=clean_native_sid,
+                handoff={"handoff_key": handoff_key, "source": dict(source)},
+                error=error,
+                fallback=fallback,
+            )
+            raise StrategyHandoffLoadError(error, fallback=fallback) from exc
+        saved_ids = {str(row.get("sessionId") or "") for row in saved}
+        if clean_native_sid not in saved_ids:
+            error = (
+                f"Native CLI session {clean_native_sid} was not found in the isolated strategy scope. "
+                "Perform the native App/CLI transfer first; no blank replacement chat was created."
+            )
+            fallback = _handoff_fallback(error, source_thread_id=source_thread_id)
+            self._record_failed_handoff(
+                handoff_key,
+                preview=preview,
+                target=target,
+                native_session_id=clean_native_sid,
+                handoff={"handoff_key": handoff_key, "source": dict(source)},
+                error=error,
+                fallback=fallback,
+            )
+            raise StrategyHandoffLoadError(error, fallback=fallback)
+
         title = str(thread.get("title") or "").strip()
-        imported = import_source_thread_to_cli(
-            self.scope,
-            thread,
-            handoff_key=handoff_key,
-            source_host=source_host,
-            source_app=source_app,
-        )
         handoff = {
             "handoff_key": handoff_key,
             "imported": True,
@@ -510,6 +743,9 @@ class StrategyAgyHandoff:
             "no_sync_notice": NO_SYNC_NOTICE,
             "source_kept_intact": True,
             "fail_closed": True,
+            "native_session_id": clean_native_sid,
+            "programmatic_import": False,
+            "native_transfer_required": True,
             "responding_client": "",
             "responding_model": "",
             "turns": 0,
@@ -520,46 +756,36 @@ class StrategyAgyHandoff:
             {
                 "status": "pending",
                 "target_name": target,
-                "session_id": imported["cli_session_id"],
+                "session_id": clean_native_sid,
+                "native_session_id": clean_native_sid,
                 "preview": preview,
                 "handoff": handoff,
-                "cli_import_path": str(imported["path"]),
-                "cli_import_created": bool(imported["created"]),
+                "error": "",
+                "fallback": {},
             },
         )
         try:
             snapshot = await self.manager.attach_handoff_session(
                 target,
                 cwd=str(self.scope.workspace_dir),
-                session_id=imported["cli_session_id"],
+                session_id=clean_native_sid,
                 handoff=handoff,
-                label=f"{IMPORTED_DESTINATION_LABEL} · {title}" if title else IMPORTED_DESTINATION_LABEL,
+                label=_handoff_label(title),
                 title=title,
             )
         except StrategyHandoffLoadError as exc:
-            fallback = {
-                "status": "failed",
-                "error": str(exc),
-                "blank_session_created": False,
-                "source_kept_intact": True,
-                "source_thread_id": str(thread.get("thread_id") or ""),
-                "retry_allowed": True,
-                "message": (
-                    "The one-time CLI import could not be loaded in the isolated strategy scope. "
-                    "The source thread remains unchanged and no blank replacement chat was created."
-                ),
-            }
+            fallback = _handoff_fallback(str(exc), source_thread_id=source_thread_id)
             self.store.upsert(
                 handoff_key,
                 {
                     "status": "failed",
                     "target_name": target,
-                    "session_id": imported["cli_session_id"],
+                    "session_id": clean_native_sid,
+                    "native_session_id": clean_native_sid,
                     "error": str(exc),
                     "fallback": fallback,
                     "preview": preview,
                     "handoff": handoff,
-                    "cli_import_path": str(imported["path"]),
                 },
             )
             raise StrategyHandoffLoadError(str(exc), fallback=fallback) from exc
@@ -569,11 +795,13 @@ class StrategyAgyHandoff:
             {
                 "status": "imported",
                 "target_name": target,
-                "session_id": snapshot.get("session_id") or imported["cli_session_id"],
+                "session_id": snapshot.get("session_id") or clean_native_sid,
+                "native_session_id": clean_native_sid,
                 "preview": preview,
                 "handoff": dict(snapshot.get("handoff") or handoff),
-                "cli_import_path": str(imported["path"]),
                 "snapshot": snapshot,
+                "error": "",
+                "fallback": {},
             },
         )
         return {
