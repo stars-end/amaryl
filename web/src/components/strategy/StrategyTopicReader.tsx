@@ -11,6 +11,7 @@ import {
   strategySourcesDetails,
   strategyTakeLabel,
   type StrategyCaptureView,
+  type StrategyDecisionView,
   type StrategyForumView,
   type StrategySynthesisView,
   type StrategyTopicView,
@@ -47,6 +48,42 @@ function joinParts(parts: Array<string | null | undefined>): string {
   return parts.filter((part) => !!part && String(part).trim().length > 0).join(' · ')
 }
 
+function plainItems(items: readonly string[]): string[] {
+  return items.map((item) => strategyPlainText(item)).filter(Boolean)
+}
+
+function decisionRawFields(decision: StrategyDecisionView): string[] {
+  return Array.from(
+    new Set(
+      [
+        decision.id,
+        decision.title,
+        decision.summary,
+        decision.statusLabel,
+        decision.sourceLabel,
+        decision.sourceHref,
+        decision.sourceVersion,
+        ...decision.domains,
+      ].filter((value) => value.trim().length > 0),
+    ),
+  )
+}
+
+function DecisionSourcesDetails({ decision, testId }: { decision: StrategyDecisionView; testId: string }) {
+  const fields = decisionRawFields(decision)
+  if (!fields.length) return null
+  return (
+    <details data-testid={testId} className="mt-1 min-w-0 text-[11px] text-muted-foreground">
+      <summary className="cursor-pointer select-none font-medium">Sources &amp; details</summary>
+      <ul className="mt-1 flex min-w-0 flex-col gap-0.5 break-all">
+        {fields.map((item, index) => (
+          <li key={`${testId}-${index}`}>{item}</li>
+        ))}
+      </ul>
+    </details>
+  )
+}
+
 function SynthesisCard({
   synthesis,
   title,
@@ -56,10 +93,30 @@ function SynthesisCard({
   title: string
   testId: string
 }) {
+  const visibleEvidence = plainItems(synthesis.evidence)
+  const visibleOpenQuestions = plainItems(synthesis.openQuestions)
+  const visibleUncertainties = plainItems(synthesis.uncertainties)
+  const visibleImplications = plainItems(synthesis.implications)
+  const visibleText = strategyPlainText(synthesis.text) || strategyPlainExcerpt(synthesis.text) || 'Synthesis recorded.'
+  const visibleWarning = strategyPlainText(synthesis.warning)
+  const role = strategyPlainText(synthesis.role)
+  const actor = strategyPlainText(synthesis.actor)
+  const model = strategyPlainText(synthesis.model)
+  const at = strategyPlainText(synthesis.at)
+  const coverage = strategyPlainText(synthesis.coverage)
+  const details = strategySourcesDetails(
+    synthesis.summary,
+    synthesis.text,
+    synthesis.evidence,
+    synthesis.openQuestions,
+    synthesis.uncertainties,
+    synthesis.implications,
+    synthesis.warning,
+  )
   return (
     <article
       data-testid={testId}
-      data-synthesis-key={synthesis.key || undefined}
+      data-synthesis-key={strategyPlainText(synthesis.key) || undefined}
       data-provenance={synthesis.provenance.provenance}
       className="min-w-0 rounded-lg border border-border bg-card p-3"
     >
@@ -71,51 +128,46 @@ function SynthesisCard({
           {synthesis.revision != null && synthesis.revision !== synthesis.commentRevision ? ` · v${synthesis.revision}` : ''}
         </span>
       </header>
-      <p className="break-words text-[12px] text-foreground">
-        {strategyPlainText(synthesis.text) || strategyPlainExcerpt(synthesis.text) || 'Synthesis recorded.'}
-      </p>
-      {(() => {
-        const details = strategySourcesDetails(synthesis.text, synthesis.evidence)
-        return details.length ? (
-          <details data-testid={`${testId}-sources`} className="mt-1 text-[11px] text-muted-foreground">
-            <summary className="cursor-pointer select-none font-medium">Sources &amp; details</summary>
-            <ul className="mt-1 flex flex-col gap-0.5 break-all">
-              {details.map((item, index) => (
-                <li key={`${testId}-src-${index}`}>{item}</li>
-              ))}
-            </ul>
-          </details>
-        ) : null
-      })()}
+      <p className="break-words text-[12px] text-foreground">{visibleText}</p>
+      {details.length ? (
+        <details data-testid={`${testId}-sources`} className="mt-1 text-[11px] text-muted-foreground">
+          <summary className="cursor-pointer select-none font-medium">Sources &amp; details</summary>
+          <ul className="mt-1 flex flex-col gap-0.5 break-all">
+            {details.map((item, index) => (
+              <li key={`${testId}-src-${index}`}>{item}</li>
+            ))}
+          </ul>
+        </details>
+      ) : null}
       <dl className="mt-2 grid gap-1 text-[11px] text-muted-foreground sm:grid-cols-2">
-        {synthesis.role ? (
+        {role ? (
           <div>
             <dt className="inline font-medium text-foreground">Role: </dt>
-            <dd className="inline break-words">{synthesis.role}</dd>
+            <dd className="inline break-words">{role}</dd>
           </div>
         ) : null}
-        {synthesis.actor ? (
+        {actor ? (
           <div>
             <dt className="inline font-medium text-foreground">Author: </dt>
-            <dd className="inline break-words">{synthesis.actor}</dd>
+            <dd className="inline break-words">{actor}</dd>
           </div>
         ) : null}
-        {synthesis.model ? (
+        {model ? (
           <div>
             <dt className="inline font-medium text-foreground">Model: </dt>
-            <dd className="inline break-words">{synthesis.model}</dd>
+            <dd className="inline break-words">{model}</dd>
           </div>
         ) : null}
-        {synthesis.at ? (
+        {at ? (
           <div>
             <dt className="inline font-medium text-foreground">At: </dt>
-            <dd className="inline break-words">{synthesis.at}</dd>
+            <dd className="inline break-words">{at}</dd>
           </div>
         ) : null}
-        {synthesis.coverage ? (
+        {coverage ? (
           <div>
             <dt className="inline font-medium text-foreground">Coverage: </dt>
-            <dd className="inline break-words">{synthesis.coverage}</dd>
+            <dd className="inline break-words">{coverage}</dd>
           </div>
         ) : null}
         {synthesis.through != null ? (
@@ -128,52 +180,60 @@ function SynthesisCard({
       {synthesis.evidence.length ? (
         <div className="mt-2">
           <h4 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Evidence</h4>
-          <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-foreground">
-            {synthesis.evidence.map((item, index) => (
-              <li key={`${testId}-e-${index}`} className="break-words">
-                {item}
-              </li>
-            ))}
-          </ul>
+          {visibleEvidence.length ? (
+            <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-foreground">
+              {visibleEvidence.map((item, index) => (
+                <li key={`${testId}-e-${index}`} className="break-words">
+                  {item}
+                </li>
+              ))}
+            </ul>
+          ) : null}
         </div>
       ) : null}
       {synthesis.openQuestions.length ? (
         <div className="mt-2">
           <h4 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Open questions</h4>
-          <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-foreground">
-            {synthesis.openQuestions.map((item, index) => (
-              <li key={`${testId}-q-${index}`} className="break-words">
-                {item}
-              </li>
-            ))}
-          </ul>
+          {visibleOpenQuestions.length ? (
+            <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-foreground">
+              {visibleOpenQuestions.map((item, index) => (
+                <li key={`${testId}-q-${index}`} className="break-words">
+                  {item}
+                </li>
+              ))}
+            </ul>
+          ) : null}
         </div>
       ) : null}
       {synthesis.uncertainties.length ? (
         <div className="mt-2">
           <h4 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Uncertainties</h4>
-          <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-foreground">
-            {synthesis.uncertainties.map((item, index) => (
-              <li key={`${testId}-u-${index}`} className="break-words">
-                {item}
-              </li>
-            ))}
-          </ul>
+          {visibleUncertainties.length ? (
+            <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-foreground">
+              {visibleUncertainties.map((item, index) => (
+                <li key={`${testId}-u-${index}`} className="break-words">
+                  {item}
+                </li>
+              ))}
+            </ul>
+          ) : null}
         </div>
       ) : null}
       {synthesis.implications.length ? (
         <div className="mt-2">
           <h4 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Implications</h4>
-          <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-foreground">
-            {synthesis.implications.map((item, index) => (
-              <li key={`${testId}-i-${index}`} className="break-words">
-                {item}
-              </li>
-            ))}
-          </ul>
+          {visibleImplications.length ? (
+            <ul className="list-disc space-y-0.5 pl-4 text-[11px] text-foreground">
+              {visibleImplications.map((item, index) => (
+                <li key={`${testId}-i-${index}`} className="break-words">
+                  {item}
+                </li>
+              ))}
+            </ul>
+          ) : null}
         </div>
       ) : null}
-      {synthesis.warning ? <p className="mt-2 text-[11px] text-muted-foreground">{synthesis.warning}</p> : null}
+      {visibleWarning ? <p className="mt-2 text-[11px] text-muted-foreground">{visibleWarning}</p> : null}
       {synthesis.legacy ? <p className="mt-1 text-[11px] text-muted-foreground">Legacy entry · kept separate from current attribution.</p> : null}
       {synthesis.attributionMissing ? (
         <p className="mt-1 text-[11px] text-muted-foreground">Attribution missing · authorship is not inferred.</p>
@@ -184,16 +244,24 @@ function SynthesisCard({
 }
 
 function ContributionCard({ capture, testId }: { capture: StrategyCaptureView; testId: string }) {
+  const identity = strategyPlainText(captureIdentityLabel(capture)) || 'Unattributed'
+  const visibleText = strategyPlainText(capture.text) || strategyPlainExcerpt(capture.text)
+  const visibleRoundKey = strategyPlainText(capture.roundKey)
+  const visibleEvidence = plainItems(capture.evidence)
+  const visibleOpenQuestion = strategyPlainText(capture.openQuestion)
+  const visibleUncertainty = strategyPlainText(capture.uncertainty)
+  const visibleWarning = strategyPlainText(capture.warning)
+  const at = strategyPlainText(capture.at)
   const attribution = joinParts([
-    capture.role ? `role ${capture.role}` : '',
-    capture.actor ? `author ${capture.actor}` : '',
-    capture.model ? `model ${capture.model}` : '',
-    capture.client ? `client ${capture.client}` : '',
+    capture.role ? `role ${strategyPlainText(capture.role)}` : '',
+    capture.actor ? `author ${strategyPlainText(capture.actor)}` : '',
+    capture.model ? `model ${strategyPlainText(capture.model)}` : '',
+    capture.client ? `client ${strategyPlainText(capture.client)}` : '',
   ])
   return (
     <article
       data-testid={testId}
-      data-capture-key={capture.key || undefined}
+      data-capture-key={strategyPlainText(capture.key) || undefined}
       data-role={capture.role || undefined}
       data-take={capture.take}
       data-provenance={capture.provenance.provenance}
@@ -202,7 +270,7 @@ function ContributionCard({ capture, testId }: { capture: StrategyCaptureView; t
     >
       <header className="mb-1 flex flex-wrap items-baseline justify-between gap-1.5">
         <div className="flex min-w-0 flex-wrap items-baseline gap-1.5">
-          <span className="text-[12px] font-medium text-foreground">{captureIdentityLabel(capture)}</span>
+          <span className="text-[12px] font-medium text-foreground">{identity}</span>
           <span className="rounded-sm border border-border bg-card px-1.5 py-0.5 text-[10px] text-muted-foreground">
             {capture.positionLabel}
           </span>
@@ -215,26 +283,28 @@ function ContributionCard({ capture, testId }: { capture: StrategyCaptureView; t
         </div>
         <span className="text-[10px] text-muted-foreground">
           {capture.commentRevision != null ? `revision ${capture.commentRevision}` : ''}
-          {capture.at ? `${capture.commentRevision != null ? ' · ' : ''}${capture.at}` : ''}
+          {at ? `${capture.commentRevision != null ? ' · ' : ''}${at}` : ''}
         </span>
       </header>
-      <p className="break-words text-[12px] text-foreground">{capture.text}</p>
+      {visibleText ? <p className="break-words text-[12px] text-foreground">{visibleText}</p> : null}
       {attribution ? <p className="mt-1 break-words text-[11px] text-muted-foreground">{attribution}</p> : null}
-      {capture.roundKey ? (
-        <p className="mt-1 text-[11px] text-muted-foreground">Round marker: {capture.roundKey} (coordination receipt, not a vote)</p>
+      {visibleRoundKey ? (
+        <p className="mt-1 text-[11px] text-muted-foreground">Round marker: {visibleRoundKey} (coordination receipt, not a vote)</p>
       ) : null}
       {capture.evidence.length ? (
-        <ul className="mt-1.5 list-disc space-y-0.5 pl-4 text-[11px] text-foreground">
-          {capture.evidence.map((item, index) => (
-            <li key={`${testId}-e-${index}`} className="break-words">
-              {item}
-            </li>
-          ))}
-        </ul>
+        visibleEvidence.length ? (
+          <ul className="mt-1.5 list-disc space-y-0.5 pl-4 text-[11px] text-foreground">
+            {visibleEvidence.map((item, index) => (
+              <li key={`${testId}-e-${index}`} className="break-words">
+                {item}
+              </li>
+            ))}
+          </ul>
+        ) : null
       ) : null}
-      {capture.openQuestion ? <p className="mt-1 text-[11px] text-muted-foreground">Open question: {capture.openQuestion}</p> : null}
-      {capture.uncertainty ? <p className="mt-1 text-[11px] text-muted-foreground">Uncertainty: {capture.uncertainty}</p> : null}
-      {capture.warning ? <p className="mt-1 text-[11px] text-muted-foreground">{capture.warning}</p> : null}
+      {visibleOpenQuestion ? <p className="mt-1 text-[11px] text-muted-foreground">Open question: {visibleOpenQuestion}</p> : null}
+      {visibleUncertainty ? <p className="mt-1 text-[11px] text-muted-foreground">Uncertainty: {visibleUncertainty}</p> : null}
+      {visibleWarning ? <p className="mt-1 text-[11px] text-muted-foreground">{visibleWarning}</p> : null}
       {capture.legacy ? <p className="mt-1 text-[11px] text-muted-foreground">Legacy entry.</p> : null}
       {capture.attributionMissing ? (
         <p className="mt-1 text-[11px] text-muted-foreground">Attribution missing · not treated as agreement.</p>
@@ -292,6 +362,173 @@ function ForumReadback({ forum }: { forum: StrategyForumView }) {
   const checkpoint = forum.explicitCheckpoint
   const changesHeading = checkpoint != null ? `Changes since checkpoint ${checkpoint}` : 'Recent changes'
   const showChanges = forum.hasChangesSinceCheckpoint || checkpoint != null
+  const visibleOriginalQuestion = strategyPlainText(forum.originalQuestion)
+  const visibleRevisions = plainItems(forum.revisionsSinceCheckpoint)
+  const visibleCallsForEvidence = plainItems(forum.callsForEvidence)
+  const visibleMissingRoles = plainItems(forum.missingRoles)
+  const visibleMissingSlots = plainItems(forum.missingSlots)
+  const visibleCapturesSinceCheckpoint = forum.capturesSinceCheckpoint.map((capture) => ({
+    key: capture.key,
+    identity: strategyPlainText(captureIdentityLabel(capture)) || 'Unattributed',
+    takeLabel: capture.takeLabel,
+    provenanceLabel: capture.provenance.label,
+    positionLabel: capture.positionLabel,
+    summary: strategyPlainText(capture.summary),
+  }))
+  const visibleSynthesesSinceCheckpoint = forum.synthesesSinceCheckpoint.map((entry) => ({
+    key: entry.key,
+    summary: strategyPlainText(entry.summary) || strategyPlainText(entry.warning),
+  }))
+  const visibleLateCorrections = forum.lateCorrections.map((item) => ({
+    key: item.key,
+    source: strategyPlainText(item.source),
+    role: strategyPlainText(item.role),
+    text: strategyPlainText(item.text),
+    reason: strategyPlainText(item.reason),
+  }))
+  const visibleDissent = forum.dissent.map((item) => ({
+    positionLabel: item.positionLabel,
+    identity: strategyPlainText([item.display, item.role, item.actor].filter(Boolean).join(' / ')),
+    takeLabel: item.takeLabel,
+    text: strategyPlainText(item.text),
+  }))
+  const visibleObligations = forum.unansweredObligations.map((obligation) => ({
+    key: `${obligation.owner || obligation.role || obligation.participant || obligation.slot || 'unassigned'}-${obligation.topic || obligation.topicAlias || ''}`,
+    owner: strategyPlainText(obligation.owner || obligation.role || obligation.participant || obligation.slot) || 'Unassigned role',
+    topic: strategyPlainText(obligation.topic || obligation.topicAlias),
+    kind: strategyPlainText(obligation.kind || obligation.state || obligation.status),
+    text: strategyPlainText(obligation.text || obligation.summary || obligation.question) || 'Reply outstanding',
+    deadline: strategyPlainText(obligation.deadline),
+  }))
+  const visibleRoleStates = forum.roleStates.map((role, index) => ({
+    key: `${role.role || role.identity || 'role'}-${index}`,
+    identity: strategyPlainText(role.identity || role.role) || 'Role',
+    state: strategyPlainText(role.state),
+    owedReply: role.owedReply || role.outstanding,
+    joinedNoAnswer: role.joinedNoAnswer,
+    membershipText: strategyPlainText(role.membershipText),
+  }))
+  const visibleAuthorityRefs = forum.authorityRefs.map((ref, index) => ({
+    key: `${ref.id || ref.text || 'ref'}-${index}`,
+    text: strategyPlainText(ref.text || ref.title || ref.id || ref.reference) || 'Reference',
+    reference: strategyPlainText(ref.reference),
+    status: strategyPlainText(ref.status),
+  }))
+  const visibleOutcomes = forum.outcomes.map((outcome, index) => ({
+    key: `${outcome.id || outcome.text || 'outcome'}-${index}`,
+    text: strategyPlainText(outcome.text || outcome.title || outcome.outcome || outcome.id || outcome.reference) || 'Outcome',
+    category: strategyPlainText(outcome.category),
+    status: strategyPlainText(outcome.status),
+    outcome: strategyPlainText(outcome.outcome),
+  }))
+  const cursorLine =
+    joinParts([
+      forum.cursorLabel ? `Cursor: ${strategyPlainText(forum.cursorLabel)}` : '',
+      !forum.cursorLabel && forum.cursorStatus ? `Cursor: ${strategyPlainText(forum.cursorStatus)}` : '',
+      forum.stateHash ? `State hash: ${strategyPlainText(forum.stateHash)}` : '',
+      forum.observedAt ? `Observed ${strategyPlainText(forum.observedAt)}` : '',
+    ]) || 'Cursor and state hash not reported.'
+  const rawForumDetails = strategySourcesDetails(
+    forum.originalQuestion,
+    forum.revisionsSinceCheckpoint,
+    forum.capturesSinceCheckpoint.map((capture) => [
+      capture.summary,
+      capture.text,
+      ...capture.evidence,
+      capture.openQuestion,
+      capture.uncertainty,
+      ...capture.implications,
+      capture.warning,
+    ]),
+    forum.synthesesSinceCheckpoint.map((entry) => [
+      entry.summary,
+      entry.text,
+      ...entry.evidence,
+      ...entry.openQuestions,
+      ...entry.uncertainties,
+      ...entry.implications,
+      entry.warning,
+    ]),
+    forum.dissent.map((item) => [item.text, item.summary, item.display, item.role, item.actor]),
+    forum.callsForEvidence,
+    forum.unansweredObligations.map((obligation) => [
+      obligation.owner,
+      obligation.role,
+      obligation.participant,
+      obligation.slot,
+      obligation.agent,
+      obligation.topic,
+      obligation.topicAlias,
+      obligation.source,
+      obligation.kind,
+      obligation.state,
+      obligation.status,
+      obligation.summary,
+      obligation.question,
+      obligation.text,
+      obligation.mode,
+      obligation.exposure,
+      obligation.from,
+      obligation.deadline,
+      obligation.roundKey,
+      obligation.round,
+      obligation.responseStatus,
+      obligation.lateResponse,
+      ...obligation.evidence,
+    ]),
+    forum.missingRoles,
+    forum.missingSlots,
+    forum.roleStates.map((role) => [role.identity, role.state, role.membershipText]),
+    forum.authorityRefs.map((ref) => [
+      ref.id,
+      ref.title,
+      ref.alias,
+      ref.name,
+      ref.label,
+      ref.slot,
+      ref.status,
+      ref.domain,
+      ref.state,
+      ref.relation,
+      ref.href,
+      ref.reference,
+      ref.text,
+    ]),
+    forum.outcomes.map((outcome) => [
+      outcome.id,
+      outcome.title,
+      outcome.status,
+      outcome.outcome,
+      outcome.category,
+      outcome.issueType,
+      outcome.state,
+      outcome.href,
+      outcome.reference,
+      outcome.text,
+      ...outcome.labels,
+      ...outcome.relationTypes,
+    ]),
+    forum.lateCorrections.map((item) => [item.source, item.role, item.participant, item.summary, item.reason, item.text]),
+    forum.cursorStatus,
+    forum.cursorLabel,
+    forum.stateHash,
+  )
+  const forumLinks = [
+    ...forum.authorityRefs
+      .filter((ref) => /^https?:\/\//i.test(ref.href))
+      .map((ref, index) => ({
+        key: `forum-ref-link-${index}`,
+        href: ref.href,
+        label: strategyPlainText(ref.text || ref.title || ref.id || ref.reference) || 'Authority reference',
+      })),
+    ...forum.outcomes
+      .filter((outcome) => /^https?:\/\//i.test(outcome.href))
+      .map((outcome, index) => ({
+        key: `forum-outcome-link-${index}`,
+        href: outcome.href,
+        label: strategyPlainText(outcome.text || outcome.title || outcome.outcome || outcome.id || outcome.reference) || 'Linked outcome',
+      })),
+  ]
   return (
     <section
       data-testid="strategy-topic-forum"
@@ -308,13 +545,13 @@ function ForumReadback({ forum }: { forum: StrategyForumView }) {
         </p>
       </header>
 
-      {forum.originalQuestion ? (
+      {visibleOriginalQuestion ? (
         <div className="min-w-0">
           <h4 className="mb-0.5 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
             Original question
           </h4>
           <p data-testid="strategy-topic-forum-question" className="break-words text-[11px] text-foreground">
-            {forum.originalQuestion}
+            {visibleOriginalQuestion}
           </p>
         </div>
       ) : null}
@@ -343,30 +580,30 @@ function ForumReadback({ forum }: { forum: StrategyForumView }) {
           <h4 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{changesHeading}</h4>
           {forum.hasChangesSinceCheckpoint ? (
             <>
-              {forum.revisionsSinceCheckpoint.length ? (
+              {visibleRevisions.length ? (
                 <ul data-testid="strategy-topic-forum-changed-revisions" className="mt-1 list-disc space-y-0.5 pl-4 text-[11px] text-foreground">
-                  {forum.revisionsSinceCheckpoint.map((item, index) => (
+                  {visibleRevisions.map((item, index) => (
                     <li key={`fr-${index}`} className="break-words">
                       {item}
                     </li>
                   ))}
                 </ul>
               ) : null}
-              {forum.capturesSinceCheckpoint.length ? (
+              {visibleCapturesSinceCheckpoint.length ? (
                 <ul data-testid="strategy-topic-forum-changed-captures" className="mt-1.5 flex flex-col gap-1">
-                  {forum.capturesSinceCheckpoint.map((capture, index) => (
+                  {visibleCapturesSinceCheckpoint.map((capture, index) => (
                     <li key={`fc-${capture.key || index}`} className="break-words text-[11px] text-foreground">
-                      <span className="font-medium">{captureIdentityLabel(capture)}</span>
-                      {` · ${capture.takeLabel} · ${capture.provenance.label} · ${capture.positionLabel}: ${capture.summary}`}
+                      <span className="font-medium">{capture.identity}</span>
+                      {` · ${capture.takeLabel} · ${capture.provenanceLabel} · ${capture.positionLabel}: ${capture.summary}`}
                     </li>
                   ))}
                 </ul>
               ) : null}
-              {forum.synthesesSinceCheckpoint.length ? (
+              {visibleSynthesesSinceCheckpoint.length ? (
                 <ul data-testid="strategy-topic-forum-changed-syntheses" className="mt-1.5 flex flex-col gap-1">
-                  {forum.synthesesSinceCheckpoint.map((entry, index) => (
+                  {visibleSynthesesSinceCheckpoint.map((entry, index) => (
                     <li key={`fs-${entry.key || index}`} className="break-words text-[11px] text-foreground">
-                      Synthesis updated: {entry.summary || entry.warning}
+                      Synthesis updated: {entry.summary}
                     </li>
                   ))}
                 </ul>
@@ -376,9 +613,9 @@ function ForumReadback({ forum }: { forum: StrategyForumView }) {
                   Post-synthesis changes recorded after the current synthesis.
                 </p>
               ) : null}
-              {forum.lateCorrections.length ? (
+              {visibleLateCorrections.length ? (
                 <ul data-testid="strategy-topic-forum-late-corrections" className="mt-1.5 flex flex-col gap-1">
-                  {forum.lateCorrections.map((item, index) => (
+                  {visibleLateCorrections.map((item, index) => (
                     <li
                       key={`fl-${item.key || index}`}
                       data-testid="strategy-topic-forum-late-correction"
@@ -405,14 +642,12 @@ function ForumReadback({ forum }: { forum: StrategyForumView }) {
           <h4 className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
             Dissent and negative observations
           </h4>
-          {forum.dissent.length ? (
+          {visibleDissent.length ? (
             <ul data-testid="strategy-topic-forum-dissent" className="flex flex-col gap-1">
-              {forum.dissent.map((item, index) => (
+              {visibleDissent.map((item, index) => (
                 <li key={`fd-${index}`} className="break-words text-[11px] text-foreground">
                   <span className="font-medium">{item.positionLabel}</span>
-                  {[item.display, item.role, item.actor].filter(Boolean).length
-                    ? ` · ${[item.display, item.role, item.actor].filter(Boolean).join(' / ')}`
-                    : ''}
+                  {item.identity ? ` · ${item.identity}` : ''}
                   {item.takeLabel ? ` · ${item.takeLabel}` : ''}
                   {`: ${item.text}`}
                 </li>
@@ -429,9 +664,9 @@ function ForumReadback({ forum }: { forum: StrategyForumView }) {
           <h4 className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
             Calls for evidence
           </h4>
-          {forum.callsForEvidence.length ? (
+          {visibleCallsForEvidence.length ? (
             <ul data-testid="strategy-topic-forum-evidence-calls" className="list-disc space-y-0.5 pl-4 text-[11px] text-foreground">
-              {forum.callsForEvidence.map((item, index) => (
+              {visibleCallsForEvidence.map((item, index) => (
                 <li key={`fe-${index}`} className="break-words">
                   {item}
                 </li>
@@ -449,22 +684,18 @@ function ForumReadback({ forum }: { forum: StrategyForumView }) {
         <h4 className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
           Who still owes a reply
         </h4>
-        {forum.unansweredObligations.length ? (
+        {visibleObligations.length ? (
           <ul data-testid="strategy-topic-forum-obligations" className="flex flex-col gap-1">
-            {forum.unansweredObligations.map((obligation, index) => (
+            {visibleObligations.map((obligation, index) => (
               <li
-                key={`fo-${obligation.owner}-${obligation.topic}-${index}`}
+                key={`fo-${obligation.key}-${index}`}
                 data-testid="strategy-topic-forum-obligation"
                 className="break-words text-[11px] text-foreground"
               >
-                <span className="font-medium">
-                  {obligation.owner || obligation.role || obligation.participant || obligation.slot || 'Unassigned role'}
-                </span>
-                {obligation.topic || obligation.topicAlias ? ` · ${obligation.topic || obligation.topicAlias}` : ''}
-                {obligation.kind || obligation.state || obligation.status
-                  ? ` · ${obligation.kind || obligation.state || obligation.status}`
-                  : ''}
-                {`: ${obligation.text || obligation.summary || obligation.question || 'Reply outstanding'}`}
+                <span className="font-medium">{obligation.owner}</span>
+                {obligation.topic ? ` · ${obligation.topic}` : ''}
+                {obligation.kind ? ` · ${obligation.kind}` : ''}
+                {`: ${obligation.text}`}
                 {obligation.deadline ? ` · due ${obligation.deadline}` : ''}
               </li>
             ))}
@@ -474,27 +705,26 @@ function ForumReadback({ forum }: { forum: StrategyForumView }) {
             No outstanding replies recorded.
           </p>
         )}
-        {forum.missingRoles.length || forum.missingSlots.length ? (
+        {visibleMissingRoles.length || visibleMissingSlots.length ? (
           <p data-testid="strategy-topic-forum-missing" className="mt-1.5 break-words text-[11px] text-muted-foreground">
             {joinParts([
-              forum.missingRoles.length ? `Missing roles: ${forum.missingRoles.join(', ')}` : '',
-              forum.missingSlots.length ? `Missing slots: ${forum.missingSlots.join(', ')}` : '',
+              visibleMissingRoles.length ? `Missing roles: ${visibleMissingRoles.join(', ')}` : '',
+              visibleMissingSlots.length ? `Missing slots: ${visibleMissingSlots.join(', ')}` : '',
             ])}
           </p>
         ) : null}
-        {forum.roleStates.length ? (
+        {visibleRoleStates.length ? (
           <ul data-testid="strategy-topic-forum-roles" className="mt-1.5 flex flex-col gap-1">
-            {forum.roleStates.map((role, index) => (
+            {visibleRoleStates.map((role) => (
               <li
-                key={`frl-${role.role || role.identity}-${index}`}
+                key={`frl-${role.key}`}
                 data-testid="strategy-topic-forum-role"
-                data-role={role.role || role.identity}
                 className="break-words text-[11px] text-foreground"
               >
                 {joinParts([
                   role.identity,
                   role.state,
-                  role.owedReply || role.outstanding ? 'reply owed' : '',
+                  role.owedReply ? 'reply owed' : '',
                   role.joinedNoAnswer ? 'joined without a reply' : '',
                   role.membershipText,
                 ])}
@@ -509,26 +739,15 @@ function ForumReadback({ forum }: { forum: StrategyForumView }) {
           <h4 className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
             Authority references
           </h4>
-          {forum.authorityRefs.length ? (
+          {visibleAuthorityRefs.length ? (
             <ul data-testid="strategy-topic-forum-authority" className="flex flex-col gap-1">
-              {forum.authorityRefs.map((ref, index) => (
+              {visibleAuthorityRefs.map((ref) => (
                 <li
-                  key={`fa-${ref.id || ref.text}-${index}`}
+                  key={`fa-${ref.key}`}
                   data-testid="strategy-topic-forum-authority-item"
                   className="break-words text-[11px] text-foreground"
                 >
-                  {ref.href ? (
-                    <a
-                      href={ref.href}
-                      target="_blank"
-                      rel="noreferrer noopener"
-                      className="underline underline-offset-2 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                    >
-                      {ref.text}
-                    </a>
-                  ) : (
-                    <span>{ref.text}</span>
-                  )}
+                  <span>{ref.text}</span>
                   {ref.reference && ref.reference !== ref.text ? (
                     <span className="text-muted-foreground"> · {ref.reference}</span>
                   ) : null}
@@ -545,26 +764,15 @@ function ForumReadback({ forum }: { forum: StrategyForumView }) {
 
         <section className="min-w-0 rounded-md border border-border bg-background p-2.5">
           <h4 className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Outcomes</h4>
-          {forum.outcomes.length ? (
+          {visibleOutcomes.length ? (
             <ul data-testid="strategy-topic-forum-outcomes" className="flex flex-col gap-1">
-              {forum.outcomes.map((outcome, index) => (
+              {visibleOutcomes.map((outcome) => (
                 <li
-                  key={`fout-${outcome.id || outcome.text}-${index}`}
+                  key={`fout-${outcome.key}`}
                   data-testid="strategy-topic-forum-outcome"
                   className="break-words text-[11px] text-foreground"
                 >
-                  {outcome.href ? (
-                    <a
-                      href={outcome.href}
-                      target="_blank"
-                      rel="noreferrer noopener"
-                      className="underline underline-offset-2 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                    >
-                      {outcome.text}
-                    </a>
-                  ) : (
-                    <span>{outcome.text}</span>
-                  )}
+                  <span>{outcome.text}</span>
                   {outcome.category ? <span className="text-muted-foreground"> · {outcome.category}</span> : null}
                   {outcome.status ? <span className="text-muted-foreground"> · {outcome.status}</span> : null}
                   {outcome.outcome && outcome.outcome !== outcome.text ? (
@@ -582,13 +790,36 @@ function ForumReadback({ forum }: { forum: StrategyForumView }) {
       </div>
 
       <p data-testid="strategy-topic-forum-cursor" className="break-words text-[11px] text-muted-foreground">
-        {joinParts([
-          forum.cursorLabel ? `Cursor: ${forum.cursorLabel}` : '',
-          !forum.cursorLabel && forum.cursorStatus ? `Cursor: ${forum.cursorStatus}` : '',
-          forum.stateHash ? `State hash: ${forum.stateHash}` : '',
-          forum.observedAt ? `Observed ${forum.observedAt}` : '',
-        ]) || 'Cursor and state hash not reported.'}
+        {cursorLine}
       </p>
+      {rawForumDetails.length || forumLinks.length ? (
+        <details data-testid="strategy-topic-forum-sources" className="min-w-0 text-[11px] text-muted-foreground">
+          <summary className="cursor-pointer select-none font-medium">Sources &amp; details</summary>
+          {rawForumDetails.length ? (
+            <ul className="mt-1 flex flex-col gap-0.5 break-all">
+              {rawForumDetails.map((item, index) => (
+                <li key={`forum-src-${index}`}>{item}</li>
+              ))}
+            </ul>
+          ) : null}
+          {forumLinks.length ? (
+            <ul className="mt-1 flex flex-col gap-0.5 break-all">
+              {forumLinks.map((link) => (
+                <li key={link.key}>
+                  <a
+                    href={link.href}
+                    target="_blank"
+                    rel="noreferrer noopener"
+                    className="underline underline-offset-2 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  >
+                    {link.label}
+                  </a>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </details>
+      ) : null}
     </section>
   )
 }
@@ -635,19 +866,44 @@ export function StrategyTopicReaderView({
     tabRefs.current[nextIndex]?.focus()
   }
 
-  const title = topic.title || topic.issueId || 'Strategy topic'
-  const headline = topic.headline || strategyPlainExcerpt(title, 120) || 'Strategy discussion'
+  const title = strategyPlainText(topic.title) || strategyPlainText(topic.issueId) || 'Strategy topic'
+  const headline = strategyPlainText(topic.headline) || strategyPlainExcerpt(title, 120) || 'Strategy discussion'
+  const visibleTakeaway = strategyPlainText(topic.takeaway) || strategyPlainExcerpt(topic.takeaway)
+  const visibleObservedAt = strategyPlainText(topic.observedAt)
   const topicSources = Array.from(
     new Set([
       topic.issueId,
       topic.alias && topic.alias !== topic.issueId ? topic.alias : '',
       ...(topic.sourcesDetails || []),
-      ...strategySourcesDetails(topic.title, topic.currentSynthesis?.text, topic.synthesis?.text),
+      ...strategySourcesDetails(
+        topic.title,
+        topic.currentSynthesis?.text,
+        topic.synthesis?.text,
+        topic.currentSynthesis,
+        topic.synthesis,
+        topic.openQuestions,
+        topic.uncertainties,
+        topic.evidence,
+        topic.implications,
+        topic.rounds,
+        topic.forum,
+      ),
     ]),
   ).filter(Boolean)
+  const visibleOpenQuestions = plainItems(topic.openQuestions)
+  const visibleUncertainties = plainItems(topic.uncertainties)
+  const visibleImplications = plainItems(topic.implications)
+  const visibleEvidence = topic.evidence
+    .map((item) => ({ text: strategyPlainText(item.text), source: strategyPlainText(item.source) }))
+    .filter((item) => item.text || item.source)
+  const visibleEvidenceQuestions = [...visibleOpenQuestions, ...visibleUncertainties]
+  const visibleWarnings = plainItems(topic.warnings)
+  const visibleMemberships = plainItems(topic.memberships)
+  const visibleInvitations = plainItems(topic.invitations)
+  const visibleInvitationState = strategyPlainText(topic.invitationState)
 
   return (
-    <div data-testid="strategy-topic-reader" data-topic-id={topic.issueId} className="flex min-w-0 flex-col gap-3">
+    <div data-testid="strategy-topic-reader" data-topic-id={strategyPlainText(topic.issueId) || undefined} className="flex min-w-0 flex-col gap-3">
       <header className="flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-card p-3">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="min-w-0">
@@ -666,16 +922,16 @@ export function StrategyTopicReaderView({
             <h2 data-testid="strategy-topic-title" className="mt-1 break-words text-[14px] font-semibold text-foreground">
               {headline}
             </h2>
-            {topic.takeaway ? (
+            {visibleTakeaway ? (
               <p data-testid="strategy-topic-takeaway" className="mt-0.5 break-words text-[12px] text-foreground">
-                {topic.takeaway}
+                {visibleTakeaway}
               </p>
             ) : null}
-            {topic.revision != null || topic.observedAt ? (
+            {topic.revision != null || visibleObservedAt ? (
               <p className="break-words text-[11px] text-muted-foreground">
                 {topic.revision != null ? `Revision ${topic.revision}` : ''}
-                {topic.revision != null && topic.observedAt ? ' · ' : ''}
-                {topic.observedAt ? `Observed ${topic.observedAt}` : ''}
+                {topic.revision != null && visibleObservedAt ? ' · ' : ''}
+                {visibleObservedAt ? `Observed ${visibleObservedAt}` : ''}
               </p>
             ) : null}
             {topicSources.length ? (
@@ -711,17 +967,21 @@ export function StrategyTopicReaderView({
         </div>
         {topic.homes.length ? (
           <ul data-testid="strategy-topic-homes" className="flex flex-wrap gap-1.5 text-[11px]">
-            {topic.homes.map((home) => (
-              <li
-                key={home.id}
-                data-testid="strategy-topic-home"
-                data-home-id={home.id}
-                className="rounded-sm border border-border bg-background px-1.5 py-0.5 text-foreground"
-              >
-                {home.title}
-                {home.domain ? ` · ${home.domain}` : ''}
-              </li>
-            ))}
+            {topic.homes.map((home) => {
+              const visibleHomeTitle = strategyPlainText(home.title) || 'Linked home'
+              const visibleHomeDomain = strategyPlainText(home.domain)
+              return (
+                <li
+                  key={home.id}
+                  data-testid="strategy-topic-home"
+                  data-home-id={strategyPlainText(home.id) || undefined}
+                  className="rounded-sm border border-border bg-background px-1.5 py-0.5 text-foreground"
+                >
+                  {visibleHomeTitle}
+                  {visibleHomeDomain ? ` · ${visibleHomeDomain}` : ''}
+                </li>
+              )
+            })}
           </ul>
         ) : (
           <p className="text-[11px] text-muted-foreground">No linked home recorded for this topic.</p>
@@ -775,14 +1035,14 @@ export function StrategyTopicReaderView({
               Changed since checkpoint {checkpoint}
             </h3>
             <p data-testid="strategy-topic-checkpoint-summary" className="mt-0.5 text-[11px] text-foreground">
-              {changes.summary}
+              {strategyPlainText(changes.summary)}
             </p>
             {changes.captures.length ? (
               <ul data-testid="strategy-topic-checkpoint-captures" className="mt-1.5 flex flex-col gap-1.5">
                 {changes.captures.map((capture, indexValue) => (
                   <li key={`cp-c-${capture.key || indexValue}`} className="text-[11px] text-foreground">
-                    <span className="font-medium">{captureIdentityLabel(capture)}</span>
-                    {` · ${capture.takeLabel} · ${capture.provenance.label} · ${capture.positionLabel}: ${capture.summary}`}
+                    <span className="font-medium">{strategyPlainText(captureIdentityLabel(capture)) || 'Unattributed'}</span>
+                    {` · ${capture.takeLabel} · ${capture.provenance.label} · ${capture.positionLabel}: ${strategyPlainText(capture.summary)}`}
                   </li>
                 ))}
               </ul>
@@ -791,7 +1051,7 @@ export function StrategyTopicReaderView({
               <ul data-testid="strategy-topic-checkpoint-syntheses" className="mt-1.5 flex flex-col gap-1.5">
                 {changes.syntheses.map((entry, indexValue) => (
                   <li key={`cp-s-${entry.key || indexValue}`} className="text-[11px] text-foreground">
-                    Synthesis changed: {entry.summary || entry.warning}
+                    Synthesis changed: {strategyPlainText(entry.summary) || strategyPlainText(entry.warning)}
                   </li>
                 ))}
               </ul>
@@ -887,9 +1147,11 @@ export function StrategyTopicReaderView({
                     topic.agreement.map((item, indexValue) => (
                       <p key={`agree-${indexValue}`} className="break-words text-[11px] text-foreground">
                         <span className="font-medium">
-                          {item.display || item.role || item.actor ? captureIdentityLabel(item) : 'Participant'}
+                          {item.display || item.role || item.actor
+                            ? strategyPlainText(captureIdentityLabel(item)) || 'Participant'
+                            : 'Participant'}
                         </span>
-                        {` · ${item.takeLabel} · ${item.provenanceLabel}: ${item.text}`}
+                        {` · ${item.takeLabel} · ${item.provenanceLabel}: ${strategyPlainText(item.text)}`}
                       </p>
                     ))
                   ) : (
@@ -904,8 +1166,10 @@ export function StrategyTopicReaderView({
                     topic.dissent.map((item, indexValue) => (
                       <p key={`dissent-${indexValue}`} className="break-words text-[11px] text-foreground">
                         <span className="font-medium">{item.positionLabel}</span>
-                        {item.display || item.role || item.actor ? ` · ${captureIdentityLabel(item)}` : ''}
-                        {` · ${item.takeLabel} · ${item.provenanceLabel}: ${item.text}`}
+                        {item.display || item.role || item.actor
+                          ? ` · ${strategyPlainText(captureIdentityLabel(item))}`
+                          : ''}
+                        {` · ${item.takeLabel} · ${item.provenanceLabel}: ${strategyPlainText(item.text)}`}
                       </p>
                     ))
                   ) : (
@@ -919,7 +1183,7 @@ export function StrategyTopicReaderView({
                 <h3 className="mb-1.5 text-[12px] font-semibold tracking-tight text-foreground">Open questions</h3>
                 <ul data-testid="strategy-topic-questions" className="list-disc space-y-0.5 pl-4 text-[11px] text-foreground">
                   {topic.openQuestions.length ? (
-                    topic.openQuestions.map((item, indexValue) => (
+                    visibleOpenQuestions.map((item, indexValue) => (
                       <li key={`q-${indexValue}`} className="break-words">
                         {item}
                       </li>
@@ -933,7 +1197,7 @@ export function StrategyTopicReaderView({
                 <h3 className="mb-1.5 text-[12px] font-semibold tracking-tight text-foreground">Uncertainties</h3>
                 <ul data-testid="strategy-topic-uncertainties" className="list-disc space-y-0.5 pl-4 text-[11px] text-foreground">
                   {topic.uncertainties.length ? (
-                    topic.uncertainties.map((item, indexValue) => (
+                    visibleUncertainties.map((item, indexValue) => (
                       <li key={`u-${indexValue}`} className="break-words">
                         {item}
                       </li>
@@ -968,33 +1232,43 @@ export function StrategyTopicReaderView({
               </p>
               <div data-testid="strategy-topic-rounds" className="flex min-w-0 flex-col gap-2">
                 {topic.rounds.length ? (
-                  topic.rounds.map((round, indexValue) => (
-                    <article
-                      key={`round-${round.roundKey || indexValue}`}
-                      data-testid="strategy-topic-round"
-                      data-round-key={round.roundKey || undefined}
-                      className="min-w-0 rounded-md border border-border bg-background p-2.5 text-[11px] text-foreground"
-                    >
-                      <p className="font-medium">
-                        {round.roundKey || 'Round'}
-                        {round.mode ? ` · mode ${round.mode}` : ''}
-                        {round.complete ? ' · complete' : ' · incomplete'}
-                        {round.relayed ? ' · relayed' : ''}
-                      </p>
-                      {round.question ? <p className="mt-0.5 text-muted-foreground">Question: {round.question}</p> : null}
-                      {round.summary ? <p className="mt-0.5">{round.summary}</p> : null}
-                      <p className="mt-0.5 text-muted-foreground">
-                        Participants: {round.participants.length ? round.participants.join(', ') : 'none recorded'}
-                      </p>
-                      <p className="mt-0.5 text-muted-foreground">
-                        First takes: {round.firstTakeRoles.length ? round.firstTakeRoles.join(', ') : 'none recorded'}
-                      </p>
-                      <p className="mt-0.5 text-muted-foreground">
-                        Missing first takes: {round.missingFirstTakes.length ? round.missingFirstTakes.join(', ') : 'none'}
-                      </p>
-                      {round.warning ? <p className="mt-0.5 text-muted-foreground">{round.warning}</p> : null}
-                    </article>
-                  ))
+                  topic.rounds.map((round, indexValue) => {
+                    const visibleRoundKey = strategyPlainText(round.roundKey) || 'Round'
+                    const visibleRoundMode = strategyPlainText(round.mode)
+                    const visibleRoundQuestion = strategyPlainText(round.question)
+                    const visibleRoundSummary = strategyPlainText(round.summary)
+                    const visibleRoundWarning = strategyPlainText(round.warning)
+                    const visibleParticipants = plainItems(round.participants)
+                    const visibleFirstTakeRoles = plainItems(round.firstTakeRoles)
+                    const visibleMissingFirstTakes = plainItems(round.missingFirstTakes)
+                    return (
+                      <article
+                        key={`round-${round.roundKey || indexValue}`}
+                        data-testid="strategy-topic-round"
+                        data-round-key={strategyPlainText(round.roundKey) || undefined}
+                        className="min-w-0 rounded-md border border-border bg-background p-2.5 text-[11px] text-foreground"
+                      >
+                        <p className="font-medium">
+                          {visibleRoundKey}
+                          {visibleRoundMode ? ` · mode ${visibleRoundMode}` : ''}
+                          {round.complete ? ' · complete' : ' · incomplete'}
+                          {round.relayed ? ' · relayed' : ''}
+                        </p>
+                        {visibleRoundQuestion ? <p className="mt-0.5 text-muted-foreground">Question: {visibleRoundQuestion}</p> : null}
+                        {visibleRoundSummary ? <p className="mt-0.5">{visibleRoundSummary}</p> : null}
+                        <p className="mt-0.5 text-muted-foreground">
+                          Participants: {visibleParticipants.length ? visibleParticipants.join(', ') : 'none recorded'}
+                        </p>
+                        <p className="mt-0.5 text-muted-foreground">
+                          First takes: {visibleFirstTakeRoles.length ? visibleFirstTakeRoles.join(', ') : 'none recorded'}
+                        </p>
+                        <p className="mt-0.5 text-muted-foreground">
+                          Missing first takes: {visibleMissingFirstTakes.length ? visibleMissingFirstTakes.join(', ') : 'none'}
+                        </p>
+                        {visibleRoundWarning ? <p className="mt-0.5 text-muted-foreground">{visibleRoundWarning}</p> : null}
+                      </article>
+                    )
+                  })
                 ) : (
                   <p className="text-[11px] text-muted-foreground">No round markers recorded.</p>
                 )}
@@ -1004,9 +1278,9 @@ export function StrategyTopicReaderView({
               <h3 className="mb-1 text-[12px] font-semibold tracking-tight text-foreground">Memberships and invitations</h3>
               <p data-testid="strategy-topic-memberships" className="break-words text-[11px] text-muted-foreground">
                 {joinParts([
-                  topic.memberships.length ? `memberships ${topic.memberships.join(', ')}` : '',
-                  topic.invitations.length ? `invitations ${topic.invitations.join(', ')}` : '',
-                  topic.invitationState ? `invitation state ${topic.invitationState}` : '',
+                  visibleMemberships.length ? `memberships ${visibleMemberships.join(', ')}` : '',
+                  visibleInvitations.length ? `invitations ${visibleInvitations.join(', ')}` : '',
+                  visibleInvitationState ? `invitation state ${visibleInvitationState}` : '',
                 ]) || 'No memberships or invitations recorded.'}
               </p>
             </section>
@@ -1016,13 +1290,15 @@ export function StrategyTopicReaderView({
                 className="min-w-0 rounded-lg border border-border bg-muted p-3 text-[11px] text-muted-foreground"
               >
                 <h3 className="mb-1 text-[12px] font-semibold text-foreground">Data notes</h3>
-                <ul className="list-disc space-y-0.5 pl-4">
-                  {topic.warnings.map((warning, indexValue) => (
-                    <li key={`warn-${indexValue}`} className="break-words">
-                      {warning}
-                    </li>
-                  ))}
-                </ul>
+                {visibleWarnings.length ? (
+                  <ul className="list-disc space-y-0.5 pl-4">
+                    {visibleWarnings.map((warning, indexValue) => (
+                      <li key={`warn-${indexValue}`} className="break-words">
+                        {warning}
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
               </section>
             ) : null}
           </>
@@ -1034,10 +1310,12 @@ export function StrategyTopicReaderView({
               <h3 className="mb-1.5 text-[12px] font-semibold tracking-tight text-foreground">Evidence</h3>
               <div data-testid="strategy-topic-evidence" className="flex min-w-0 flex-col gap-1.5">
                 {topic.evidence.length ? (
-                  topic.evidence.map((item, indexValue) => (
+                  visibleEvidence.map((item, indexValue) => (
                     <p key={`ev-${indexValue}`} className="break-words text-[11px] text-foreground">
                       {item.text}
-                      <span className="text-muted-foreground"> · source: {item.source}</span>
+                      {item.source ? (
+                        <span className="text-muted-foreground">{item.text ? ' · ' : ''}source: {item.source}</span>
+                      ) : null}
                     </p>
                   ))
                 ) : (
@@ -1049,7 +1327,7 @@ export function StrategyTopicReaderView({
               <h3 className="mb-1.5 text-[12px] font-semibold tracking-tight text-foreground">Implications</h3>
               <ul data-testid="strategy-topic-implications" className="list-disc space-y-0.5 pl-4 text-[11px] text-foreground">
                 {topic.implications.length ? (
-                  topic.implications.map((item, indexValue) => (
+                  visibleImplications.map((item, indexValue) => (
                     <li key={`imp-${indexValue}`} className="break-words">
                       {item}
                     </li>
@@ -1063,7 +1341,7 @@ export function StrategyTopicReaderView({
               <h3 className="mb-1.5 text-[12px] font-semibold tracking-tight text-foreground">Open questions and uncertainties</h3>
               <ul data-testid="strategy-topic-evidence-questions" className="list-disc space-y-0.5 pl-4 text-[11px] text-foreground">
                 {[...topic.openQuestions, ...topic.uncertainties].length ? (
-                  [...topic.openQuestions, ...topic.uncertainties].map((item, indexValue) => (
+                  visibleEvidenceQuestions.map((item, indexValue) => (
                     <li key={`eq-${indexValue}`} className="break-words">
                       {item}
                     </li>
@@ -1085,37 +1363,37 @@ export function StrategyTopicReaderView({
               </p>
               <div data-testid="strategy-topic-decisions" className="flex min-w-0 flex-col gap-2">
                 {decisions.accepted.length ? (
-                  decisions.accepted.map((decision, indexValue) => (
-                    <article
-                      key={`dec-${decision.id || indexValue}`}
-                      data-testid="strategy-topic-decision"
-                      data-status={decision.status}
-                      className="min-w-0 rounded-md border border-border bg-background p-2.5"
-                    >
-                      <p className="text-[12px] font-medium text-foreground">
-                        {decision.title}
-                        {decision.id ? <span className="ml-1 text-[11px] text-muted-foreground">({decision.id})</span> : null}
-                      </p>
-                      <p className="mt-0.5 break-words text-[11px] text-foreground">{decision.summary}</p>
-                      <p className="mt-0.5 text-[11px] text-muted-foreground">
-                        {decision.statusLabel}
-                        {decision.sourceVersion ? ` · version ${decision.sourceVersion}` : ''}
-                        {decision.domains.length ? ` · domains ${decision.domains.join(', ')}` : ''}
-                      </p>
-                      {decision.sourceHref ? (
-                        <a
-                          href={decision.sourceHref}
-                          target="_blank"
-                          rel="noreferrer noopener"
-                          className="mt-0.5 inline-block text-[11px] text-foreground underline underline-offset-2"
-                        >
-                          {decision.sourceLabel || 'Decision source'}
-                        </a>
-                      ) : decision.sourceLabel ? (
-                        <p className="mt-0.5 text-[11px] text-muted-foreground">{decision.sourceLabel}</p>
-                      ) : null}
-                    </article>
-                  ))
+                  decisions.accepted.map((decision, indexValue) => {
+                    const visibleTitle = strategyPlainExcerpt(decision.title, 120) || 'Untitled decision'
+                    const visibleId = strategyPlainText(decision.id)
+                    const visibleSummary = strategyPlainText(decision.summary) || strategyPlainExcerpt(decision.summary)
+                    const visibleSourceVersion = strategyPlainText(decision.sourceVersion)
+                    const visibleDomains = plainItems(decision.domains)
+                    const visibleSourceLabel = strategyPlainText(decision.sourceLabel)
+                    return (
+                      <article
+                        key={`dec-${decision.id || indexValue}`}
+                        data-testid="strategy-topic-decision"
+                        data-status={decision.status}
+                        className="min-w-0 rounded-md border border-border bg-background p-2.5"
+                      >
+                        <p className="text-[12px] font-medium text-foreground">
+                          {visibleTitle}
+                          {visibleId ? <span className="ml-1 text-[11px] text-muted-foreground">({visibleId})</span> : null}
+                        </p>
+                        {visibleSummary ? <p className="mt-0.5 break-words text-[11px] text-foreground">{visibleSummary}</p> : null}
+                        <p className="mt-0.5 text-[11px] text-muted-foreground">
+                          {decision.statusLabel}
+                          {visibleSourceVersion ? ` · version ${visibleSourceVersion}` : ''}
+                          {visibleDomains.length ? ` · domains ${visibleDomains.join(', ')}` : ''}
+                        </p>
+                        {visibleSourceLabel ? (
+                          <p className="mt-0.5 text-[11px] text-muted-foreground">{visibleSourceLabel}</p>
+                        ) : null}
+                        <DecisionSourcesDetails decision={decision} testId="strategy-topic-decision-sources" />
+                      </article>
+                    )
+                  })
                 ) : (
                   <p className="text-[11px] text-muted-foreground">No accepted decisions recorded for this topic.</p>
                 )}
@@ -1125,19 +1403,37 @@ export function StrategyTopicReaderView({
               <h3 className="mb-1.5 text-[12px] font-semibold tracking-tight text-foreground">Proposals (not accepted)</h3>
               <div data-testid="strategy-topic-proposals" className="flex min-w-0 flex-col gap-1.5">
                 {decisions.proposals.length ? (
-                  decisions.proposals.map((decision, indexValue) => (
-                    <p key={`prop-${decision.id || indexValue}`} className="break-words text-[11px] text-foreground">
-                      <span className="font-medium">{decision.title}</span>
-                      {decision.id ? ` (${decision.id})` : ''} · {decision.statusLabel}: {decision.summary}
-                    </p>
-                  ))
+                  decisions.proposals.map((decision, indexValue) => {
+                    const visibleTitle = strategyPlainExcerpt(decision.title, 120) || 'Untitled proposal'
+                    const visibleId = strategyPlainText(decision.id)
+                    const visibleSummary = strategyPlainText(decision.summary) || strategyPlainExcerpt(decision.summary)
+                    const visibleSourceLabel = strategyPlainText(decision.sourceLabel)
+                    return (
+                      <article
+                        key={`prop-${decision.id || indexValue}`}
+                        data-testid="strategy-topic-proposal"
+                        data-status={decision.status}
+                        className="min-w-0 rounded-md border border-border bg-background p-2.5 text-[11px] text-foreground"
+                      >
+                        <p className="break-words">
+                          <span className="font-medium">{visibleTitle}</span>
+                          {visibleId ? ` (${visibleId})` : ''} · {decision.statusLabel}
+                          {visibleSummary ? `: ${visibleSummary}` : ''}
+                        </p>
+                        {visibleSourceLabel ? (
+                          <p className="mt-0.5 text-[11px] text-muted-foreground">{visibleSourceLabel}</p>
+                        ) : null}
+                        <DecisionSourcesDetails decision={decision} testId="strategy-topic-proposal-sources" />
+                      </article>
+                    )
+                  })
                 ) : (
                   <p className="text-[11px] text-muted-foreground">No proposals recorded.</p>
                 )}
               </div>
               {!decisions.indexAvailable && decisions.indexReason ? (
                 <p className="mt-1.5 text-[11px] text-muted-foreground">
-                  Decisions index unavailable ({decisions.indexReason}); no decisions were inferred.
+                  Decisions index unavailable ({strategyPlainText(decisions.indexReason)}); no decisions were inferred.
                 </p>
               ) : null}
             </section>
@@ -1171,24 +1467,32 @@ export function StrategyTopicReaderView({
               </div>
               <div data-testid="strategy-topic-history-entries" className="flex min-w-0 flex-col gap-1.5">
                 {topic.history.length ? (
-                  topic.history.map((entry, indexValue) => (
-                    <p
-                      key={`hist-${entry.kind}-${entry.key || indexValue}`}
-                      data-testid="strategy-topic-history-entry"
-                      data-kind={entry.kind}
-                      className="break-words text-[11px] text-foreground"
-                    >
-                      <span className="font-medium uppercase">{entry.kind}</span>
-                      {entry.revision != null ? ` · revision ${entry.revision}` : ''}
-                      {entry.at ? ` · ${entry.at}` : ''}
-                      {entry.role ? ` · role ${entry.role}` : ''}
-                      {entry.actor ? ` · author ${entry.actor}` : ''}
-                      {entry.model ? ` · model ${entry.model}` : ''}
-                      {entry.positionLabel ? ` · ${entry.positionLabel}` : ''}
-                      {entry.takeLabel ? ` · ${entry.takeLabel}` : ''}
-                      {` · ${entry.provenanceLabel}: ${entry.summary}`}
-                    </p>
-                  ))
+                  topic.history.map((entry, indexValue) => {
+                    const visibleKind = strategyPlainText(entry.kind) || 'entry'
+                    const visibleAt = strategyPlainText(entry.at)
+                    const visibleRole = strategyPlainText(entry.role)
+                    const visibleActor = strategyPlainText(entry.actor)
+                    const visibleModel = strategyPlainText(entry.model)
+                    const visibleSummary = strategyPlainText(entry.summary) || 'Details under Sources & details.'
+                    return (
+                      <p
+                        key={`hist-${entry.kind}-${entry.key || indexValue}`}
+                        data-testid="strategy-topic-history-entry"
+                        data-kind={visibleKind}
+                        className="break-words text-[11px] text-foreground"
+                      >
+                        <span className="font-medium uppercase">{visibleKind}</span>
+                        {entry.revision != null ? ` · revision ${entry.revision}` : ''}
+                        {visibleAt ? ` · ${visibleAt}` : ''}
+                        {visibleRole ? ` · role ${visibleRole}` : ''}
+                        {visibleActor ? ` · author ${visibleActor}` : ''}
+                        {visibleModel ? ` · model ${visibleModel}` : ''}
+                        {entry.positionLabel ? ` · ${entry.positionLabel}` : ''}
+                        {entry.takeLabel ? ` · ${entry.takeLabel}` : ''}
+                        {` · ${entry.provenanceLabel}: ${visibleSummary}`}
+                      </p>
+                    )
+                  })
                 ) : (
                   <p className="text-[11px] text-muted-foreground">No version history recorded.</p>
                 )}
@@ -1201,7 +1505,9 @@ export function StrategyTopicReaderView({
                   topic.dissent.map((item, indexValue) => (
                     <p key={`hd-${indexValue}`} className="break-words text-[11px] text-foreground">
                       <span className="font-medium">{item.positionLabel}</span>
-                      {item.display || item.role || item.actor ? ` · ${captureIdentityLabel(item)}` : ''}: {item.text}
+                      {item.display || item.role || item.actor
+                        ? ` · ${strategyPlainText(captureIdentityLabel(item))}`
+                        : ''}: {strategyPlainText(item.text)}
                     </p>
                   ))
                 ) : (

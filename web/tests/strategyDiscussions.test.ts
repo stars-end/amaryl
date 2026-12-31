@@ -1863,6 +1863,10 @@ function mentionsExactToken(text: string, needle: string): boolean {
   return text.split(/[\s"'\x60<>()\[\],;]+/).some((token) => token === needle)
 }
 
+function detailsMarkup(html: string): string {
+  return [...html.matchAll(/<details\b[\s\S]*?<\/details>/g)].map((match) => match[0]).join(' ')
+}
+
 describe('Strategy companion rail and screenshot defect fixes', () => {
   it('renders Discussions, Artifacts and Decisions tabs with a collapse control and independent section states', () => {
     const entry = {
@@ -2200,5 +2204,133 @@ describe('Strategy companion rail and screenshot defect fixes', () => {
     assert.match(companionVisible, /Accepted rollout/)
     assert.match(companionVisible, /Proposed budget/)
     assert.match(companionVisible, /Unresolved decision/)
+  })
+
+  it('hides raw locators across reader tabs and keeps them under Sources & details', () => {
+    const rawUrl = 'https://github.com/example-org/example-repo/pull/321'
+    const rawId = 'bd-raw321.7'
+    const rawSha = 'abcdef0123456789abcdef0123456789abcdef01'
+    const rawTokens = [rawUrl, rawId, rawSha]
+    const rawText = (label: string) => `${label} ${rawUrl} ${rawId} ${rawSha}`
+    const rawSynthesis = synthesis('syn-raw', {
+      summary: rawText('Synthesis summary'),
+      evidence: [rawText('Synthesis evidence')],
+      open_questions: [rawText('Synthesis question')],
+      uncertainties: [rawText('Synthesis uncertainty')],
+      implications: [rawText('Synthesis implication')],
+    })
+    const topic = buildStrategyTopic(
+      topicResponse({
+        title: rawText('Topic title'),
+        tldr: rawText('Topic takeaway'),
+        current_synthesis: rawSynthesis,
+        synthesis: rawSynthesis,
+        evidence: [rawText('Topic evidence')],
+        open_questions: [rawText('Topic question')],
+        uncertainties: [rawText('Topic uncertainty')],
+        implications: [rawText('Topic implication')],
+        captures: [
+          capture('raw-capture', 'role-alpha', {
+            summary: rawText('Capture summary'),
+            evidence: [rawText('Capture evidence')],
+            open_question: rawText('Capture question'),
+            uncertainty: rawText('Capture uncertainty'),
+            implications: [rawText('Capture implication')],
+          }),
+        ],
+        rounds: [
+          {
+            round_key: 'round-raw',
+            mode: 'first-pass',
+            participants: ['role-alpha'],
+            question: rawText('Round question'),
+            summary: rawText('Round summary'),
+            evidence: [rawText('Round evidence')],
+            warning: rawText('Round warning'),
+            revision: 1,
+            first_takes: [],
+            first_take_roles: [],
+            missing_first_takes: [],
+            relayed: false,
+            complete: true,
+          },
+        ],
+        decisions: [
+          {
+            id: 'XD-301',
+            title: rawText('Accepted decision'),
+            status: 'accepted',
+            what_it_decides: rawText('Accepted summary'),
+            source: { label: rawText('Accepted source'), href: `https://example.com/decisions/${rawSha}` },
+          },
+          {
+            id: rawId,
+            title: rawText('Proposal decision'),
+            status: 'proposal',
+            what_it_proposes: rawText('Proposal summary'),
+            source: { label: rawText('Proposal source'), href: rawUrl },
+          },
+        ],
+        forum: forumFixture({
+          authoritative_decisions: [
+            { id: rawId, title: rawText('Forum reference'), status: 'accepted', href: rawUrl, reference: rawSha },
+          ],
+          linked_outcomes: [
+            {
+              id: rawId,
+              title: rawText('Forum outcome'),
+              status: 'tracking',
+              category: 'Implementation outcome',
+              href: rawUrl,
+              outcome: rawText('Outcome detail'),
+            },
+          ],
+        }),
+      }),
+    )
+    const renderReader = (initialTab: 'summary' | 'discussion' | 'evidence' | 'decisions' | 'history') =>
+      renderToStaticMarkup(
+        createElement(StrategyTopicReaderView, {
+          topic,
+          index: indexResponse(),
+          checkpoint: null,
+          initialTab,
+          onRefresh: () => {},
+          onSetCheckpoint: () => {},
+          onBack: () => {},
+        }),
+      )
+    for (const initialTab of ['decisions', 'summary', 'discussion', 'evidence', 'history'] as const) {
+      const html = renderReader(initialTab)
+      const visible = visibleOutsideDetails(html)
+      const details = detailsMarkup(html)
+      for (const token of rawTokens) {
+        assert.ok(!mentionsExactToken(visible, token), `${initialTab} leaked ${token}`)
+        assert.ok(mentionsExactToken(html, token), `${initialTab} missing ${token} under Sources & details`)
+        assert.ok(mentionsExactToken(details, token), `${initialTab} must place ${token} inside details`)
+      }
+      if (initialTab === 'decisions') {
+        assert.match(visible, /Accepted decision/)
+        assert.match(visible, /Proposal decision/)
+      } else if (initialTab === 'summary') {
+        assert.match(visible, /Synthesis evidence/)
+        assert.match(visible, /Synthesis question/)
+        assert.match(visible, /Capture summary/)
+        assert.match(visible, /Forum reference/)
+        assert.match(visible, /Forum outcome/)
+      } else if (initialTab === 'evidence') {
+        assert.match(visible, /Topic evidence/)
+        assert.match(visible, /Topic question/)
+      } else if (initialTab === 'discussion') {
+        assert.match(visible, /Round question/)
+        assert.match(visible, /Round summary/)
+      } else {
+        assert.match(visible, /Round summary/)
+      }
+    }
+    const decisionsHtml = renderReader('decisions')
+    assert.match(decisionsHtml, /data-testid="strategy-topic-decision-sources"/)
+    assert.match(decisionsHtml, /data-testid="strategy-topic-proposal-sources"/)
+    assert.match(visibleOutsideDetails(decisionsHtml), /XD-301/)
   })
 })

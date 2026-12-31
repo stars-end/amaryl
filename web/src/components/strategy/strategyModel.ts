@@ -2956,22 +2956,175 @@ export function buildStrategyTopic(
   )
   const headline = strategyPlainExcerpt(rawHeadline, 120) || 'Strategy discussion'
   const takeaway = strategyPlainExcerpt(rawTldr, 200)
+  const forum = buildStrategyForum(data.forum, checkpoint)
+  const synthesisEntries = dedupeSyntheses(
+    [currentSynthesis, synthesis, ...syntheses, forum.currentSynthesis, ...forum.synthesesSinceCheckpoint].filter(
+      (item): item is StrategySynthesisView => item !== null,
+    ),
+  )
+  const captureEntries = dedupeCaptures([...allCaptures, ...subsequent, ...forum.capturesSinceCheckpoint])
+  const rawSynthesisFields = synthesisEntries.flatMap((entry) => [
+    entry.summary,
+    entry.text,
+    ...entry.evidence,
+    ...entry.openQuestions,
+    ...entry.uncertainties,
+    ...entry.implications,
+    entry.warning,
+  ])
+  const rawCaptureFields = captureEntries.flatMap((entry) => [
+    entry.summary,
+    entry.text,
+    ...entry.evidence,
+    entry.openQuestion,
+    entry.uncertainty,
+    ...entry.implications,
+    entry.warning,
+  ])
+  const rawRoundFields = rounds.flatMap((round) => [
+    round.roundKey,
+    round.mode,
+    round.question,
+    round.summary,
+    round.warning,
+    ...round.evidence,
+    ...round.participants,
+    ...round.firstTakeRoles,
+    ...round.missingFirstTakes,
+    ...round.firstTakes.flatMap((take) => [
+      take.summary,
+      take.text,
+      ...take.evidence,
+      take.openQuestion,
+      take.uncertainty,
+      ...take.implications,
+      take.warning,
+    ]),
+  ])
+  const rawForumFields = [
+    forum.originalQuestion,
+    ...forum.revisionsSinceCheckpoint,
+    ...forum.callsForEvidence,
+    ...forum.missingRoles,
+    ...forum.missingSlots,
+    ...forum.roleStates.flatMap((role) => [role.identity, role.state, role.membershipText]),
+    ...forum.dissent.flatMap((item) => [item.text, item.summary, item.display, item.role, item.actor]),
+    ...forum.unansweredObligations.flatMap((obligation) => [
+      obligation.owner,
+      obligation.role,
+      obligation.participant,
+      obligation.slot,
+      obligation.agent,
+      obligation.topic,
+      obligation.topicAlias,
+      obligation.source,
+      obligation.kind,
+      obligation.state,
+      obligation.status,
+      obligation.summary,
+      obligation.question,
+      obligation.text,
+      obligation.mode,
+      obligation.exposure,
+      obligation.from,
+      obligation.deadline,
+      obligation.roundKey,
+      obligation.round,
+      obligation.responseStatus,
+      obligation.lateResponse,
+      ...obligation.evidence,
+    ]),
+    ...forum.authorityRefs.flatMap((ref) => [
+      ref.id,
+      ref.title,
+      ref.alias,
+      ref.name,
+      ref.label,
+      ref.slot,
+      ref.status,
+      ref.domain,
+      ref.state,
+      ref.relation,
+      ref.href,
+      ref.reference,
+      ref.text,
+    ]),
+    ...forum.outcomes.flatMap((outcome) => [
+      outcome.id,
+      outcome.title,
+      outcome.status,
+      outcome.outcome,
+      outcome.category,
+      outcome.issueType,
+      outcome.state,
+      outcome.href,
+      outcome.reference,
+      outcome.text,
+      ...outcome.labels,
+      ...outcome.relationTypes,
+    ]),
+    ...forum.lateCorrections.flatMap((item) => [
+      item.source,
+      item.role,
+      item.participant,
+      item.summary,
+      item.reason,
+      item.text,
+    ]),
+    forum.cursorStatus,
+    forum.cursorLabel,
+    forum.stateHash,
+  ]
+  const rawDecisionFields = rawDecisions.flatMap((decision) => [
+    decision.id,
+    decision.title,
+    decision.summary,
+    decision.status,
+    decision.statusLabel,
+    decision.sourceLabel,
+    decision.sourceHref,
+    decision.sourceVersion,
+    ...decision.domains,
+  ])
+  const rawHistoryFields = history.map((entry) => entry.summary)
+  const rawHomeFields = homes.flatMap((home) => [home.id, home.title, home.domain, home.status, home.href])
+  const rawVersionFields = Array.isArray(raw.version_history)
+    ? raw.version_history.map((entry) => strategyTextItem(entry))
+    : []
   const sourcesDetails = strategySourcesDetails(
     issueId,
     topicAlias,
     topicTitle,
+    topicDomain,
     rawHeadline,
     rawTldr,
     raw.sources_details,
     raw.evidence,
     raw.open_questions,
     raw.uncertainties,
+    raw.implications,
+    raw.memberships,
+    raw.invitations,
+    raw.invitation_state,
+    raw.open_request,
+    raw.version_history,
     currentSynthesis?.summary,
     currentSynthesis?.text,
     synthesis?.summary,
     syntheses.map((entry) => entry.summary),
     allCaptures.map((entry) => entry.summary),
-    evidence.map((entry) => entry.text),
+    evidence.flatMap((entry) => [entry.text, entry.source]),
+    openQuestions,
+    uncertainties,
+    implications,
+    rawSynthesisFields,
+    rawCaptureFields,
+    rawRoundFields,
+    rawForumFields,
+    rawDecisionFields,
+    rawHistoryFields,
+    rawHomeFields,
+    rawVersionFields,
   )
 
   return {
@@ -3019,7 +3172,7 @@ export function buildStrategyTopic(
     ambiguous,
     checkpointChanges,
     rawDecisions,
-    forum: buildStrategyForum(data.forum, checkpoint),
+    forum,
   }
 }
 
