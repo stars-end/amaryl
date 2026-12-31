@@ -7,6 +7,7 @@ directory for the exact session ID supplied by the native inventory.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -47,6 +48,68 @@ _CACHE: TtlCache[tuple[str, str], dict[str, str] | None] = TtlCache(
 
 class StrategyTargetError(ValueError):
     """Raised when an execution action targets a kind='strategy' participant/target."""
+
+
+class StrategyIsolationError(ValueError):
+    """Raised when a strategy operation would attach to or touch execution state."""
+
+    status_code = 403
+    code = "isolation_violation"
+    default_message = "Strategy isolation boundary violated."
+
+    def __init__(self, message: str = "") -> None:
+        clean = str(message or self.default_message).strip() or self.default_message
+        super().__init__(clean)
+        self.message = clean
+        self.public_message = clean
+
+    def to_public(self) -> dict[str, object]:
+        return {"ok": False, "error": {"code": self.code, "message": self.public_message}}
+
+
+STRATEGY_APPS = frozenset({
+    "opencode-desktop",
+    "opencode-server",
+    "antigravity-app",
+    "agy-cli",
+    "amaryl",
+    "manual",
+})
+
+
+def normalize_strategy_app(raw: object) -> str:
+    """Return a canonical strategy app identity, or '' when it is not allowed."""
+    if not isinstance(raw, str):
+        return ""
+    app = raw.strip().lower()
+    return app if app in STRATEGY_APPS else ""
+
+
+def opaque_strategy_ref(prefix: str, app: str, value: object) -> str:
+    """Hash one native context value into an app-scoped opaque reference.
+
+    The digest is deterministic for the same app and value and is not reversible
+    to the raw session id, target name, or workspace path.
+    """
+    clean_prefix = str(prefix or "").strip().lower()
+    if clean_prefix not in {"bs1", "ws1"}:
+        raise ValueError("unsupported strategy reference prefix")
+    clean_app = normalize_strategy_app(app) or "unknown"
+    clean_value = str(value or "").strip()
+    if not clean_value:
+        return ""
+    raw = f"amaryl:strategy:v1:{clean_prefix}:{clean_app}:{clean_value}".encode("utf-8")
+    return f"{clean_prefix}_{hashlib.sha256(raw).hexdigest()[:32]}"
+
+
+def strategy_binding_ref(app: str, raw_session_id: str) -> str:
+    """Return the opaque `bs1_` conversation binding reference for one native session."""
+    return opaque_strategy_ref("bs1", app, raw_session_id)
+
+
+def strategy_workspace_ref(app: str, directory: str) -> str:
+    """Return the opaque `ws1_` workspace scope reference for one directory."""
+    return opaque_strategy_ref("ws1", app, directory)
 
 
 def normalize_participant_kind(raw: object) -> str | None:
@@ -315,6 +378,136 @@ def read_native_session(oc: dict[str, Any], expected_id: str) -> dict[str, str]:
     return result
 
 
+def _normalize_directory(raw: object) -> str:
+    if not isinstance(raw, str):
+        return ""
+    clean = raw.strip()
+    if not clean:
+        return ""
+    return os.path.normpath(os.path.expanduser(clean))
+
+
+def read_verified_native_session(
+    oc: dict[str, Any],
+    expected_id: str,
+    *,
+    expected_title: str = "",
+    expected_directory: str = "",
+) -> dict[str, str]:
+    """Read a native desktop-SSH identity that matches the exact id and optional metadata.
+
+    A matching title alone never selects a session: the exact native id must match
+    and, when supplied, the title and directory must match as well. This keeps a
+    same-title decoy from being mistaken for the intended thread.
+    """
+    ident = read_native_session(oc, expected_id)
+    if not ident:
+        return {}
+    if expected_title and ident.get("session_title") != expected_title.strip():
+        return {}
+    if expected_directory and _normalize_directory(ident.get("directory")) != _normalize_directory(expected_directory):
+        return {}
+    return ident
+
+
+def read_verified_loopback_session(
+    server_url: str,
+    expected_id: str,
+    password_file: Path | None = None,
+    *,
+    expected_title: str = "",
+    expected_directory: str = "",
+) -> dict[str, str]:
+    """Read one exact loopback OpenCode identity and verify optional title/directory."""
+    ident = read_loopback_session(server_url, expected_id, password_file)
+    if not ident:
+        return {}
+    if expected_title and ident.get("session_title") != expected_title.strip():
+        return {}
+    if expected_directory and _normalize_directory(ident.get("directory")) != _normalize_directory(expected_directory):
+        return {}
+    return ident
+
+
+def strategy_identity_refs(
+    *,
+    app: str,
+    raw_session_id: str,
+    session_title: str = "",
+    directory: str = "",
+) -> dict[str, str]:
+    """Build opaque strategy refs for one native identity (safe to serialize).
+
+    Only opaque refs and the redacted/sanitized title are returned; the raw native
+    session id and workspace directory never leave the server.
+    """
+    clean_app = normalize_strategy_app(app)
+    if not clean_app or not isinstance(raw_session_id, str) or not raw_session_id.strip():
+        return {}
+    clean_sid = raw_session_id.strip()
+    clean_title = str(session_title or "").strip()
+    clean_directory = str(directory or "").strip()
+    out = {
+        "binding_ref": strategy_binding_ref(clean_app, clean_sid),
+        "session_title": clean_title,
+    }
+    if clean_directory:
+        out["workspace_ref"] = strategy_workspace_ref(clean_app, clean_directory)
+    return out
+
+
+def strategy_native_identity(
+    oc: dict[str, Any],
+    expected_id: str,
+    *,
+    app: str = "opencode-desktop",
+    expected_title: str = "",
+    expected_directory: str = "",
+) -> dict[str, str]:
+    """Verify a desktop-SSH thread and return opaque binding/workspace refs."""
+    ident = read_verified_native_session(
+        oc,
+        expected_id,
+        expected_title=expected_title,
+        expected_directory=expected_directory,
+    )
+    if not ident:
+        return {}
+    return strategy_identity_refs(
+        app=app,
+        raw_session_id=expected_id,
+        session_title=ident.get("session_title", ""),
+        directory=ident.get("directory", ""),
+    )
+
+
+def strategy_loopback_identity(
+    server_url: str,
+    expected_id: str,
+    password_file: Path | None = None,
+    *,
+    app: str = "opencode-server",
+    expected_title: str = "",
+    expected_directory: str = "",
+) -> dict[str, str]:
+    """Verify a loopback OpenCode session and return opaque strategy refs."""
+    ident = read_verified_loopback_session(
+        server_url,
+        expected_id,
+        password_file,
+        expected_title=expected_title,
+        expected_directory=expected_directory,
+    )
+    if not ident:
+        return {}
+    return strategy_identity_refs(
+        app=app,
+        raw_session_id=expected_id,
+        session_title=ident.get("session_title", ""),
+        directory=ident.get("directory", ""),
+    )
+
+
 def _epoch_to_iso(raw: Any) -> str:
     """Convert OpenCode epoch ms (or s) to ISO-8601 UTC string, else empty string."""
     try:
@@ -441,6 +634,71 @@ def opencode_answers(origin: str, timeout: float = 3.0) -> bool:
     return probe_answers(origin, timeout=timeout)
 
 
+def execution_pinned_session_map(cfg: object) -> dict[str, str]:
+    """Map execution-lead session ids to their pinned lead names.
+
+    Strategy-kind pins are not Execution pins; everything else (including unknown
+    lead names) counts as Execution-owned so a strategy operation can never attach
+    to or redirect an Execution lead session.
+    """
+    pins_file = getattr(cfg, "resolved_web_session_pins_file", None)
+    out: dict[str, str] = {}
+    for lead, sid in read_pinned_lead_sessions(pins_file):
+        if resolve_target_kind(cfg, lead) == "strategy":
+            continue
+        out.setdefault(sid, lead)
+    return out
+
+
+def execution_owned_session_ids(cfg: object) -> dict[str, str]:
+    """All native session ids reserved by Execution pins, pair targets, or leads."""
+    out = execution_pinned_session_map(cfg)
+    pair_targets = getattr(cfg, "pair_targets", {}) or {}
+    if isinstance(pair_targets, dict):
+        for key, target in pair_targets.items():
+            if isinstance(target, dict):
+                sid = target.get("opencode_session_id")
+            else:
+                sid = getattr(target, "opencode_session_id", "")
+            if isinstance(sid, str) and SESSION_ID_RE.fullmatch(sid):
+                out.setdefault(sid, str(key))
+    return out
+
+
+def is_execution_pinned_session(cfg: object, session_id: str) -> bool:
+    sid = str(session_id or "").strip()
+    return bool(sid) and sid in execution_pinned_session_map(cfg)
+
+
+def is_execution_owned_session(cfg: object, session_id: str) -> bool:
+    sid = str(session_id or "").strip()
+    return bool(sid) and sid in execution_owned_session_ids(cfg)
+
+
+def assert_session_not_execution_owned(
+    cfg: object,
+    session_id: str,
+    *,
+    action: str = "strategy session resume",
+) -> None:
+    """Fail closed when a strategy action would attach to an Execution session."""
+    if is_execution_owned_session(cfg, session_id):
+        raise StrategyIsolationError(f"{action} refused: session belongs to Execution")
+
+
+def assert_strategy_target_allowed(
+    cfg: object,
+    target_name: str,
+    *,
+    action: str = "strategy action",
+) -> None:
+    """Fail closed unless the configured target is an authoritative strategy participant."""
+    if resolve_target_kind(cfg, target_name) != "strategy":
+        raise StrategyIsolationError(
+            f"{action} refused: target is not an authoritative kind='strategy' participant"
+        )
+
+
 _LEAD_PIN_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _WORKERS_CACHE: TtlCache[
     str,
@@ -478,6 +736,16 @@ def read_pinned_lead_sessions(pins_file: Path | None) -> list[tuple[str, str]]:
 
 def _loopback_origin(server_url: str) -> str | None:
     return normalize_loopback_origin(server_url, require_port=True, allow_ipv6=True)
+
+
+def strategy_pin_entries(cfg: object) -> list[tuple[str, str]]:
+    """Pinned entries that are not strategy-kind (Execution lead pins only)."""
+    pins_file = getattr(cfg, "resolved_web_session_pins_file", None)
+    return [
+        (lead, sid)
+        for lead, sid in read_pinned_lead_sessions(pins_file)
+        if resolve_target_kind(cfg, lead) != "strategy"
+    ]
 
 
 def _job_session_id(item: dict[str, Any]) -> str:

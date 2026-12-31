@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -36,8 +36,10 @@ from .opencode_client import (
 from .session_identity import (
     POOL_HOST_NAME_RE,
     SESSION_ID_RE,
+    StrategyIsolationError,
     read_worker_pool_hosts,
     resolve_pool_host_password_file,
+    resolve_target_kind,
 )
 from .async_utils import await_or_shutdown
 
@@ -102,6 +104,11 @@ class OpenCodeTarget:
     password_file: Path | None
     server_key: str
     demo: bool = False
+    kind: str = "execution"
+
+    @property
+    def is_strategy(self) -> bool:
+        return self.kind == "strategy"
 
 
 def validate_session_id(session_id: str) -> str:
@@ -558,6 +565,92 @@ def resolve_opencode_target(
         return _from_pool_host(matched_host)
     raise OpenCodeSecurityError("Requested OpenCode server is not in the configured allowlist.")
 
+
+def validate_strategy_target(cfg: Any, target_name: str) -> str:
+    """Fail closed unless the named target is an authoritative kind='strategy' participant."""
+    clean = str(target_name or "").strip()
+    if not clean:
+        raise StrategyIsolationError("strategy target name is required")
+    if resolve_target_kind(cfg, clean) != "strategy":
+        raise StrategyIsolationError("target is not an authoritative kind='strategy' participant")
+    return clean
+
+
+def _strategy_password_file(cfg: Any) -> Path | None:
+    if cfg is None:
+        return None
+    raw = getattr(cfg, "web_session_password_file", None)
+    if raw is None:
+        return None
+    pw = validate_password_file(raw)
+    if pw is None:
+        raise OpenCodeSecurityError("Configured OpenCode password file is invalid or symlinked.")
+    return pw
+
+
+def strategy_opencode_target(
+    cfg: Any,
+    target_name: str = "",
+    *,
+    server: str = "",
+    pool_host: str = "",
+    upstream_base: str = "",
+) -> OpenCodeTarget:
+    """Resolve an OpenCode target explicitly marked kind='strategy'.
+
+    Strategy targets never reuse execution target resolution without an explicit
+    strategy participant validation, and an explicit loopback origin override must
+    still pass the loopback allowlist.
+    """
+    if target_name:
+        validate_strategy_target(cfg, target_name)
+    clean_upstream = str(upstream_base or "").strip()
+    if clean_upstream:
+        origin = normalize_loopback_origin(clean_upstream, require_port=True, allow_ipv6=True)
+        if origin is None:
+            raise OpenCodeSecurityError("Disallowed strategy OpenCode origin.")
+        return OpenCodeTarget(
+            upstream_base=origin,
+            password_file=_strategy_password_file(cfg),
+            server_key=str(target_name or "strategy"),
+            demo=False,
+            kind="strategy",
+        )
+    if cfg is None:
+        raise OpenCodeUnavailableError("Strategy OpenCode target requires configuration.")
+    base = resolve_opencode_target(cfg, server=server, pool_host=pool_host)
+    return replace(base, kind="strategy")
+
+
+def _ref_field(ref: Any, name: str, default: str = "") -> str:
+    if isinstance(ref, dict):
+        value = ref.get(name, default)
+    else:
+        value = getattr(ref, name, default)
+    return str(value or default).strip()
+
+
+def opencode_target_from_ref(ref: Any, cfg: Any = None) -> OpenCodeTarget:
+    """Resolve the server-only native ref stored in the strategy handle registry."""
+    target_name = _ref_field(ref, "raw_target_name") or _ref_field(ref, "target_name")
+    upstream = _ref_field(ref, "upstream_ref")
+    server_hint = _ref_field(ref, "server_key") or _ref_field(ref, "server")
+    transport_keywords = {"local", "primary", "default"}
+    if cfg is not None and target_name and target_name.lower() not in transport_keywords:
+        validate_strategy_target(cfg, target_name)
+    if upstream and ("://" in upstream or cfg is None):
+        return strategy_opencode_target(
+            cfg,
+            target_name=target_name if (cfg is not None and target_name.lower() not in transport_keywords) else "",
+            upstream_base=upstream,
+        )
+    if cfg is None:
+        raise OpenCodeUnavailableError("Strategy OpenCode target requires configuration.")
+    transport = server_hint or upstream
+    if not transport and target_name.lower() in transport_keywords:
+        transport = target_name
+    base = resolve_opencode_target(cfg, server=transport)
+    return replace(base, kind="strategy")
 
 def _extract_tool_content_text(raw_content: Any) -> str:
     if isinstance(raw_content, str):
@@ -2451,6 +2544,281 @@ async def stream_opencode_events(
     finally:
         await hub.unsubscribe(target, subscription)
 
+
+class OpenCodeStrategyAdapter:
+    """Server-side adapter that resolves strategy refs and calls OpenCode natively.
+
+    Raw session ids, target names, workspace paths, and credentials stay inside the
+    adapter/HTTP layer; callers only ever hold opaque strategy handles.
+    """
+
+    def __init__(
+        self,
+        client: httpx.AsyncClient,
+        cfg: BoardConfig | None = None,
+        *,
+        target: OpenCodeTarget | None = None,
+        event_hub: OpenCodeEventHub | None = None,
+        stream_client: httpx.AsyncClient | None = None,
+    ) -> None:
+        if target is not None and not target.is_strategy:
+            raise StrategyIsolationError("strategy adapter requires a kind='strategy' target")
+        self.client = client
+        self.cfg = cfg
+        self.target = target
+        self.event_hub = event_hub
+        self.stream_client = stream_client
+
+    def _target_for(self, ref: Any) -> OpenCodeTarget:
+        if self.target is not None:
+            return self.target
+        target = opencode_target_from_ref(ref, self.cfg)
+        if not target.is_strategy:
+            raise StrategyIsolationError("strategy adapter requires a kind='strategy' target")
+        return target
+
+    async def probe_session(self, ref: Any, raw_session_id: str) -> dict[str, Any] | None:
+        sid = validate_session_id(raw_session_id)
+        target = self._target_for(ref)
+        base = target.upstream_base.rstrip("/")
+        headers = basic_auth_headers(target.password_file, base_headers={"accept": "application/json"})
+        try:
+            resp = await self.client.get(
+                f"{base}/api/session/{quote(sid, safe='')}",
+                headers=headers,
+                timeout=10.0,
+            )
+        except (httpx.ConnectError, httpx.TimeoutException, httpx.NetworkError) as exc:
+            raise OpenCodeUnavailableError(f"Cannot reach OpenCode server: {type(exc).__name__}") from exc
+        if resp.status_code == 404:
+            return None
+        if resp.status_code >= 400:
+            _raise_upstream_http(resp, context="session probe")
+        try:
+            body = resp.json() if resp.content else {}
+        except ValueError as exc:
+            raise OpenCodeUpstreamError("OpenCode session probe returned a non-JSON body.") from exc
+        data = body.get("data", body) if isinstance(body, dict) else {}
+        if not isinstance(data, dict):
+            data = {}
+        return {
+            "id": str(data.get("id") or data.get("sessionID") or data.get("session_id") or ""),
+            "title": str(data.get("title") or ""),
+            "directory": str(data.get("directory") or data.get("cwd") or ""),
+        }
+
+    async def read_messages(
+        self,
+        ref: Any,
+        raw_session_id: str,
+        *,
+        limit: int = DEFAULT_MESSAGE_LIMIT,
+        cursor: str = "",
+    ) -> dict[str, Any]:
+        target = self._target_for(ref)
+        return await fetch_opencode_messages(self.client, target, raw_session_id, limit=limit, cursor=cursor)
+
+    async def send_prompt(
+        self,
+        ref: Any,
+        raw_session_id: str,
+        *,
+        text: str,
+        idempotency_key: str = "",
+        delivery: str = "steer",
+    ) -> dict[str, Any]:
+        target = self._target_for(ref)
+        return await send_opencode_prompt(self.client, target, raw_session_id, text=text, delivery=delivery)
+
+    async def cancel_session(self, ref: Any, raw_session_id: str) -> dict[str, Any]:
+        target = self._target_for(ref)
+        return await abort_opencode_session(self.client, target, raw_session_id)
+
+    async def list_assets(
+        self,
+        ref: Any,
+        raw_session_id: str,
+        *,
+        limit: int = DEFAULT_ASSET_LIMIT,
+        cursor: str = "",
+        types: tuple[str, ...] = (),
+        order: str = "desc",
+        counts: bool = False,
+    ) -> dict[str, Any]:
+        target = self._target_for(ref)
+        eff_types = tuple(t for t in types if t in ASSET_TYPES) or ASSET_TYPES
+        return await fetch_opencode_session_assets(
+            self.client,
+            target,
+            raw_session_id,
+            types=eff_types,
+            order=order,
+            limit=limit,
+            cursor=cursor,
+            counts=counts,
+        )
+
+    async def fetch_asset_content(self, ref: Any, raw_session_id: str, raw_blob_id: str) -> tuple[bytes, str]:
+        target = self._target_for(ref)
+        return await fetch_opencode_blob_content(self.client, target, raw_session_id, raw_blob_id)
+
+    async def reply_permission(
+        self,
+        ref: Any,
+        raw_session_id: str,
+        raw_perm_id: str,
+        *,
+        decision: str,
+        message: str = "",
+    ) -> dict[str, Any]:
+        target = self._target_for(ref)
+        return await reply_opencode_permission(
+            self.client,
+            target,
+            raw_session_id,
+            raw_perm_id,
+            decision=decision,
+            message=message,
+        )
+
+    async def stream_events(
+        self,
+        ref: Any,
+        raw_session_id: str,
+        *,
+        is_disconnected: Any,
+        shutdown_event: asyncio.Event | None = None,
+    ) -> AsyncIterator[str]:
+        target = self._target_for(ref)
+        async for frame in stream_opencode_events(
+            self.client,
+            target,
+            raw_session_id,
+            is_disconnected=is_disconnected,
+            shutdown_event=shutdown_event,
+            event_hub=self.event_hub,
+            stream_client=self.stream_client,
+        ):
+            yield frame
+
+    async def _post_json(
+        self,
+        url: str,
+        payload: dict[str, Any],
+        headers: dict[str, str],
+        *,
+        context: str,
+    ) -> httpx.Response:
+        try:
+            return await self.client.post(url, json=payload, headers=headers, timeout=15.0)
+        except (httpx.ConnectError, httpx.TimeoutException, httpx.NetworkError) as exc:
+            raise OpenCodeUnavailableError(f"Cannot reach OpenCode server: {type(exc).__name__}") from exc
+
+    async def create_session(
+        self,
+        ref: Any,
+        *,
+        title: str,
+        directory: str,
+        handoff_key: str = "",
+    ) -> dict[str, Any]:
+        target = self._target_for(ref)
+        base = target.upstream_base.rstrip("/")
+        headers = basic_auth_headers(
+            target.password_file,
+            base_headers={"accept": "application/json", "content-type": "application/json"},
+        )
+        metadata = {"amaryl_handoff_key": handoff_key} if handoff_key else {}
+        payloads: list[dict[str, Any]] = [
+            {"title": title, "location": {"directory": directory}, **({"metadata": metadata} if metadata else {})},
+            {"title": title, "directory": directory},
+            {"title": title},
+        ]
+        resp: httpx.Response | None = None
+        for index, payload in enumerate(payloads):
+            resp = await self._post_json(f"{base}/api/session", payload, headers, context="session create")
+            if resp.status_code in (400, 422) and index < len(payloads) - 1:
+                continue
+            break
+        if resp is None:
+            raise OpenCodeUnavailableError("OpenCode session create returned no response.")
+        if resp.status_code >= 400:
+            _raise_upstream_http(resp, context="session create")
+        try:
+            body = resp.json() if resp.content else {}
+        except ValueError as exc:
+            raise OpenCodeUpstreamError("OpenCode session create returned a non-JSON body.") from exc
+        data = body.get("data", body) if isinstance(body, dict) else {}
+        if not isinstance(data, dict):
+            data = {}
+        sid = str(data.get("id") or data.get("sessionID") or data.get("session_id") or "")
+        if not SESSION_ID_RE.fullmatch(sid):
+            raise OpenCodeUpstreamError("OpenCode session create returned an unexpected id.")
+        return {"id": sid, "title": title, "directory": directory}
+
+    async def import_history(
+        self,
+        ref: Any,
+        raw_session_id: str,
+        messages: list[dict[str, Any]],
+        *,
+        handoff_key: str = "",
+    ) -> dict[str, Any]:
+        sid = validate_session_id(raw_session_id)
+        target = self._target_for(ref)
+        base = target.upstream_base.rstrip("/")
+        headers = basic_auth_headers(
+            target.password_file,
+            base_headers={"accept": "application/json", "content-type": "application/json"},
+        )
+        imported = 0
+        skipped = 0
+        for index, message in enumerate(messages or []):
+            if not isinstance(message, dict):
+                continue
+            role = str(message.get("role") or "user").strip().lower()
+            if role not in {"user", "assistant"}:
+                continue
+            text = str(message.get("text") or "").strip()
+            if not text:
+                continue
+            digest = hashlib.sha256(
+                f"amaryl:strategy-import:v1:{handoff_key}:{index}:{role}:{text}".encode("utf-8")
+            ).hexdigest()[:24]
+            msg_id = f"msg_{digest}"
+            metadata = {"amaryl_handoff_key": handoff_key, "amaryl_import_index": index}
+            quoted_sid = quote(sid, safe="")
+            resp = await self._post_json(
+                f"{base}/api/session/{quoted_sid}/message",
+                {
+                    "id": msg_id,
+                    "role": role,
+                    "parts": [{"type": "text", "text": text}],
+                    "metadata": metadata,
+                },
+                headers,
+                context="history import",
+            )
+            if resp.status_code in (404, 405):
+                resp = await self._post_json(
+                    f"{base}/api/session/{quoted_sid}/synthetic",
+                    {
+                        "id": msg_id,
+                        "text": text,
+                        "role": role,
+                        "delivery": "queue",
+                        "metadata": metadata,
+                    },
+                    headers,
+                    context="history import",
+                )
+            if resp.status_code == 409:
+                skipped += 1
+                continue
+            if resp.status_code >= 400:
+                _raise_upstream_http(resp, context="history import")
+            imported += 1
+        return {"ok": True, "session_id": sid, "imported": imported, "skipped": skipped}
 
 class DemoOpenCodeStore:
     """In-memory interactive demo store for OpenCode native pane & Playwright smoke."""
