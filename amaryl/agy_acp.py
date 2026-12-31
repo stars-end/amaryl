@@ -139,6 +139,7 @@ AGY_GH_SHIM_RELATIVES = (AGY_GH_SHIM_RELATIVE, AGY_GH_SHIM_APP_RELATIVE)
 AGY_CHAIR_MAP_FILENAME = "agy-chair-map.json"
 AMARYL_AGY_ACP_ENV = "AMARYL_AGY_ACP"
 AMARYL_AGY_CHAIR_MAP_ENV = "AMARYL_AGY_CHAIR_MAP"
+AMARYL_STRATEGY_ACP_ENV = "AMARYL_STRATEGY_ACP"
 
 _ACTIVE_TOOL_STATUSES = frozenset({"in_progress", "pending", "running", "streaming", "started", "queued"})
 _TERMINAL_TOOL_STATUSES = frozenset({
@@ -407,6 +408,22 @@ class AgyRpcError(RuntimeError):
         super().__init__(message or "ACP RPC error")
         self.code = code
         self.data = data
+
+
+class StrategyIsolationError(RuntimeError):
+    """Raised when a Strategy scope operation would touch Execution state or accounts."""
+
+
+class StrategyHandoffConflictError(RuntimeError):
+    """Raised when a Strategy handoff key or source thread identity does not match."""
+
+
+class StrategyHandoffLoadError(RuntimeError):
+    """Raised when a Strategy handoff saved session is missing; never falls back to session/new."""
+
+    def __init__(self, message: str, *, fallback: dict[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.fallback = dict(fallback) if isinstance(fallback, dict) else {}
 
 
 QUOTA_EXHAUSTED_RPC_CODE = -32003
@@ -845,6 +862,7 @@ class AgySessionRecord:
     session_id: str = ""
     title: str = ""
     adhoc: bool = False
+    handoff: dict[str, Any] | None = None
     state: str = "idle"  # idle | working | error
     loaded: bool = False
     loading: bool = False
@@ -979,6 +997,9 @@ class AgySessionRecord:
         }
         if carry_over is not None:
             row["carry_over"] = carry_over
+        if self.handoff:
+            row["handoff"] = dict(self.handoff)
+            row["imported"] = bool(self.handoff.get("imported"))
         return row
 
     def to_snapshot(
@@ -1032,6 +1053,14 @@ class AgySessionRecord:
             "carry_over": carry_over,
             "active_turns": self.active_turns,
             **self.waiting_status_payload(),
+            **(
+                {
+                    "handoff": dict(self.handoff),
+                    "imported": bool(self.handoff.get("imported")),
+                }
+                if self.handoff
+                else {}
+            ),
         }
 
     def get_messages_page(
@@ -1061,7 +1090,7 @@ class AgySessionRecord:
         }
 
     def to_persisted(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "target_name": self.target_name,
             "cwd": self.cwd,
             "label": self.label,
@@ -1073,6 +1102,9 @@ class AgySessionRecord:
             "created_at": self.created_at,
             "updated_at": self.updated_at,
         }
+        if self.handoff:
+            payload["handoff"] = dict(self.handoff)
+        return payload
 
 
 class AgyAcpManager:
@@ -1088,10 +1120,18 @@ class AgyAcpManager:
         cancel_grace_seconds: float = CANCEL_GRACE_SECONDS,
         cancel_retry_delays: tuple[float, ...] = PROMPT_CANCEL_RETRY_DELAYS,
         background_stall_seconds: float = BACKGROUND_STALL_SECONDS,
+        strategy_scope: bool = False,
+        strategy_home: Path | None = None,
     ) -> None:
         self.cfg = cfg
         self._custom_command = command
         self._enable_control_socket = enable_control_socket
+        self._strategy_scope = bool(strategy_scope)
+        self._strategy_home: Path | None = (
+            Path(strategy_home).expanduser()
+            if strategy_home is not None
+            else ((cfg.state_dir.parent / "home") if strategy_scope else None)
+        )
         self._sessions: dict[str, AgySessionRecord] = {}
         self._by_sid: dict[str, str] = {}
         self._subscribers: dict[str, set[asyncio.Queue[tuple[str, dict[str, Any]] | None]]] = {}
@@ -1163,6 +1203,10 @@ class AgyAcpManager:
     @property
     def is_closing(self) -> bool:
         return self._closing
+
+    @property
+    def strategy_scope(self) -> bool:
+        return self._strategy_scope
 
     @property
     def available(self) -> bool:
@@ -1278,12 +1322,36 @@ class AgyAcpManager:
 
     def _refresh_chair_map(self) -> None:
         """Atomically refresh the 0600 canonical-cwd -> chair map read by the AGY gh shim."""
-        if self.cfg.demo:
+        if self.cfg.demo or self._strategy_scope:
             return
         _atomic_write_json_0600(agy_chair_map_path(self.cfg), self._chair_map_payload())
 
     def _acp_env(self) -> dict[str, str]:
-        return acp_launch_env(self.cfg)
+        if not self._strategy_scope:
+            return acp_launch_env(self.cfg)
+        # Isolated strategy scope: no execution authority, no gh shim, no chair map,
+        # and an isolated HOME/XDG tree so agy cannot see execution accounts/config.
+        env = self.cfg.agent_env()
+        env.pop(AMARYL_AGY_ACP_ENV, None)
+        env.pop(AMARYL_AGY_CHAIR_MAP_ENV, None)
+        shim = agy_gh_shim_dir()
+        parts = [
+            p
+            for p in env.get("PATH", "").split(os.pathsep)
+            if p and Path(p) != shim and not p.endswith("agy-bin")
+        ]
+        if parts:
+            env["PATH"] = os.pathsep.join(parts)
+        else:
+            env.pop("PATH", None)
+        home = self._strategy_home or (self.cfg.state_dir.parent / "home")
+        env["HOME"] = str(home)
+        env["XDG_CONFIG_HOME"] = str(home / ".config")
+        env["XDG_DATA_HOME"] = str(home / ".local" / "share")
+        env["XDG_STATE_HOME"] = str(home / ".local" / "state")
+        env["XDG_CACHE_HOME"] = str(home / ".cache")
+        env[AMARYL_STRATEGY_ACP_ENV] = "1"
+        return env
 
     def _save_persisted(self) -> None:
         if self.cfg.demo:
@@ -1415,6 +1483,7 @@ class AgyAcpManager:
                 session_id=sid,
                 title="" if has_pending_co else (str(prev.get("title") or "") if same_cwd else ""),
                 adhoc=False,
+                handoff=prev.get("handoff") if isinstance(prev.get("handoff"), dict) else None,
                 cached_preview="" if has_pending_co else (str(prev.get("last_preview") or "") if same_cwd else ""),
                 last_turn_id="" if has_pending_co else (str(prev.get("last_turn_id") or "") if same_cwd else ""),
                 created_at=str(prev.get("created_at") or stamp_now()),
@@ -1438,6 +1507,7 @@ class AgyAcpManager:
                 session_id=sid,
                 title="" if has_pending_co else str(prev.get("title") or ""),
                 adhoc=bool(prev.get("adhoc", True)),
+                handoff=prev.get("handoff") if isinstance(prev.get("handoff"), dict) else None,
                 cached_preview="" if has_pending_co else str(prev.get("last_preview") or ""),
                 last_turn_id="" if has_pending_co else str(prev.get("last_turn_id") or ""),
                 created_at=str(prev.get("created_at") or stamp_now()),
@@ -2112,6 +2182,10 @@ class AgyAcpManager:
             acct = self._active_account()
             if acct is not None and acct.app_data_dir:
                 cmd.extend(["--app-data-dir", acct.app_data_dir])
+        if self._strategy_scope:
+            # Strategy ACP always runs sandboxed without skip-permissions or execution settings.
+            cmd.append("--sandbox")
+            return cmd
         if self.cfg.agy_dangerously_skip_permissions:
             cmd.append("--dangerously-skip-permissions")
         if self.cfg.agy_settings_file is not None:
@@ -2204,6 +2278,8 @@ class AgyAcpManager:
 
     async def switch_account(self, account_id: str, *, carry_over: bool = True) -> dict[str, Any]:
         """Switch active Antigravity account, snapshot carry-over context, recycle ACP, and broadcast."""
+        if self._strategy_scope:
+            raise StrategyIsolationError("Strategy ACP scope cannot switch accounts.")
         clean_id = str(account_id or "").strip()
         if not self.cfg.agy_accounts:
             raise ValueError("No Antigravity accounts configured in [agy.accounts].")
@@ -3340,7 +3416,17 @@ class AgyAcpManager:
             assert_trusted_workspace(rec.cwd, self._trusted_roots())
             await self._ensure_process()
             _clear_session_error(rec)
-            if rec.session_id and self._has_pending_carryover_for(rec.target_name) and not rec.messages:
+            if rec.handoff and not rec.session_id:
+                rec.error = (
+                    "Strategy handoff has no saved session id; refusing to create a blank replacement chat."
+                )
+                raise StrategyHandoffLoadError(rec.error)
+            if (
+                rec.session_id
+                and not rec.handoff
+                and self._has_pending_carryover_for(rec.target_name)
+                and not rec.messages
+            ):
                 # Never resume an older stale session when a fresh carry-over targets the active account.
                 self._by_sid.pop(rec.session_id, None)
                 rec.session_id = ""
@@ -3361,6 +3447,13 @@ class AgyAcpManager:
                     rec.loading = False
                     return
                 except Exception as exc:
+                    if rec.handoff:
+                        # Strategy handoffs fail closed: never silently fall through to a blank session/new.
+                        rec.error = (
+                            f"Strategy handoff session {rec.session_id} could not be loaded: "
+                            f"{exc or type(exc).__name__}"
+                        )
+                        raise StrategyHandoffLoadError(rec.error) from exc
                     if not _is_session_not_found_error(exc):
                         # Preserve persisted session_id on timeouts/transient errors instead of silently wiping history.
                         rec.error = f"Failed to reload saved session {rec.session_id}: {exc or type(exc).__name__}"
@@ -3370,6 +3463,12 @@ class AgyAcpManager:
                     rec.session_id = ""
                 finally:
                     rec._replaying = False
+
+            if rec.handoff:
+                rec.error = (
+                    "Strategy handoff saved session is missing; refusing to create a blank replacement chat."
+                )
+                raise StrategyHandoffLoadError(rec.error)
 
             res = await self._rpc_call(
                 "session/new",
@@ -3456,6 +3555,56 @@ class AgyAcpManager:
             limit=limit,
             carry_over=self._carryover_preview(rec, include_messages=True),
         )
+
+    async def attach_handoff_session(
+        self,
+        target_name: str,
+        *,
+        cwd: str,
+        session_id: str,
+        handoff: dict[str, Any],
+        label: str = "",
+        title: str = "",
+    ) -> dict[str, Any]:
+        """Register an imported Strategy handoff target and load it fail-closed.
+
+        Never calls session/new: a missing saved session raises StrategyHandoffLoadError
+        and leaves the record unloaded with an honest error.
+        """
+        if not self._strategy_scope:
+            raise StrategyIsolationError(
+                "Handoff sessions can only be attached in an isolated strategy scope."
+            )
+        clean_target = str(target_name or "").strip()
+        if not TARGET_NAME_RE.fullmatch(clean_target):
+            raise ValueError("Invalid target_name.")
+        rec = self._sessions.get(clean_target)
+        if rec is None:
+            rec = AgySessionRecord(
+                target_name=clean_target,
+                cwd=str(cwd),
+                label=label or _default_label(clean_target),
+                title=title,
+                adhoc=True,
+                session_id=str(session_id or "").strip(),
+                handoff=dict(handoff),
+            )
+            self._sessions[clean_target] = rec
+        else:
+            rec.cwd = str(cwd)
+            rec.label = label or rec.label or _default_label(clean_target)
+            rec.title = title or rec.title
+            rec.adhoc = True
+            rec.session_id = str(session_id or "").strip()
+            rec.handoff = dict(handoff)
+            rec.loaded = False
+            rec.loading = False
+            rec.messages = []
+        if rec.session_id:
+            self._by_sid[rec.session_id] = clean_target
+        await self._ensure_loaded(rec)
+        await self._save_persisted_async()
+        return self._snapshot_for(rec)
 
     async def create_session(
         self,
@@ -4269,6 +4418,31 @@ class AgyAcpManager:
                 pass
         return replaced
 
+    def _record_handoff_turn(self, rec: AgySessionRecord) -> None:
+        if not rec.handoff:
+            return
+        info = self._agent_info if isinstance(self._agent_info, dict) else {}
+        client = str(info.get("name") or "").strip()
+        version = str(info.get("version") or "").strip()
+        if client and version:
+            client = f"{client} {version}"
+        model = rec.current_config("model") or ""
+        handoff = dict(rec.handoff)
+        handoff["imported"] = True
+        handoff["destination_label"] = handoff.get("destination_label") or "Imported"
+        handoff["responding_client"] = client
+        handoff["responding_model"] = model
+        handoff["turns"] = int(handoff.get("turns") or 0) + 1
+        handoff["last_turn_at"] = stamp_now()
+        rec.handoff = handoff
+        if rec.messages and rec.messages[-1].get("role") == "assistant":
+            rec.messages[-1]["attribution"] = {
+                "imported": True,
+                "destination_label": handoff["destination_label"],
+                "client": client,
+                "model": model,
+            }
+
     def _finish_turn_state(
         self,
         rec: AgySessionRecord,
@@ -4314,6 +4488,7 @@ class AgyAcpManager:
             last_asst_id = str(rec.messages[-1].get("id") or "")
         if not cancelled and was_tracked:
             rec.last_turn_id = turn_id or last_asst_id or rec.updated_at
+            self._record_handoff_turn(rec)
         self._flush_deltas(rec.target_name)
         if not cancelled and was_tracked and rec.background_pending:
             # agy ended the turn while a background task is still running. Stay in

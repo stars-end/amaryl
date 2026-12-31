@@ -737,3 +737,27 @@ def create_agy_manager(
     if probe_acp_daemon(cfg.resolved_agy_control_socket):
         return RemoteAgyAcpClient(cfg)
     return AgyAcpManager(cfg)
+
+
+def create_strategy_agy_manager(
+    cfg: BoardConfig,
+    *,
+    command: list[str] | None = None,
+) -> AgyAcpManager:
+    """Build an embedded, isolated Strategy ACP manager.
+
+    Never attaches to the Execution ACP daemon and never returns
+    ``RemoteAgyAcpClient``, regardless of ``cfg.agy_mode``: Strategy state,
+    accounts, chair map and turns stay in a separate scope under a dedicated
+    config/state/home tree.
+    """
+    from .strategy_agy_handoff import isolated_strategy_config
+
+    scope_cfg = isolated_strategy_config(cfg)
+    return AgyAcpManager(
+        scope_cfg,
+        command=command,
+        enable_control_socket=False,
+        strategy_scope=True,
+        strategy_home=scope_cfg.state_dir.parent / "home",
+    )
