@@ -34,6 +34,7 @@ from amaryl.session_identity import (
     is_execution_pinned_session,
     normalize_strategy_app,
     strategy_binding_ref,
+    strategy_destination_session_id,
     strategy_identity_refs,
     strategy_workspace_ref,
 )
@@ -232,6 +233,7 @@ class FakeAdapter:
         self.created_by_key: dict[str, str] = {}
         self.import_attempts = 0
         self.import_successes = 0
+        self.import_replays = 0
         self.imported_by_key: dict[str, int] = {}
         self.asset_fetch_calls: list[tuple[str, str]] = []
         self.asset_calls: list[dict[str, Any]] = []
@@ -452,6 +454,8 @@ class FakeAdapter:
         handoff_key: str = "",
         source_ref: Any = None,
         source_session_id: str = "",
+        title: str = "",
+        directory: str = "",
     ) -> dict[str, Any]:
         self.import_attempts += 1
         self.import_calls.append(
@@ -459,28 +463,64 @@ class FakeAdapter:
                 "raw_session_id": raw_session_id,
                 "handoff_key": handoff_key,
                 "source_session_id": source_session_id,
+                "title": title,
+                "directory": directory,
                 "messages": copy.deepcopy(messages),
             }
         )
         if self.fail_import:
             raise RuntimeError(self.import_error_text)
-        session = self.sessions.get(raw_session_id)
-        if session is None:
-            raise KeyError(f"missing {raw_session_id}")
-        if handoff_key and handoff_key in self.imported_by_key:
-            return {"ok": True, "imported": 0, "skipped": len(messages)}
-        for index, message in enumerate(messages):
-            session["messages"].append(
-                {
-                    "id": f"msg_import_{index}",
-                    "role": str(message.get("role") or "user"),
-                    "text": str(message.get("text") or ""),
-                }
-            )
+        clean_source = str(source_session_id or "").strip()
+        source_session = self.sessions.get(clean_source) if clean_source else None
+        if source_session is not None:
+            source_messages = copy.deepcopy(source_session["messages"])
+        else:
+            source_messages = copy.deepcopy(messages)
+
+        def _signature(rows: list[dict[str, Any]]) -> list[tuple[str, str]]:
+            return [
+                (
+                    str(row.get("role") or "").strip().lower(),
+                    str(row.get("text") or "").strip(),
+                )
+                for row in rows
+                if isinstance(row, dict)
+            ]
+
+        existing = self.sessions.get(raw_session_id)
+        if existing is not None:
+            existing_messages = existing.get("messages") or []
+            if not existing_messages:
+                raise StrategyNativeError("strategy destination history is empty")
+            if _signature(existing_messages) != _signature(source_messages):
+                raise StrategyNativeError("strategy destination history does not match source")
+            self.import_replays += 1
+            return {"ok": True, "session_id": raw_session_id, "imported": len(source_messages), "skipped": 0}
+        if not source_messages:
+            return {"ok": True, "session_id": raw_session_id, "imported": 0, "skipped": 0}
+        dest_title = str(
+            title
+            or (source_session or {}).get("title")
+            or "Strategy session"
+        )
+        dest_dir = str(
+            directory
+            or getattr(ref, "workspace_dir", "")
+            or (source_session or {}).get("directory")
+            or SOURCE_DIR
+        )
+        self.sessions[raw_session_id] = {
+            "title": dest_title,
+            "directory": dest_dir,
+            "messages": source_messages,
+            "permissions": [],
+            "assets": [],
+            "blobs": {},
+        }
         if handoff_key:
-            self.imported_by_key[handoff_key] = len(messages)
+            self.imported_by_key[handoff_key] = len(source_messages)
         self.import_successes += 1
-        return {"ok": True, "imported": len(messages), "skipped": 0}
+        return {"ok": True, "session_id": raw_session_id, "imported": len(source_messages), "skipped": 0}
 
 
 def _service(adapter: FakeAdapter, tmp_path: Path, cfg: BoardConfig | None = None, clock=None) -> StrategySessionService:
@@ -948,13 +988,14 @@ def test_handoff_confirm_failure_preserves_setup_and_reconciles_retries(
     for raw in (SOURCE_SID, SOURCE_DIR, UPSTREAM):
         assert raw not in caplog.text
         assert raw not in str(failed_exc.value)
-    assert adapter.create_attempts == 1
+    assert adapter.create_attempts == 0
     assert adapter.import_attempts == 1
     assert adapter.import_successes == 0
+    dest_sid = strategy_destination_session_id(normalize_strategy_key("handoff-lifecycle-1"))
     stored_failed = service.registry.get_handoff("handoff-lifecycle-1")
     assert stored_failed is not None
     assert stored_failed["status"] == "failed"
-    assert stored_failed["native_destination"]["session_id"] == DEST_SID
+    assert stored_failed["native_destination"]["session_id"] == dest_sid
 
     # Failed transfer preserves the last working source setup.
     assert service.read_session(source_handle, binding())["messages"][-1]["text"] == "Working turn before transfer"
@@ -978,11 +1019,11 @@ def test_handoff_confirm_failure_preserves_setup_and_reconciles_retries(
     assert completed["skipped"] == 0
     assert completed["destination"]["title"] == "Strategy check-in copy"
     assert completed["session_handle"] != source_handle
-    assert adapter.create_attempts == 1
+    assert adapter.create_attempts == 0
     assert adapter.import_attempts == 2
     assert adapter.import_successes == 1
-    assert len(adapter.sessions[DEST_SID]["messages"]) == 4
-    assert [m["text"] for m in adapter.sessions[DEST_SID]["messages"]] == [
+    assert len(adapter.sessions[dest_sid]["messages"]) == 4
+    assert [m["text"] for m in adapter.sessions[dest_sid]["messages"]] == [
         m["text"] for m in adapter.sessions[SOURCE_SID]["messages"]
     ]
     _assert_no_raw(completed)
@@ -993,9 +1034,9 @@ def test_handoff_confirm_failure_preserves_setup_and_reconciles_retries(
     assert replay["idempotent_replay"] is True
     assert replay["reconciled"] is True
     assert replay["session_handle"] == completed["session_handle"]
-    assert adapter.create_attempts == 1
+    assert adapter.create_attempts == 0
     assert adapter.import_attempts == 2
-    assert len(adapter.sessions[DEST_SID]["messages"]) == 4
+    assert len(adapter.sessions[dest_sid]["messages"]) == 4
     _assert_no_raw(replay)
 
     # Successful transfer supersedes the old source handle; native history stays.
@@ -1014,6 +1055,212 @@ def test_handoff_confirm_failure_preserves_setup_and_reconciles_retries(
     assert pins.read_text(encoding="utf-8") == f"atlas-lead={ATLAS_SID}\nstrategy-analyst={STRAT_SID}\n"
     assert resolve_lead(cfg, "atlas-lead") == ("atlas-lead", ATLAS_SID)
     assert execution_pinned_session_map(cfg) == {ATLAS_SID: "atlas-lead"}
+
+
+def test_confirm_handoff_imports_without_precreating_destination(tmp_path: Path) -> None:
+    cfg, _pins = _write_config(tmp_path)
+
+    class StrictImportOnlyAdapter(FakeAdapter):
+        def __init__(self) -> None:
+            super().__init__()
+            self.events: list[str] = []
+
+        async def create_session(
+            self,
+            ref: Any,
+            *,
+            title: str,
+            directory: str,
+            handoff_key: str = "",
+        ) -> dict[str, Any]:
+            self.events.append("create_session")
+            return await super().create_session(
+                ref,
+                title=title,
+                directory=directory,
+                handoff_key=handoff_key,
+            )
+
+        async def import_history(
+            self,
+            ref: Any,
+            raw_session_id: str,
+            messages: list[dict[str, Any]],
+            *,
+            handoff_key: str = "",
+            source_ref: Any = None,
+            source_session_id: str = "",
+            title: str = "",
+            directory: str = "",
+        ) -> dict[str, Any]:
+            self.events.append("import_history")
+            if raw_session_id in self.sessions:
+                raise StrategyNativeError("destination must be created by import")
+            return await super().import_history(
+                ref,
+                raw_session_id,
+                messages,
+                handoff_key=handoff_key,
+                source_ref=source_ref,
+                source_session_id=source_session_id,
+                title=title,
+                directory=directory,
+            )
+
+    adapter = StrictImportOnlyAdapter()
+    service = _service(adapter, tmp_path, cfg)
+    preview = service.establish_session(
+        binding(),
+        raw_session_id=SOURCE_SID,
+        title=SOURCE_TITLE,
+        directory=SOURCE_DIR,
+        raw_target_name=RAW_TARGET,
+        upstream_ref=UPSTREAM,
+        transfer_only=True,
+        handoff_key="handoff-import-only-1",
+        destination_title="Strategy copy",
+    )
+    assert preview["mode"] == "handoff_preview"
+    assert adapter.events == []
+    completed = service.establish_session(
+        binding(),
+        confirm=True,
+        transfer_only=True,
+        handoff_key="handoff-import-only-1",
+        destination_title="Strategy copy",
+    )
+    dest_sid = strategy_destination_session_id(normalize_strategy_key("handoff-import-only-1"))
+    assert adapter.events == ["import_history"]
+    assert adapter.create_attempts == 0
+    assert completed["mode"] == "handoff_complete"
+    assert completed["imported"] == 2
+    assert completed["skipped"] == 0
+    assert len(adapter.sessions[dest_sid]["messages"]) == 2
+    assert [m["text"] for m in adapter.sessions[dest_sid]["messages"]] == [
+        m["text"] for m in adapter.sessions[SOURCE_SID]["messages"]
+    ]
+    assert adapter.sessions[dest_sid]["title"] == "Strategy copy"
+    assert adapter.sessions[dest_sid]["directory"] == SOURCE_DIR
+    last_import = adapter.import_calls[-1]
+    assert last_import["raw_session_id"] == dest_sid
+    assert last_import["title"] == "Strategy copy"
+    assert last_import["directory"] == SOURCE_DIR
+    assert adapter.import_replays == 0
+    _assert_no_raw(completed)
+
+
+def test_confirm_handoff_retry_after_failure_restart_and_committed_replay(tmp_path: Path) -> None:
+    cfg, _pins = _write_config(tmp_path)
+    adapter = FakeAdapter()
+    state_dir = tmp_path / "strategy-state"
+    service = StrategySessionService(adapter, state_dir=state_dir, cfg=cfg)
+    key = "handoff-restart-1"
+    preview = service.establish_session(
+        binding(),
+        raw_session_id=SOURCE_SID,
+        title=SOURCE_TITLE,
+        directory=SOURCE_DIR,
+        raw_target_name=RAW_TARGET,
+        upstream_ref=UPSTREAM,
+        transfer_only=True,
+        handoff_key=key,
+    )
+    assert preview["mode"] == "handoff_preview"
+    dest_sid = strategy_destination_session_id(normalize_strategy_key(key))
+    adapter.fail_import = True
+    with pytest.raises(StrategyNativeError):
+        service.establish_session(binding(), confirm=True, transfer_only=True, handoff_key=key)
+    stored_failed = service.registry.get_handoff(key)
+    assert stored_failed is not None
+    assert stored_failed["status"] == "failed"
+    assert stored_failed["native_destination"]["session_id"] == dest_sid
+    assert adapter.create_attempts == 0
+    assert dest_sid not in adapter.sessions
+
+    # Simulate a committed native import whose completion receipt was lost,
+    # then restart with a fresh service/registry and reconcile via 409 verify.
+    adapter.fail_import = False
+    adapter.sessions[dest_sid] = {
+        "title": SOURCE_TITLE,
+        "directory": SOURCE_DIR,
+        "messages": copy.deepcopy(adapter.sessions[SOURCE_SID]["messages"]),
+        "permissions": [],
+        "assets": [],
+        "blobs": {},
+    }
+    restarted = StrategySessionService(adapter, state_dir=state_dir, cfg=cfg)
+    completed = restarted.establish_session(binding(), confirm=True, transfer_only=True, handoff_key=key)
+    assert completed["mode"] == "handoff_complete"
+    assert completed["imported"] == 2
+    assert completed["skipped"] == 0
+    assert adapter.create_attempts == 0
+    assert adapter.import_replays == 1
+    assert len(adapter.sessions[dest_sid]["messages"]) == 2
+    _assert_no_raw(completed)
+
+    # A fresh failure with no destination, then retry after restart creates it.
+    adapter2 = FakeAdapter()
+    state_dir2 = tmp_path / "strategy-state-2"
+    service2 = StrategySessionService(adapter2, state_dir=state_dir2, cfg=cfg)
+    key2 = "handoff-restart-2"
+    preview2 = service2.establish_session(
+        binding(),
+        raw_session_id=SOURCE_SID,
+        title=SOURCE_TITLE,
+        directory=SOURCE_DIR,
+        raw_target_name=RAW_TARGET,
+        upstream_ref=UPSTREAM,
+        transfer_only=True,
+        handoff_key=key2,
+    )
+    assert preview2["mode"] == "handoff_preview"
+    dest_sid2 = strategy_destination_session_id(normalize_strategy_key(key2))
+    adapter2.fail_import = True
+    with pytest.raises(StrategyNativeError):
+        service2.establish_session(binding(), confirm=True, transfer_only=True, handoff_key=key2)
+    adapter2.fail_import = False
+    restarted2 = StrategySessionService(adapter2, state_dir=state_dir2, cfg=cfg)
+    completed2 = restarted2.establish_session(binding(), confirm=True, transfer_only=True, handoff_key=key2)
+    assert completed2["mode"] == "handoff_complete"
+    assert completed2["imported"] == 2
+    assert dest_sid2 in adapter2.sessions
+    assert len(adapter2.sessions[dest_sid2]["messages"]) == 2
+    assert adapter2.import_successes == 1
+    assert adapter2.create_attempts == 0
+
+    # A mismatched existing destination fails closed and preserves failed state.
+    adapter3 = FakeAdapter()
+    state_dir3 = tmp_path / "strategy-state-3"
+    service3 = StrategySessionService(adapter3, state_dir=state_dir3, cfg=cfg)
+    key3 = "handoff-restart-mismatch"
+    service3.establish_session(
+        binding(),
+        raw_session_id=SOURCE_SID,
+        title=SOURCE_TITLE,
+        directory=SOURCE_DIR,
+        raw_target_name=RAW_TARGET,
+        upstream_ref=UPSTREAM,
+        transfer_only=True,
+        handoff_key=key3,
+    )
+    dest_sid3 = strategy_destination_session_id(normalize_strategy_key(key3))
+    adapter3.fail_import = True
+    with pytest.raises(StrategyNativeError):
+        service3.establish_session(binding(), confirm=True, transfer_only=True, handoff_key=key3)
+    adapter3.fail_import = False
+    adapter3.sessions[dest_sid3] = {
+        "title": SOURCE_TITLE,
+        "directory": SOURCE_DIR,
+        "messages": [],
+        "permissions": [],
+        "assets": [],
+        "blobs": {},
+    }
+    with pytest.raises(StrategyNativeError):
+        service3.establish_session(binding(), confirm=True, transfer_only=True, handoff_key=key3)
+    stored_mismatch = service3.registry.get_handoff(key3)
+    assert stored_mismatch is not None
+    assert stored_mismatch["status"] == "failed"
 
 
 def test_handoff_cancel_preserves_setup_and_rejects_confirm(tmp_path: Path) -> None:
@@ -1300,6 +1547,50 @@ def test_opencode_strategy_adapter_mocktransport_methods(tmp_path: Path) -> None
     cfg, _pins = _write_config(tmp_path)
     seen: list[dict[str, Any]] = []
     create_calls = 0
+    import_dest_sid = strategy_destination_session_id("handoff-key-1")
+    mismatch_sid = "ses_mismatch1"
+    empty_sid = "ses_empty1"
+    import_dest_dir = "/work/strategy/imported"
+    import_title = "Imported strategy title"
+    source_export = {
+        "info": {
+            "id": SOURCE_SID,
+            "title": SOURCE_TITLE,
+            "directory": SOURCE_DIR,
+            "parentID": "ses_parent01",
+            "time": {"created": 1, "updated": 2},
+        },
+        "messages": [
+            {
+                "id": "msg_src_user",
+                "role": "user",
+                "parts": [{"type": "text", "text": "source user"}],
+            },
+            {
+                "id": "msg_src_assistant",
+                "role": "assistant",
+                "parts": [{"type": "text", "text": "source assistant"}],
+            },
+        ],
+    }
+    imported_sessions: dict[str, dict[str, Any]] = {
+        mismatch_sid: {
+            "info": {"id": mismatch_sid, "title": "Existing mismatch", "directory": import_dest_dir},
+            "messages": [
+                {
+                    "id": "msg_other",
+                    "role": "user",
+                    "parts": [{"type": "text", "text": "different history"}],
+                }
+            ],
+        },
+        empty_sid: {
+            "info": {"id": empty_sid, "title": "Existing empty", "directory": import_dest_dir},
+            "messages": [],
+        },
+    }
+    allowed_dest_ids = {import_dest_sid, mismatch_sid, empty_sid}
+    parent_keys = {"parent", "parentid", "parentsessionid", "parentmessageid"}
 
     def handler(request: httpx.Request) -> httpx.Response:
         nonlocal create_calls
@@ -1336,18 +1627,43 @@ def test_opencode_strategy_adapter_mocktransport_methods(tmp_path: Path) -> None
             if create_calls == 1:
                 return httpx.Response(400, json={"error": "id not accepted"})
             return httpx.Response(200, json={"id": DEST_SID, "title": "T", "directory": "/work/strategy/dest"})
-        if request.method == "GET" and path == f"/api/experimental/session/{SOURCE_SID}/export":
-            return httpx.Response(
-                200,
-                json={
-                    "messages": [
-                        {"role": "user", "parts": [{"type": "text", "text": "source user"}]},
-                        {"role": "assistant", "text": "source assistant"},
-                    ]
-                },
-            )
+        if (
+            request.method == "GET"
+            and path.startswith("/api/experimental/session/")
+            and path.endswith("/export")
+        ):
+            export_sid = path.split("/")[4]
+            if export_sid == SOURCE_SID:
+                return httpx.Response(200, json=copy.deepcopy(source_export))
+            if export_sid in imported_sessions:
+                return httpx.Response(200, json=copy.deepcopy(imported_sessions[export_sid]))
+            return httpx.Response(404, json={"error": "missing session"})
         if request.method == "POST" and path == "/api/experimental/session/import":
-            return httpx.Response(200, json={"imported": 2, "skipped": 0, "session_id": DEST_SID})
+            if not isinstance(payload, dict) or set(payload) != {"info", "messages", "location"}:
+                return httpx.Response(400, json={"error": "invalid import payload"})
+            info = payload.get("info")
+            raw_messages = payload.get("messages")
+            location = payload.get("location")
+            if not isinstance(info, dict) or not isinstance(raw_messages, list) or not isinstance(location, dict):
+                return httpx.Response(400, json={"error": "invalid import fields"})
+            if any(str(key).strip().lower().replace("_", "") in parent_keys for key in info):
+                return httpx.Response(400, json={"error": "parent linkage must be stripped"})
+            dest_id = info.get("id")
+            if dest_id not in allowed_dest_ids:
+                return httpx.Response(400, json={"error": "unexpected destination id"})
+            if info.get("title") != import_title:
+                return httpx.Response(400, json={"error": "unexpected destination title"})
+            if raw_messages != source_export["messages"]:
+                return httpx.Response(400, json={"error": "messages must use raw export schema"})
+            if location.get("directory") != import_dest_dir:
+                return httpx.Response(400, json={"error": "unexpected destination directory"})
+            if dest_id in imported_sessions:
+                return httpx.Response(409, json={"error": "Session already exists"})
+            imported_sessions[dest_id] = {
+                "info": copy.deepcopy(info),
+                "messages": copy.deepcopy(raw_messages),
+            }
+            return httpx.Response(200, json={"imported": len(raw_messages), "skipped": 0, "session_id": dest_id})
         return httpx.Response(404, json={"error": "unexpected path"})
 
     async def run() -> None:
@@ -1380,18 +1696,53 @@ def test_opencode_strategy_adapter_mocktransport_methods(tmp_path: Path) -> None
                 ref,
                 title="T",
                 directory="/work/strategy/dest",
-                handoff_key="handoff-key-1",
+                handoff_key="create-key-1",
             )
             assert created["id"] == DEST_SID
             imported = await adapter.import_history(
                 ref,
-                DEST_SID,
+                import_dest_sid,
                 [],
                 handoff_key="handoff-key-1",
                 source_ref=ref,
                 source_session_id=SOURCE_SID,
+                title=import_title,
+                directory=import_dest_dir,
             )
-            assert imported == {"ok": True, "session_id": DEST_SID, "imported": 2, "skipped": 0}
+            assert imported == {"ok": True, "session_id": import_dest_sid, "imported": 2, "skipped": 0}
+            replay = await adapter.import_history(
+                ref,
+                import_dest_sid,
+                [],
+                handoff_key="handoff-key-1",
+                source_ref=ref,
+                source_session_id=SOURCE_SID,
+                title=import_title,
+                directory=import_dest_dir,
+            )
+            assert replay == {"ok": True, "session_id": import_dest_sid, "imported": 2, "skipped": 0}
+            with pytest.raises(StrategyNativeError):
+                await adapter.import_history(
+                    ref,
+                    mismatch_sid,
+                    [],
+                    handoff_key="handoff-key-mismatch",
+                    source_ref=ref,
+                    source_session_id=SOURCE_SID,
+                    title=import_title,
+                    directory=import_dest_dir,
+                )
+            with pytest.raises(StrategyNativeError):
+                await adapter.import_history(
+                    ref,
+                    empty_sid,
+                    [],
+                    handoff_key="handoff-key-empty",
+                    source_ref=ref,
+                    source_session_id=SOURCE_SID,
+                    title=import_title,
+                    directory=import_dest_dir,
+                )
 
     asyncio.run(run())
     prompt_call = next(item for item in seen if item["path"].endswith("/prompt"))
@@ -1402,11 +1753,33 @@ def test_opencode_strategy_adapter_mocktransport_methods(tmp_path: Path) -> None
     assert asset_call["params"]["counts"] == "true"
     create_posts = [item for item in seen if item["method"] == "POST" and item["path"] == "/api/session"]
     assert len(create_posts) == 2
-    assert re.fullmatch(r"ses_[0-9a-f]{24}", create_posts[0]["json"]["id"])
+    assert create_posts[0]["json"]["id"] == strategy_destination_session_id("create-key-1")
     assert "id" not in create_posts[1]["json"]
-    import_call = next(item for item in seen if item["path"] == "/api/experimental/session/import")
-    assert [m["role"] for m in import_call["json"]["messages"]] == ["user", "assistant"]
-    assert import_call["json"]["messages"][0]["text"] == "source user"
+    import_calls = [item for item in seen if item["path"] == "/api/experimental/session/import"]
+    assert len(import_calls) == 4
+    first_payload = import_calls[0]["json"]
+    assert set(first_payload) == {"info", "messages", "location"}
+    assert first_payload["info"]["id"] == import_dest_sid
+    assert first_payload["info"]["title"] == import_title
+    assert first_payload["info"]["directory"] == SOURCE_DIR
+    assert not any(
+        str(key).strip().lower().replace("_", "") in parent_keys for key in first_payload["info"]
+    )
+    assert first_payload["messages"] == source_export["messages"]
+    assert "text" not in first_payload["messages"][0]
+    assert first_payload["location"] == {"directory": import_dest_dir}
+    assert any(
+        item["method"] == "GET" and item["path"] == f"/api/experimental/session/{import_dest_sid}/export"
+        for item in seen
+    )
+    assert any(
+        item["method"] == "GET" and item["path"] == f"/api/experimental/session/{mismatch_sid}/export"
+        for item in seen
+    )
+    assert any(
+        item["method"] == "GET" and item["path"] == f"/api/experimental/session/{empty_sid}/export"
+        for item in seen
+    )
     assert not any(
         item["method"] == "POST" and (item["path"].endswith("/message") or item["path"].endswith("/synthetic"))
         for item in seen
@@ -1450,6 +1823,73 @@ def test_opencode_adapter_import_history_fails_closed_without_synthetic(tmp_path
     asyncio.run(run())
     assert ("POST", "/api/experimental/session/import") in seen
     assert any(method == "GET" and path.endswith("/export") for method, path in seen)
+    assert not any(path.endswith("/message") or path.endswith("/synthetic") for _method, path in seen)
+
+
+def test_opencode_adapter_import_history_zero_messages_and_unusable_export(tmp_path: Path) -> None:
+    cfg, _pins = _write_config(tmp_path)
+    seen: list[tuple[str, str]] = []
+    export_body: dict[str, Any] = {"info": {"id": SOURCE_SID, "title": SOURCE_TITLE}, "messages": []}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path))
+        if request.method == "GET" and request.url.path.endswith("/export"):
+            return httpx.Response(200, json=export_body)
+        if request.url.path == "/api/experimental/session/import":
+            return httpx.Response(500, json={"error": "should not be called"})
+        return httpx.Response(404, json={"error": "unexpected"})
+
+    async def run() -> None:
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url=UPSTREAM) as client:
+            adapter = OpenCodeStrategyAdapter(client, cfg)
+            ref = _adapter_ref()
+            empty = await adapter.import_history(
+                ref,
+                DEST_SID,
+                [],
+                handoff_key="hk1_zero",
+                source_ref=ref,
+                source_session_id=SOURCE_SID,
+                title="Empty copy",
+                directory=SOURCE_DIR,
+            )
+            assert empty == {"ok": True, "session_id": DEST_SID, "imported": 0, "skipped": 0}
+            export_body.clear()
+            export_body.update({"info": {"id": SOURCE_SID, "title": SOURCE_TITLE}})
+            with pytest.raises(StrategyNativeError):
+                await adapter.import_history(
+                    ref,
+                    DEST_SID,
+                    [],
+                    handoff_key="hk1_missing_messages",
+                    source_ref=ref,
+                    source_session_id=SOURCE_SID,
+                    title="Broken copy",
+                    directory=SOURCE_DIR,
+                )
+            export_body.clear()
+            export_body.update(
+                {
+                    "messages": [
+                        {"id": "msg_one", "role": "user", "parts": [{"type": "text", "text": "hi"}]}
+                    ]
+                }
+            )
+            with pytest.raises(StrategyNativeError):
+                await adapter.import_history(
+                    ref,
+                    DEST_SID,
+                    [],
+                    handoff_key="hk1_missing_info",
+                    source_ref=ref,
+                    source_session_id=SOURCE_SID,
+                    title="Broken copy",
+                    directory=SOURCE_DIR,
+                )
+
+    asyncio.run(run())
+    assert not any(path == "/api/experimental/session/import" for _method, path in seen)
     assert not any(path.endswith("/message") or path.endswith("/synthetic") for _method, path in seen)
 
 

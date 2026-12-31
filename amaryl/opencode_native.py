@@ -40,6 +40,7 @@ from .session_identity import (
     read_worker_pool_hosts,
     resolve_pool_host_password_file,
     resolve_target_kind,
+    strategy_destination_session_id,
 )
 from .async_utils import await_or_shutdown
 
@@ -2826,10 +2827,7 @@ class OpenCodeStrategyAdapter:
         ]
         payloads: list[dict[str, Any]] = list(base_payloads)
         if handoff_key:
-            digest = hashlib.sha256(
-                f"amaryl:strategy-session-create:v1:{handoff_key}".encode("utf-8")
-            ).hexdigest()[:24]
-            deterministic_id = f"ses_{digest}"
+            deterministic_id = strategy_destination_session_id(handoff_key)
             payloads = [{"id": deterministic_id, **base_payloads[0]}, *base_payloads]
         resp: httpx.Response | None = None
         for index, payload in enumerate(payloads):
@@ -2923,6 +2921,28 @@ class OpenCodeStrategyAdapter:
             normalized.append(entry)
         return normalized
 
+    @staticmethod
+    def _strip_parent_linkage(info: dict[str, Any]) -> dict[str, Any]:
+        cleaned: dict[str, Any] = {}
+        for key, value in info.items():
+            normalized = str(key).strip().lower().replace("_", "")
+            if normalized in {"parent", "parentid", "parentsessionid", "parentmessageid"}:
+                continue
+            cleaned[key] = value
+        return cleaned
+
+    @classmethod
+    def _history_message_signature(cls, message: Any) -> tuple[str, str]:
+        if not isinstance(message, dict):
+            return ("", "")
+        role = message.get("role")
+        if not role and isinstance(message.get("info"), dict):
+            role = message["info"].get("role")
+        return (
+            str(role or "").strip().lower(),
+            cls._history_message_text(message),
+        )
+
     async def import_history(
         self,
         ref: Any,
@@ -2932,6 +2952,8 @@ class OpenCodeStrategyAdapter:
         handoff_key: str = "",
         source_ref: Any = None,
         source_session_id: str = "",
+        title: str = "",
+        directory: str = "",
     ) -> dict[str, Any]:
         from .strategy_handles import StrategyNativeError
 
@@ -2942,23 +2964,43 @@ class OpenCodeStrategyAdapter:
             target.password_file,
             base_headers={"accept": "application/json", "content-type": "application/json"},
         )
-        normalized = self._normalize_history_messages(messages)
-        export_doc: dict[str, Any] = {}
+        export_info: dict[str, Any] = {}
         clean_source = str(source_session_id or "").strip()
         if clean_source:
             export_doc = await self.export_session(source_ref if source_ref is not None else ref, clean_source)
-            exported_messages = export_doc.get("messages")
-            if isinstance(exported_messages, list) and exported_messages:
-                normalized = self._normalize_history_messages(exported_messages)
-        if not normalized:
+            raw_info = export_doc.get("info")
+            raw_exported_messages = export_doc.get("messages")
+            if not isinstance(raw_info, dict):
+                raise StrategyNativeError("OpenCode native session export returned no session info")
+            if not isinstance(raw_exported_messages, list):
+                raise StrategyNativeError("OpenCode native session export returned no messages")
+            export_info = raw_info
+            raw_messages = raw_exported_messages
+        else:
+            if not isinstance(messages, list):
+                raise StrategyNativeError("OpenCode native session import requires a message list")
+            raw_messages = messages
+        if not raw_messages:
             return {"ok": True, "session_id": sid, "imported": 0, "skipped": 0}
+        dest_title = str(title or export_info.get("title") or "").strip() or "Strategy session"
+        ref_directory = str(getattr(ref, "workspace_dir", "") or "").strip()
+        dest_dir = str(
+            directory
+            or ref_directory
+            or export_info.get("directory")
+            or export_info.get("cwd")
+            or ""
+        ).strip()
+        if not dest_dir:
+            raise StrategyNativeError("OpenCode native session import requires a destination directory")
+        info = self._strip_parent_linkage(dict(export_info))
+        info["id"] = sid
+        info["title"] = dest_title
         payload: dict[str, Any] = {
-            "session_id": sid,
-            "handoff_key": handoff_key,
-            "messages": normalized,
+            "info": info,
+            "messages": raw_messages,
+            "location": {"directory": dest_dir},
         }
-        if export_doc:
-            payload["export"] = export_doc
         resp = await self._post_json(
             f"{base}/api/experimental/session/import",
             payload,
@@ -2968,7 +3010,27 @@ class OpenCodeStrategyAdapter:
         if resp.status_code in (404, 405):
             raise StrategyNativeError("OpenCode native session import is unsupported; refusing synthetic fallback")
         if resp.status_code == 409:
-            return {"ok": True, "session_id": sid, "imported": 0, "skipped": len(normalized)}
+            try:
+                existing_doc = await self.export_session(ref, sid)
+            except (StrategyNativeError, OpenCodeUpstreamError, OpenCodeUnavailableError) as exc:
+                raise StrategyNativeError(
+                    "OpenCode session import conflict could not be verified"
+                ) from exc
+            existing_messages = existing_doc.get("messages")
+            if not isinstance(existing_messages, list) or not existing_messages:
+                raise StrategyNativeError("OpenCode session import conflict destination history is empty")
+            expected_signatures = [self._history_message_signature(m) for m in raw_messages]
+            actual_signatures = [self._history_message_signature(m) for m in existing_messages]
+            if actual_signatures != expected_signatures:
+                raise StrategyNativeError(
+                    "OpenCode session import conflict destination history does not match source"
+                )
+            return {
+                "ok": True,
+                "session_id": sid,
+                "imported": len(raw_messages),
+                "skipped": 0,
+            }
         if resp.status_code >= 400:
             _raise_upstream_http(resp, context="history import")
         try:
@@ -2983,7 +3045,7 @@ class OpenCodeStrategyAdapter:
         imported_count = (
             int(raw_imported)
             if isinstance(raw_imported, (int, float)) and not isinstance(raw_imported, bool)
-            else len(normalized)
+            else len(raw_messages)
         )
         skipped_count = (
             int(raw_skipped)

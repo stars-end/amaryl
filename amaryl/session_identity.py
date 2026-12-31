@@ -112,6 +112,18 @@ def strategy_workspace_ref(app: str, directory: str) -> str:
     return opaque_strategy_ref("ws1", app, directory)
 
 
+def strategy_destination_session_id(handoff_key: object) -> str:
+    """Return the deterministic native destination id for one strategy handoff key.
+
+    OpenCode V2 creates sessions during import using `info.id`, so the strategy
+    service and adapter must derive the same destination id from the normalized
+    handoff key without pre-creating the session.
+    """
+    key = str(handoff_key or "")
+    digest = hashlib.sha256(f"amaryl:strategy-session-create:v1:{key}".encode("utf-8")).hexdigest()[:24]
+    return f"ses_{digest}"
+
+
 def normalize_participant_kind(raw: object) -> str | None:
     """Return the persisted authoritative kind, or None when absent/invalid.
 

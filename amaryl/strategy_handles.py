@@ -49,6 +49,7 @@ from .session_identity import (
     read_worker_pool_hosts,
     resolve_target_kind,
     strategy_binding_ref,
+    strategy_destination_session_id,
     strategy_workspace_ref,
 )
 
@@ -2442,7 +2443,7 @@ class StrategySessionService:
     ``stream_events(ref, raw_session_id, *, is_disconnected, shutdown_event)``,
     ``create_session(ref, *, title, directory, handoff_key)``, and
     ``import_history(ref, raw_session_id, messages, *, handoff_key, source_ref,
-    source_session_id)``.
+    source_session_id, title, directory)``.
     """
 
     def __init__(
@@ -2959,13 +2960,16 @@ class StrategySessionService:
             self._logger.info("strategy session handoff preview key=%s", handoff_key_value)
             return preview_result
 
-        # confirm=True: one-time transfer with destination reuse/reconciliation.
+        # confirm=True: one-time transfer. OpenCode V2 creates the destination
+        # session during import using info.id, so never pre-create it here.
         existing_dest = existing.get("native_destination") if isinstance(existing, dict) else None
-        dest_sid = ""
+        deterministic_dest_sid = strategy_destination_session_id(handoff_key_value)
+        dest_sid = deterministic_dest_sid
+        recorded_dest_sid = ""
         if isinstance(existing_dest, dict):
             candidate = str(existing_dest.get("session_id") or "").strip()
             if SESSION_ID_RE.fullmatch(candidate):
-                dest_sid = candidate
+                recorded_dest_sid = candidate
         dest_ref_base = NativeSessionRef(
             raw_target_name=raw_target,
             upstream_ref=upstream,
@@ -2974,7 +2978,7 @@ class StrategySessionService:
             kind="strategy",
             host_ref=host_ref_value,
             participant_handle=participant_handle_value,
-            binding_ref=strategy_binding_ref(app_value, dest_sid) if dest_sid else "",
+            binding_ref=strategy_binding_ref(app_value, dest_sid),
             workspace_ref=dest_workspace_ref,
             destination_ref=destination_ref_for(norm.destination),
             account_ref=account_ref_for(norm.account),
@@ -2982,52 +2986,52 @@ class StrategySessionService:
             profile=profile_value,
             handoff_key=handoff_key_value,
         )
-        dest_verified = False
-        if dest_sid:
-            probe: Any = None
+        if recorded_dest_sid and recorded_dest_sid != deterministic_dest_sid:
+            # Reuse a legacy recorded destination only when the adapter confirms
+            # it still exists; otherwise derive the deterministic id again.
+            confirmed = False
             if callable(getattr(self.adapter, "probe_session", None)):
                 try:
-                    probe = self._call_adapter("probe_session", replace(dest_ref_base, raw_session_id=dest_sid), dest_sid)
+                    probe = self._call_adapter(
+                        "probe_session",
+                        replace(dest_ref_base, raw_session_id=recorded_dest_sid),
+                        recorded_dest_sid,
+                    )
                 except StrategyNativeError:
                     probe = None
-            if isinstance(probe, Mapping) and str(probe.get("id") or probe.get("session_id") or "").strip() == dest_sid:
-                dest_verified = True
-        if not dest_verified:
-            created = self._call_adapter(
-                "create_session",
-                dest_ref_base,
-                title=dest_title,
-                directory=dest_dir,
-                handoff_key=handoff_key_value,
-            )
-            if not isinstance(created, Mapping):
-                raise StrategyNativeError("strategy destination creation failed")
-            dest_sid = str(created.get("id") or created.get("session_id") or "").strip()
-            if not SESSION_ID_RE.fullmatch(dest_sid):
-                raise StrategyNativeError("strategy destination creation failed")
-            if dest_sid == raw_sid:
-                raise StrategyHandleConflict("destination session identity conflicts with source")
-            if self.cfg is not None:
-                assert_session_not_execution_owned(self.cfg, dest_sid, action="strategy handoff destination")
-            existing_dest = {
-                "session_id": dest_sid,
-                "target_name": raw_target,
-                "upstream_ref": upstream,
-                "workspace_dir": dest_dir,
-                "account_label": "",
-            }
-            self.registry.put_handoff(
-                handoff_key_value,
-                {
-                    **base_record,
-                    "status": "transferring",
-                    "native_destination": existing_dest,
-                    "destination": {**destination_public, "workspace_ref": dest_workspace_ref},
-                },
-                now=now,
-            )
+                if isinstance(probe, Mapping) and str(probe.get("id") or probe.get("session_id") or "").strip() == recorded_dest_sid:
+                    confirmed = True
+            if confirmed:
+                dest_sid = recorded_dest_sid
+                dest_ref_base = replace(
+                    dest_ref_base,
+                    binding_ref=strategy_binding_ref(app_value, dest_sid),
+                )
+        elif recorded_dest_sid:
+            dest_sid = recorded_dest_sid
+        if dest_sid == raw_sid:
+            raise StrategyHandleConflict("destination session identity conflicts with source")
+        if self.cfg is not None:
+            assert_session_not_execution_owned(self.cfg, dest_sid, action="strategy handoff destination")
         dest_binding_ref = strategy_binding_ref(app_value, dest_sid)
         dest_workspace_ref = strategy_workspace_ref(app_value, dest_dir) if dest_dir else ""
+        existing_dest = {
+            "session_id": dest_sid,
+            "target_name": raw_target,
+            "upstream_ref": upstream,
+            "workspace_dir": dest_dir,
+            "account_label": "",
+        }
+        self.registry.put_handoff(
+            handoff_key_value,
+            {
+                **base_record,
+                "status": "transferring",
+                "native_destination": existing_dest,
+                "destination": {**destination_public, "workspace_ref": dest_workspace_ref},
+            },
+            now=now,
+        )
         dest_session_ref = replace(
             dest_ref_base,
             raw_session_id=dest_sid,
@@ -3044,6 +3048,8 @@ class StrategySessionService:
                 handoff_key=handoff_key_value,
                 source_ref=source_ref,
                 source_session_id=raw_sid,
+                title=dest_title,
+                directory=dest_dir,
             )
         except StrategyHandleError:
             self.registry.put_handoff(
