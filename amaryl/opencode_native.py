@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -566,11 +566,16 @@ def resolve_opencode_target(
     raise OpenCodeSecurityError("Requested OpenCode server is not in the configured allowlist.")
 
 
+_STRATEGY_TRANSPORT_KEYWORDS = frozenset({"local", "primary", "default"})
+
+
 def validate_strategy_target(cfg: Any, target_name: str) -> str:
     """Fail closed unless the named target is an authoritative kind='strategy' participant."""
     clean = str(target_name or "").strip()
     if not clean:
         raise StrategyIsolationError("strategy target name is required")
+    if clean.lower() in _STRATEGY_TRANSPORT_KEYWORDS:
+        raise StrategyIsolationError("strategy target cannot be a transport keyword")
     if resolve_target_kind(cfg, clean) != "strategy":
         raise StrategyIsolationError("target is not an authoritative kind='strategy' participant")
     return clean
@@ -588,6 +593,41 @@ def _strategy_password_file(cfg: Any) -> Path | None:
     return pw
 
 
+def _strategy_pool_host_sets(cfg: Any) -> tuple[set[str], set[str]]:
+    """Return Execution worker-pool host names and origins to reject for Strategy."""
+    if cfg is None:
+        return set(), set()
+    state_file = None
+    if not (getattr(cfg, "demo", False) and getattr(cfg, "web_worker_pool_state", None) is None):
+        try:
+            state_file = cfg.resolved_worker_pool_state
+        except Exception:
+            state_file = getattr(cfg, "web_worker_pool_state", None)
+    names: set[str] = set()
+    urls: set[str] = set()
+    try:
+        hosts = read_worker_pool_hosts(state_file)
+    except Exception:
+        hosts = []
+    for host in hosts:
+        name = str(host.get("name") or "").strip()
+        url = str(host.get("url") or "").strip()
+        if name:
+            names.add(name)
+        if url:
+            origin = normalize_loopback_origin(url, require_port=True, allow_ipv6=True)
+            if origin:
+                urls.add(origin)
+    return names, urls
+
+
+def _configured_strategy_origin(cfg: Any) -> str:
+    configured = loopback_opencode_base(cfg)
+    if not configured:
+        raise OpenCodeUnavailableError("Strategy OpenCode server is not configured.")
+    return configured
+
+
 def strategy_opencode_target(
     cfg: Any,
     target_name: str = "",
@@ -598,28 +638,55 @@ def strategy_opencode_target(
 ) -> OpenCodeTarget:
     """Resolve an OpenCode target explicitly marked kind='strategy'.
 
-    Strategy targets never reuse execution target resolution without an explicit
-    strategy participant validation, and an explicit loopback origin override must
-    still pass the loopback allowlist.
+    Strategy never reuses Execution worker-pool targets or demo mode, and only
+    attaches credentials to the configured primary origin.
     """
-    if target_name:
-        validate_strategy_target(cfg, target_name)
-    clean_upstream = str(upstream_base or "").strip()
-    if clean_upstream:
-        origin = normalize_loopback_origin(clean_upstream, require_port=True, allow_ipv6=True)
-        if origin is None:
-            raise OpenCodeSecurityError("Disallowed strategy OpenCode origin.")
-        return OpenCodeTarget(
-            upstream_base=origin,
-            password_file=_strategy_password_file(cfg),
-            server_key=str(target_name or "strategy"),
-            demo=False,
-            kind="strategy",
-        )
     if cfg is None:
         raise OpenCodeUnavailableError("Strategy OpenCode target requires configuration.")
-    base = resolve_opencode_target(cfg, server=server, pool_host=pool_host)
-    return replace(base, kind="strategy")
+    clean_target = validate_strategy_target(cfg, target_name)
+    if getattr(cfg, "demo", False):
+        raise StrategyIsolationError("strategy target cannot use demo mode")
+    clean_pool = str(pool_host or "").strip()
+    if clean_pool:
+        raise StrategyIsolationError("strategy target cannot use execution worker-pool hosts")
+    pool_names, pool_urls = _strategy_pool_host_sets(cfg)
+    configured = _configured_strategy_origin(cfg)
+    clean_server = str(server or "").strip()
+    clean_upstream = str(upstream_base or "").strip()
+
+    def _check_origin(raw_origin: str) -> str:
+        origin = normalize_loopback_origin(raw_origin, require_port=True, allow_ipv6=True)
+        if origin is None:
+            raise OpenCodeSecurityError("Disallowed strategy OpenCode origin.")
+        if origin in pool_urls:
+            raise StrategyIsolationError("strategy target cannot use execution worker-pool hosts")
+        if origin != configured:
+            raise OpenCodeSecurityError("Strategy OpenCode origin is not in the configured allowlist.")
+        return origin
+
+    if clean_upstream:
+        origin = _check_origin(clean_upstream)
+    elif clean_server and clean_server.lower() not in _STRATEGY_TRANSPORT_KEYWORDS:
+        if clean_server in pool_names:
+            raise StrategyIsolationError("strategy target cannot use execution worker-pool hosts")
+        if _is_pool_url_like(clean_server):
+            origin = _check_origin(clean_server)
+        else:
+            raise OpenCodeSecurityError("Requested OpenCode server is not in the configured allowlist.")
+    else:
+        origin = configured
+    if origin in pool_urls:
+        raise StrategyIsolationError("strategy target cannot use execution worker-pool hosts")
+    if clean_target in pool_names:
+        raise StrategyIsolationError("strategy target cannot use execution worker-pool hosts")
+    password_file = _strategy_password_file(cfg) if origin == configured else None
+    return OpenCodeTarget(
+        upstream_base=origin,
+        password_file=password_file,
+        server_key="local",
+        demo=False,
+        kind="strategy",
+    )
 
 
 def _ref_field(ref: Any, name: str, default: str = "") -> str:
@@ -635,22 +702,28 @@ def opencode_target_from_ref(ref: Any, cfg: Any = None) -> OpenCodeTarget:
     target_name = _ref_field(ref, "raw_target_name") or _ref_field(ref, "target_name")
     upstream = _ref_field(ref, "upstream_ref")
     server_hint = _ref_field(ref, "server_key") or _ref_field(ref, "server")
-    transport_keywords = {"local", "primary", "default"}
-    if cfg is not None and target_name and target_name.lower() not in transport_keywords:
-        validate_strategy_target(cfg, target_name)
-    if upstream and ("://" in upstream or cfg is None):
+    if cfg is not None:
+        clean_target = validate_strategy_target(cfg, target_name)
+        if getattr(cfg, "demo", False):
+            raise StrategyIsolationError("strategy target cannot use demo mode")
         return strategy_opencode_target(
             cfg,
-            target_name=target_name if (cfg is not None and target_name.lower() not in transport_keywords) else "",
+            target_name=clean_target,
+            server=server_hint,
             upstream_base=upstream,
         )
-    if cfg is None:
+    if not upstream:
         raise OpenCodeUnavailableError("Strategy OpenCode target requires configuration.")
-    transport = server_hint or upstream
-    if not transport and target_name.lower() in transport_keywords:
-        transport = target_name
-    base = resolve_opencode_target(cfg, server=transport)
-    return replace(base, kind="strategy")
+    origin = normalize_loopback_origin(upstream, require_port=True, allow_ipv6=True)
+    if origin is None:
+        raise OpenCodeSecurityError("Disallowed strategy OpenCode origin.")
+    return OpenCodeTarget(
+        upstream_base=origin,
+        password_file=None,
+        server_key="local",
+        demo=False,
+        kind="strategy",
+    )
 
 def _extract_tool_content_text(raw_content: Any) -> str:
     if isinstance(raw_content, str):
@@ -1731,6 +1804,8 @@ async def send_opencode_prompt(
     *,
     text: str,
     delivery: str = "steer",
+    id: str = "",
+    message_id: str = "",
 ) -> dict[str, Any]:
     """Dispatch a user prompt via OpenCode V2 POST /api/session/{id}/prompt."""
     sid = validate_session_id(session_id)
@@ -1738,6 +1813,9 @@ async def send_opencode_prompt(
     if not clean_text:
         raise OpenCodeBadRequestError("Prompt text is required.")
     clean_delivery = "queue" if str(delivery or "").strip().lower() == "queue" else "steer"
+    clean_id = str(id or message_id or "").strip()
+    if clean_id and not PERM_ID_RE.fullmatch(clean_id):
+        raise OpenCodeBadRequestError("Invalid OpenCode prompt id.")
     headers = basic_auth_headers(
         target.password_file,
         base_headers={"accept": "application/json", "content-type": "application/json"},
@@ -1745,20 +1823,25 @@ async def send_opencode_prompt(
     base = target.upstream_base.rstrip("/")
     quoted_sid = quote(sid, safe="")
     payload_v2 = {"text": clean_text, "delivery": clean_delivery, "resume": True}
+    if clean_id:
+        payload_v2["id"] = clean_id
+    fallback_payload: dict[str, Any] = {"parts": [{"type": "text", "text": clean_text}]}
+    if clean_id:
+        fallback_payload["id"] = clean_id
 
     try:
         resp = await client.post(f"{base}/api/session/{quoted_sid}/prompt", json=payload_v2, headers=headers, timeout=15.0)
         if resp.status_code in (404, 405):
             resp = await client.post(
                 f"{base}/api/session/{quoted_sid}/prompt_async",
-                json={"parts": [{"type": "text", "text": clean_text}]},
+                json=fallback_payload,
                 headers=headers,
                 timeout=15.0,
             )
             if resp.status_code in (404, 405):
                 resp = await client.post(
                     f"{base}/api/session/{quoted_sid}/message",
-                    json={"parts": [{"type": "text", "text": clean_text}]},
+                    json=fallback_payload,
                     headers=headers,
                     timeout=15.0,
                 )
@@ -2628,7 +2711,14 @@ class OpenCodeStrategyAdapter:
         delivery: str = "steer",
     ) -> dict[str, Any]:
         target = self._target_for(ref)
-        return await send_opencode_prompt(self.client, target, raw_session_id, text=text, delivery=delivery)
+        return await send_opencode_prompt(
+            self.client,
+            target,
+            raw_session_id,
+            text=text,
+            delivery=delivery,
+            id=idempotency_key,
+        )
 
     async def cancel_session(self, ref: Any, raw_session_id: str) -> dict[str, Any]:
         target = self._target_for(ref)
@@ -2729,11 +2819,18 @@ class OpenCodeStrategyAdapter:
             base_headers={"accept": "application/json", "content-type": "application/json"},
         )
         metadata = {"amaryl_handoff_key": handoff_key} if handoff_key else {}
-        payloads: list[dict[str, Any]] = [
+        base_payloads: list[dict[str, Any]] = [
             {"title": title, "location": {"directory": directory}, **({"metadata": metadata} if metadata else {})},
             {"title": title, "directory": directory},
             {"title": title},
         ]
+        payloads: list[dict[str, Any]] = list(base_payloads)
+        if handoff_key:
+            digest = hashlib.sha256(
+                f"amaryl:strategy-session-create:v1:{handoff_key}".encode("utf-8")
+            ).hexdigest()[:24]
+            deterministic_id = f"ses_{digest}"
+            payloads = [{"id": deterministic_id, **base_payloads[0]}, *base_payloads]
         resp: httpx.Response | None = None
         for index, payload in enumerate(payloads):
             resp = await self._post_json(f"{base}/api/session", payload, headers, context="session create")
@@ -2756,6 +2853,76 @@ class OpenCodeStrategyAdapter:
             raise OpenCodeUpstreamError("OpenCode session create returned an unexpected id.")
         return {"id": sid, "title": title, "directory": directory}
 
+    async def export_session(self, ref: Any, raw_session_id: str) -> dict[str, Any]:
+        from .strategy_handles import StrategyNativeError
+
+        sid = validate_session_id(raw_session_id)
+        target = self._target_for(ref)
+        base = target.upstream_base.rstrip("/")
+        headers = basic_auth_headers(target.password_file, base_headers={"accept": "application/json"})
+        try:
+            resp = await self.client.get(
+                f"{base}/api/experimental/session/{quote(sid, safe='')}/export",
+                headers=headers,
+                timeout=15.0,
+            )
+        except (httpx.ConnectError, httpx.TimeoutException, httpx.NetworkError) as exc:
+            raise OpenCodeUnavailableError(f"Cannot reach OpenCode server: {type(exc).__name__}") from exc
+        if resp.status_code in (404, 405):
+            raise StrategyNativeError("OpenCode native session export is unsupported")
+        if resp.status_code >= 400:
+            _raise_upstream_http(resp, context="session export")
+        try:
+            body = resp.json() if resp.content else {}
+        except ValueError as exc:
+            raise OpenCodeUpstreamError("OpenCode session export returned a non-JSON body.") from exc
+        data = body.get("data", body) if isinstance(body, dict) else {}
+        if not isinstance(data, dict):
+            raise OpenCodeUpstreamError("OpenCode session export returned an unexpected body.")
+        return data
+
+    @staticmethod
+    def _history_message_text(message: dict[str, Any]) -> str:
+        text = str(message.get("text") or "").strip()
+        if text:
+            return text
+        parts = message.get("parts")
+        if isinstance(parts, list):
+            chunks: list[str] = []
+            for part in parts:
+                if isinstance(part, dict) and part.get("type") == "text":
+                    chunk = str(part.get("text") or "").strip()
+                    if chunk:
+                        chunks.append(chunk)
+            return "\n".join(chunks).strip()
+        content = message.get("content")
+        if isinstance(content, str):
+            return content.strip()
+        return ""
+
+    @classmethod
+    def _normalize_history_messages(cls, messages: Any) -> list[dict[str, Any]]:
+        normalized: list[dict[str, Any]] = []
+        for message in messages or []:
+            if not isinstance(message, dict):
+                continue
+            role = str(message.get("role") or "").strip().lower()
+            if role not in {"user", "assistant"}:
+                continue
+            text = cls._history_message_text(message)
+            if not text:
+                continue
+            entry: dict[str, Any] = {
+                "role": role,
+                "parts": [{"type": "text", "text": text}],
+                "text": text,
+            }
+            raw_id = str(message.get("id") or "").strip()
+            if raw_id and PERM_ID_RE.fullmatch(raw_id):
+                entry["id"] = raw_id
+            normalized.append(entry)
+        return normalized
+
     async def import_history(
         self,
         ref: Any,
@@ -2763,7 +2930,11 @@ class OpenCodeStrategyAdapter:
         messages: list[dict[str, Any]],
         *,
         handoff_key: str = "",
+        source_ref: Any = None,
+        source_session_id: str = "",
     ) -> dict[str, Any]:
+        from .strategy_handles import StrategyNativeError
+
         sid = validate_session_id(raw_session_id)
         target = self._target_for(ref)
         base = target.upstream_base.rstrip("/")
@@ -2771,54 +2942,63 @@ class OpenCodeStrategyAdapter:
             target.password_file,
             base_headers={"accept": "application/json", "content-type": "application/json"},
         )
-        imported = 0
-        skipped = 0
-        for index, message in enumerate(messages or []):
-            if not isinstance(message, dict):
-                continue
-            role = str(message.get("role") or "user").strip().lower()
-            if role not in {"user", "assistant"}:
-                continue
-            text = str(message.get("text") or "").strip()
-            if not text:
-                continue
-            digest = hashlib.sha256(
-                f"amaryl:strategy-import:v1:{handoff_key}:{index}:{role}:{text}".encode("utf-8")
-            ).hexdigest()[:24]
-            msg_id = f"msg_{digest}"
-            metadata = {"amaryl_handoff_key": handoff_key, "amaryl_import_index": index}
-            quoted_sid = quote(sid, safe="")
-            resp = await self._post_json(
-                f"{base}/api/session/{quoted_sid}/message",
-                {
-                    "id": msg_id,
-                    "role": role,
-                    "parts": [{"type": "text", "text": text}],
-                    "metadata": metadata,
-                },
-                headers,
-                context="history import",
-            )
-            if resp.status_code in (404, 405):
-                resp = await self._post_json(
-                    f"{base}/api/session/{quoted_sid}/synthetic",
-                    {
-                        "id": msg_id,
-                        "text": text,
-                        "role": role,
-                        "delivery": "queue",
-                        "metadata": metadata,
-                    },
-                    headers,
-                    context="history import",
-                )
-            if resp.status_code == 409:
-                skipped += 1
-                continue
-            if resp.status_code >= 400:
-                _raise_upstream_http(resp, context="history import")
-            imported += 1
-        return {"ok": True, "session_id": sid, "imported": imported, "skipped": skipped}
+        normalized = self._normalize_history_messages(messages)
+        export_doc: dict[str, Any] = {}
+        clean_source = str(source_session_id or "").strip()
+        if clean_source:
+            export_doc = await self.export_session(source_ref if source_ref is not None else ref, clean_source)
+            exported_messages = export_doc.get("messages")
+            if isinstance(exported_messages, list) and exported_messages:
+                normalized = self._normalize_history_messages(exported_messages)
+        if not normalized:
+            return {"ok": True, "session_id": sid, "imported": 0, "skipped": 0}
+        payload: dict[str, Any] = {
+            "session_id": sid,
+            "handoff_key": handoff_key,
+            "messages": normalized,
+        }
+        if export_doc:
+            payload["export"] = export_doc
+        resp = await self._post_json(
+            f"{base}/api/experimental/session/import",
+            payload,
+            headers,
+            context="history import",
+        )
+        if resp.status_code in (404, 405):
+            raise StrategyNativeError("OpenCode native session import is unsupported; refusing synthetic fallback")
+        if resp.status_code == 409:
+            return {"ok": True, "session_id": sid, "imported": 0, "skipped": len(normalized)}
+        if resp.status_code >= 400:
+            _raise_upstream_http(resp, context="history import")
+        try:
+            body = resp.json() if resp.content else {}
+        except ValueError:
+            body = {}
+        data = body.get("data", body) if isinstance(body, dict) else {}
+        if not isinstance(data, dict):
+            data = {}
+        raw_imported = data.get("imported")
+        raw_skipped = data.get("skipped")
+        imported_count = (
+            int(raw_imported)
+            if isinstance(raw_imported, (int, float)) and not isinstance(raw_imported, bool)
+            else len(normalized)
+        )
+        skipped_count = (
+            int(raw_skipped)
+            if isinstance(raw_skipped, (int, float)) and not isinstance(raw_skipped, bool)
+            else 0
+        )
+        result_sid = str(data.get("session_id") or data.get("sessionID") or data.get("id") or sid).strip()
+        if not SESSION_ID_RE.fullmatch(result_sid):
+            result_sid = sid
+        return {
+            "ok": True,
+            "session_id": result_sid,
+            "imported": imported_count,
+            "skipped": skipped_count,
+        }
 
 class DemoOpenCodeStore:
     """In-memory interactive demo store for OpenCode native pane & Playwright smoke."""

@@ -738,7 +738,7 @@ def _loopback_origin(server_url: str) -> str | None:
     return normalize_loopback_origin(server_url, require_port=True, allow_ipv6=True)
 
 
-def strategy_pin_entries(cfg: object) -> list[tuple[str, str]]:
+def execution_pin_entries(cfg: object) -> list[tuple[str, str]]:
     """Pinned entries that are not strategy-kind (Execution lead pins only)."""
     pins_file = getattr(cfg, "resolved_web_session_pins_file", None)
     return [
@@ -746,6 +746,10 @@ def strategy_pin_entries(cfg: object) -> list[tuple[str, str]]:
         for lead, sid in read_pinned_lead_sessions(pins_file)
         if resolve_target_kind(cfg, lead) != "strategy"
     ]
+
+
+# Backwards-compatible alias; the helper only ever returns Execution pins.
+strategy_pin_entries = execution_pin_entries
 
 
 def _job_session_id(item: dict[str, Any]) -> str:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import hashlib
 import json
 import logging
 import re
@@ -11,6 +12,7 @@ import stat
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
 from amaryl.config import BoardConfig, load_config
@@ -26,13 +28,13 @@ from amaryl.opencode_native import (
 from amaryl.session_identity import (
     StrategyIsolationError,
     assert_session_not_execution_owned,
+    execution_pin_entries,
     execution_pinned_session_map,
     is_execution_owned_session,
     is_execution_pinned_session,
     normalize_strategy_app,
     strategy_binding_ref,
     strategy_identity_refs,
-    strategy_pin_entries,
     strategy_workspace_ref,
 )
 from amaryl.strategy_handles import (
@@ -54,6 +56,7 @@ from amaryl.strategy_handles import (
     resolve_session,
     rotate_handle,
     revoke_handle,
+    sanitize_strategy_sse_frame,
     unlink_handle,
 )
 
@@ -136,6 +139,7 @@ def _write_config(tmp_path: Path) -> tuple[BoardConfig, Path]:
     path = tmp_path / "config.toml"
     path.write_text(STRATEGY_CONFIG, encoding="utf-8")
     cfg = load_config(path, demo=True)
+    cfg.demo = False
     cfg.state_dir = tmp_path / "state"
     cfg.web_webauthn_file = tmp_path / "webauthn.json"
     cfg.web_rp_id = "localhost"
@@ -230,6 +234,8 @@ class FakeAdapter:
         self.import_successes = 0
         self.imported_by_key: dict[str, int] = {}
         self.asset_fetch_calls: list[tuple[str, str]] = []
+        self.asset_calls: list[dict[str, Any]] = []
+        self.import_calls: list[dict[str, Any]] = []
         self.permission_replies: list[tuple[str, str, str]] = []
         self.cancel_calls: list[str] = []
         self.fail_import = False
@@ -320,7 +326,18 @@ class FakeAdapter:
         limit: int = 60,
         cursor: str = "",
         types: tuple[str, ...] = (),
+        order: str = "desc",
+        counts: bool = False,
     ) -> dict[str, Any]:
+        self.asset_calls.append(
+            {
+                "limit": limit,
+                "cursor": cursor,
+                "types": types,
+                "order": order,
+                "counts": counts,
+            }
+        )
         session = self.sessions.get(raw_session_id)
         if session is None:
             raise KeyError(f"missing {raw_session_id}")
@@ -433,8 +450,18 @@ class FakeAdapter:
         messages: list[dict[str, Any]],
         *,
         handoff_key: str = "",
+        source_ref: Any = None,
+        source_session_id: str = "",
     ) -> dict[str, Any]:
         self.import_attempts += 1
+        self.import_calls.append(
+            {
+                "raw_session_id": raw_session_id,
+                "handoff_key": handoff_key,
+                "source_session_id": source_session_id,
+                "messages": copy.deepcopy(messages),
+            }
+        )
         if self.fail_import:
             raise RuntimeError(self.import_error_text)
         session = self.sessions.get(raw_session_id)
@@ -660,7 +687,7 @@ def test_expiry_rotation_revocation_and_unlink_semantics(tmp_path: Path) -> None
         upstream_ref=UPSTREAM,
         workspace_dir=SOURCE_DIR,
         title=SOURCE_TITLE,
-        operations=("read",),
+        operations=("read", "delete"),
         now=1000.0,
     )
     old_handle = str(rot)
@@ -1127,7 +1154,7 @@ def test_strategy_isolation_guards_and_execution_state_untouched(tmp_path: Path)
     pins_before = pins.read_text(encoding="utf-8")
 
     assert execution_pinned_session_map(cfg) == {ATLAS_SID: "atlas-lead"}
-    assert strategy_pin_entries(cfg) == [("atlas-lead", ATLAS_SID)]
+    assert execution_pin_entries(cfg) == [("atlas-lead", ATLAS_SID)]
     assert is_execution_pinned_session(cfg, ATLAS_SID) is True
     assert is_execution_owned_session(cfg, ATLAS_SID) is True
     assert is_execution_owned_session(cfg, STRAT_SID) is False
@@ -1168,12 +1195,19 @@ def test_strategy_isolation_guards_and_execution_state_untouched(tmp_path: Path)
     assert from_ref.kind == "strategy"
     assert from_ref.is_strategy is True
     loopback_ref = NativeSessionRef(raw_session_id=SOURCE_SID, raw_target_name="", upstream_ref=UPSTREAM)
-    assert opencode_target_from_ref(loopback_ref, cfg).kind == "strategy"
+    with pytest.raises(StrategyIsolationError):
+        opencode_target_from_ref(loopback_ref, cfg)
     assert opencode_target_from_ref(loopback_ref, None).kind == "strategy"
+    cfg_loopback_ref = NativeSessionRef(raw_session_id=SOURCE_SID, raw_target_name=RAW_TARGET, upstream_ref=UPSTREAM)
+    assert opencode_target_from_ref(cfg_loopback_ref, cfg).kind == "strategy"
     bad_target_ref = NativeSessionRef(raw_session_id=SOURCE_SID, raw_target_name="atlas-lead")
     with pytest.raises(StrategyIsolationError):
         opencode_target_from_ref(bad_target_ref, cfg)
-    bad_upstream_ref = NativeSessionRef(raw_session_id=SOURCE_SID, upstream_ref="http://example.com:4096")
+    bad_upstream_ref = NativeSessionRef(
+        raw_session_id=SOURCE_SID,
+        raw_target_name=RAW_TARGET,
+        upstream_ref="http://example.com:4096",
+    )
     with pytest.raises(OpenCodeSecurityError):
         opencode_target_from_ref(bad_upstream_ref, cfg)
     execution_target = OpenCodeTarget(upstream_base=UPSTREAM, password_file=None, server_key="local")
@@ -1250,3 +1284,686 @@ def test_strategy_identity_refs_and_errors_are_opaque(tmp_path: Path) -> None:
     assert normalize_strategy_key("same-readable-key") == normalize_strategy_key("same-readable-key")
     assert normalize_strategy_key("same-readable-key").startswith(HANDOFF_KEY_PREFIX)
     assert "same-readable-key" not in normalize_strategy_key("same-readable-key")
+
+def _adapter_ref() -> NativeSessionRef:
+    return NativeSessionRef(
+        raw_session_id=SOURCE_SID,
+        raw_target_name=RAW_TARGET,
+        upstream_ref=UPSTREAM,
+        workspace_dir=SOURCE_DIR,
+        app="opencode-desktop",
+        kind="strategy",
+    )
+
+
+def test_opencode_strategy_adapter_mocktransport_methods(tmp_path: Path) -> None:
+    cfg, _pins = _write_config(tmp_path)
+    seen: list[dict[str, Any]] = []
+    create_calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal create_calls
+        payload = json.loads(request.content.decode("utf-8")) if request.content else None
+        seen.append(
+            {
+                "method": request.method,
+                "path": request.url.path,
+                "params": dict(request.url.params),
+                "json": payload,
+            }
+        )
+        path = request.url.path
+        if request.method == "GET" and path == f"/api/session/{SOURCE_SID}":
+            return httpx.Response(200, json={"id": SOURCE_SID, "title": SOURCE_TITLE, "directory": SOURCE_DIR})
+        if request.method == "GET" and path == f"/api/session/{SOURCE_SID}/message":
+            return httpx.Response(200, json={"data": [], "cursor": None})
+        if request.method == "GET" and path == "/api/session/active":
+            return httpx.Response(200, json={"data": {}})
+        if request.method == "GET" and path == f"/api/session/{SOURCE_SID}/permission":
+            return httpx.Response(200, json={"data": []})
+        if request.method == "POST" and path == f"/api/session/{SOURCE_SID}/prompt":
+            return httpx.Response(200, json={"id": "msg_sent1"})
+        if request.method == "POST" and path == f"/api/session/{SOURCE_SID}/interrupt":
+            return httpx.Response(200, json={"ok": True})
+        if request.method == "GET" and path == f"/api/experimental/session/{SOURCE_SID}/asset":
+            return httpx.Response(200, json={"data": [], "cursor": None, "counts": {"image": 0}})
+        if request.method == "GET" and path == "/api/experimental/blob/blob_src01/content":
+            return httpx.Response(200, content=b"PNGDATA", headers={"content-type": "image/png"})
+        if request.method == "POST" and path == f"/api/session/{SOURCE_SID}/permission/perm_src01/reply":
+            return httpx.Response(200, json={"ok": True})
+        if request.method == "POST" and path == "/api/session":
+            create_calls += 1
+            if create_calls == 1:
+                return httpx.Response(400, json={"error": "id not accepted"})
+            return httpx.Response(200, json={"id": DEST_SID, "title": "T", "directory": "/work/strategy/dest"})
+        if request.method == "GET" and path == f"/api/experimental/session/{SOURCE_SID}/export":
+            return httpx.Response(
+                200,
+                json={
+                    "messages": [
+                        {"role": "user", "parts": [{"type": "text", "text": "source user"}]},
+                        {"role": "assistant", "text": "source assistant"},
+                    ]
+                },
+            )
+        if request.method == "POST" and path == "/api/experimental/session/import":
+            return httpx.Response(200, json={"imported": 2, "skipped": 0, "session_id": DEST_SID})
+        return httpx.Response(404, json={"error": "unexpected path"})
+
+    async def run() -> None:
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url=UPSTREAM) as client:
+            adapter = OpenCodeStrategyAdapter(client, cfg)
+            ref = _adapter_ref()
+            probed = await adapter.probe_session(ref, SOURCE_SID)
+            assert probed == {"id": SOURCE_SID, "title": SOURCE_TITLE, "directory": SOURCE_DIR}
+            read = await adapter.read_messages(ref, SOURCE_SID, limit=5)
+            assert read["session_id"] == SOURCE_SID
+            sent = await adapter.send_prompt(
+                ref,
+                SOURCE_SID,
+                text="hello",
+                idempotency_key="hk1_testkey",
+                delivery="queue",
+            )
+            assert sent["message"]["id"] == "msg_sent1"
+            cancelled = await adapter.cancel_session(ref, SOURCE_SID)
+            assert cancelled["state"] == "idle"
+            assets = await adapter.list_assets(ref, SOURCE_SID, types=("image",), order="asc", counts=True)
+            assert assets["session_id"] == SOURCE_SID
+            content, mime = await adapter.fetch_asset_content(ref, SOURCE_SID, "blob_src01")
+            assert content == b"PNGDATA"
+            assert mime == "image/png"
+            replied = await adapter.reply_permission(ref, SOURCE_SID, "perm_src01", decision="once")
+            assert replied["decision"] == "once"
+            created = await adapter.create_session(
+                ref,
+                title="T",
+                directory="/work/strategy/dest",
+                handoff_key="handoff-key-1",
+            )
+            assert created["id"] == DEST_SID
+            imported = await adapter.import_history(
+                ref,
+                DEST_SID,
+                [],
+                handoff_key="handoff-key-1",
+                source_ref=ref,
+                source_session_id=SOURCE_SID,
+            )
+            assert imported == {"ok": True, "session_id": DEST_SID, "imported": 2, "skipped": 0}
+
+    asyncio.run(run())
+    prompt_call = next(item for item in seen if item["path"].endswith("/prompt"))
+    assert prompt_call["json"]["id"] == "hk1_testkey"
+    assert prompt_call["json"]["delivery"] == "queue"
+    asset_call = next(item for item in seen if item["path"].endswith("/asset"))
+    assert asset_call["params"]["order"] == "asc"
+    assert asset_call["params"]["counts"] == "true"
+    create_posts = [item for item in seen if item["method"] == "POST" and item["path"] == "/api/session"]
+    assert len(create_posts) == 2
+    assert re.fullmatch(r"ses_[0-9a-f]{24}", create_posts[0]["json"]["id"])
+    assert "id" not in create_posts[1]["json"]
+    import_call = next(item for item in seen if item["path"] == "/api/experimental/session/import")
+    assert [m["role"] for m in import_call["json"]["messages"]] == ["user", "assistant"]
+    assert import_call["json"]["messages"][0]["text"] == "source user"
+    assert not any(
+        item["method"] == "POST" and (item["path"].endswith("/message") or item["path"].endswith("/synthetic"))
+        for item in seen
+    )
+
+
+def test_opencode_adapter_import_history_fails_closed_without_synthetic(tmp_path: Path) -> None:
+    cfg, _pins = _write_config(tmp_path)
+    seen: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path))
+        if request.url.path.endswith("/export"):
+            return httpx.Response(404, json={"error": "missing"})
+        if request.url.path == "/api/experimental/session/import":
+            return httpx.Response(404, json={"error": "missing"})
+        return httpx.Response(500, json={"error": "unexpected"})
+
+    async def run() -> None:
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, base_url=UPSTREAM) as client:
+            adapter = OpenCodeStrategyAdapter(client, cfg)
+            ref = _adapter_ref()
+            with pytest.raises(StrategyNativeError):
+                await adapter.import_history(
+                    ref,
+                    DEST_SID,
+                    [{"role": "user", "text": "hi"}],
+                    handoff_key="hk1_a",
+                )
+            with pytest.raises(StrategyNativeError):
+                await adapter.import_history(
+                    ref,
+                    DEST_SID,
+                    [{"role": "user", "text": "hi"}],
+                    handoff_key="hk1_b",
+                    source_ref=ref,
+                    source_session_id=SOURCE_SID,
+                )
+
+    asyncio.run(run())
+    assert ("POST", "/api/experimental/session/import") in seen
+    assert any(method == "GET" and path.endswith("/export") for method, path in seen)
+    assert not any(path.endswith("/message") or path.endswith("/synthetic") for _method, path in seen)
+
+
+def test_authorization_requires_caller_delete_operation_and_scrubs_children(tmp_path: Path) -> None:
+    cfg, _pins = _write_config(tmp_path)
+    adapter = FakeAdapter()
+    service = _service(adapter, tmp_path, cfg)
+    created = service.establish_session(
+        binding(),
+        raw_session_id=SOURCE_SID,
+        title=SOURCE_TITLE,
+        directory=SOURCE_DIR,
+        raw_target_name=RAW_TARGET,
+        upstream_ref=UPSTREAM,
+        operations=("read",),
+    )
+    handle = created["session_handle"]
+    with pytest.raises(StrategyHandleForbidden):
+        rotate_handle(handle, None, registry=service.registry)
+    with pytest.raises(StrategyHandleForbidden):
+        rotate_handle(handle, {**binding(), "operation": "delete"}, registry=service.registry)
+    with pytest.raises(StrategyHandleForbidden):
+        revoke_handle(handle, caller=None, registry=service.registry)
+    with pytest.raises(StrategyHandleForbidden):
+        unlink_handle(handle, caller=None, registry=service.registry)
+    with pytest.raises(StrategyHandleForbidden):
+        revoke_handle(handle, caller=binding(), registry=service.registry)
+
+    registry_path = tmp_path / "strategy-state" / "strategy_handles.json"
+
+    def children_scrubbed(session_handle: str) -> bool:
+        raw = json.loads(registry_path.read_text(encoding="utf-8"))
+        perms = [rec for rec in raw["permissions"].values() if rec.get("session_handle") == session_handle]
+        blobs = [rec for rec in raw["blobs"].values() if rec.get("session_handle") == session_handle]
+        return (
+            bool(perms)
+            and all(rec["state"] == "revoked" and rec["raw_perm_id"] == "" for rec in perms)
+            and bool(blobs)
+            and all(rec["state"] == "revoked" and rec["raw_blob_id"] == "" for rec in blobs)
+        )
+
+    # revoke
+    revoke_created = service.establish_session(
+        binding(revision="rev-revoke"),
+        raw_session_id=SOURCE_SID,
+        title=SOURCE_TITLE,
+        directory=SOURCE_DIR,
+        raw_target_name=RAW_TARGET,
+        upstream_ref=UPSTREAM,
+    )
+    revoke_handle_id = revoke_created["session_handle"]
+    service.read_session(revoke_handle_id, binding(revision="rev-revoke"))
+    service.read_assets(revoke_handle_id, binding(revision="rev-revoke"))
+    revoke_handle(revoke_handle_id, caller=binding(revision="rev-revoke"), registry=service.registry)
+    assert children_scrubbed(revoke_handle_id)
+    with pytest.raises(StrategyHandleGone):
+        service.registry.permission_handle(revoke_handle_id, "perm_src01")
+    with pytest.raises(StrategyHandleGone):
+        service.registry.blob_handle(revoke_handle_id, "blob_src01")
+
+    # unlink
+    unlink_created = service.establish_session(
+        binding(revision="rev-unlink-op"),
+        raw_session_id=SOURCE_SID,
+        title=SOURCE_TITLE,
+        directory=SOURCE_DIR,
+        raw_target_name=RAW_TARGET,
+        upstream_ref=UPSTREAM,
+    )
+    unlink_handle_id = unlink_created["session_handle"]
+    service.read_session(unlink_handle_id, binding(revision="rev-unlink-op"))
+    service.read_assets(unlink_handle_id, binding(revision="rev-unlink-op"))
+    unlink_handle(unlink_handle_id, caller=binding(revision="rev-unlink-op"), registry=service.registry)
+    assert children_scrubbed(unlink_handle_id)
+
+    # rotate
+    rotate_created = service.establish_session(
+        binding(revision="rev-rotate-op"),
+        raw_session_id=SOURCE_SID,
+        title=SOURCE_TITLE,
+        directory=SOURCE_DIR,
+        raw_target_name=RAW_TARGET,
+        upstream_ref=UPSTREAM,
+    )
+    rotate_handle_id = rotate_created["session_handle"]
+    service.read_session(rotate_handle_id, binding(revision="rev-rotate-op"))
+    service.read_assets(rotate_handle_id, binding(revision="rev-rotate-op"))
+    rotate_handle(rotate_handle_id, binding(revision="rev-rotate-op"), registry=service.registry)
+    assert children_scrubbed(rotate_handle_id)
+
+    # supersede
+    supersede_created = service.establish_session(
+        binding(revision="rev-supersede-op"),
+        raw_session_id=SOURCE_SID,
+        title=SOURCE_TITLE,
+        directory=SOURCE_DIR,
+        raw_target_name=RAW_TARGET,
+        upstream_ref=UPSTREAM,
+    )
+    supersede_handle_id = supersede_created["session_handle"]
+    service.read_session(supersede_handle_id, binding(revision="rev-supersede-op"))
+    service.read_assets(supersede_handle_id, binding(revision="rev-supersede-op"))
+    service.establish_session(
+        binding(revision="rev-supersede-op"),
+        raw_session_id=SOURCE_SID,
+        title=SOURCE_TITLE,
+        directory=SOURCE_DIR,
+        raw_target_name=RAW_TARGET,
+        upstream_ref=UPSTREAM,
+    )
+    assert children_scrubbed(supersede_handle_id)
+
+
+def test_authorize_record_fails_closed_on_missing_binding_and_participant(tmp_path: Path) -> None:
+    cfg, _pins = _write_config(tmp_path)
+    adapter = FakeAdapter()
+    service = _service(adapter, tmp_path, cfg)
+    no_participant = service.establish_session(
+        binding(participant=""),
+        raw_session_id=SOURCE_SID,
+        title=SOURCE_TITLE,
+        directory=SOURCE_DIR,
+        raw_target_name=RAW_TARGET,
+        upstream_ref=UPSTREAM,
+    )
+    with pytest.raises(StrategyHandleForbidden):
+        service.read_session(no_participant["session_handle"], binding(participant=""))
+
+    empty_digests = service.establish_session(
+        binding(revision="rev-empty-digests"),
+        raw_session_id=SOURCE_SID,
+        title=SOURCE_TITLE,
+        directory=SOURCE_DIR,
+        raw_target_name=RAW_TARGET,
+        upstream_ref=UPSTREAM,
+    )
+    empty_handle = empty_digests["session_handle"]
+    with service.registry.transaction() as txn:
+        txn.data["sessions"][empty_handle]["binding_digests"] = {}
+        txn.touch()
+    with pytest.raises(StrategyHandleForbidden):
+        service.read_session(empty_handle, binding(revision="rev-empty-digests"))
+
+    wrong_ph = service.establish_session(
+        binding(revision="rev-wrong-ph"),
+        raw_session_id=SOURCE_SID,
+        title=SOURCE_TITLE,
+        directory=SOURCE_DIR,
+        raw_target_name=RAW_TARGET,
+        upstream_ref=UPSTREAM,
+    )
+    with pytest.raises(StrategyHandleForbidden):
+        service.read_session(
+            wrong_ph["session_handle"],
+            {**binding(revision="rev-wrong-ph"), "participant_handle": "ph1_" + "0" * 32},
+        )
+
+
+def test_expired_and_gone_states_require_authorization_before_mutation(tmp_path: Path) -> None:
+    cfg, _pins = _write_config(tmp_path)
+    adapter = FakeAdapter()
+    now = [1000.0]
+    service = _service(adapter, tmp_path, cfg, clock=lambda: now[0])
+    created = service.establish_session(
+        binding(),
+        raw_session_id=SOURCE_SID,
+        title=SOURCE_TITLE,
+        directory=SOURCE_DIR,
+        raw_target_name=RAW_TARGET,
+        upstream_ref=UPSTREAM,
+        ttl_seconds=10,
+        now=1000.0,
+    )
+    handle = created["session_handle"]
+    registry_path = tmp_path / "strategy-state" / "strategy_handles.json"
+    now[0] = 2000.0
+    with pytest.raises(StrategyHandleForbidden):
+        service.read_session(handle, binding(principal="other"))
+    raw = json.loads(registry_path.read_text(encoding="utf-8"))
+    assert raw["sessions"][handle]["state"] == "active"
+    with pytest.raises(StrategyHandleForbidden):
+        rotate_handle(handle, binding(principal="other"), operation="read", now=2000.0, registry=service.registry)
+    raw = json.loads(registry_path.read_text(encoding="utf-8"))
+    assert raw["sessions"][handle]["state"] == "active"
+    with pytest.raises(StrategyHandleNotFound):
+        service.read_session(handle, binding(), now=2000.0)
+    raw = json.loads(registry_path.read_text(encoding="utf-8"))
+    assert raw["sessions"][handle]["state"] == "expired"
+    second = service.establish_session(
+        binding(revision="rev-expired-rotate"),
+        raw_session_id=SOURCE_SID,
+        title=SOURCE_TITLE,
+        directory=SOURCE_DIR,
+        raw_target_name=RAW_TARGET,
+        upstream_ref=UPSTREAM,
+        ttl_seconds=10,
+        now=1000.0,
+    )
+    with pytest.raises(StrategyHandleNotFound):
+        rotate_handle(
+            second["session_handle"],
+            binding(revision="rev-expired-rotate"),
+            operation="read",
+            now=2000.0,
+            registry=service.registry,
+        )
+
+
+def test_cancel_handoff_requires_binding_and_participant_digest(tmp_path: Path) -> None:
+    cfg, _pins = _write_config(tmp_path)
+    adapter = FakeAdapter()
+    service = _service(adapter, tmp_path, cfg)
+    preview = service.establish_session(
+        binding(),
+        raw_session_id=SOURCE_SID,
+        title=SOURCE_TITLE,
+        directory=SOURCE_DIR,
+        raw_target_name=RAW_TARGET,
+        upstream_ref=UPSTREAM,
+        transfer_only=True,
+        handoff_key="handoff-cancel-strict",
+    )
+    assert preview["mode"] == "handoff_preview"
+    with pytest.raises(StrategyHandleForbidden):
+        service.cancel_handoff("handoff-cancel-strict")
+    with pytest.raises(StrategyHandleForbidden):
+        service.cancel_handoff("handoff-cancel-strict", binding=binding(participant="other"))
+    cancelled = service.cancel_handoff("handoff-cancel-strict", binding=binding())
+    assert cancelled["cancelled"] is True
+    with pytest.raises(StrategyHandleConflict):
+        service.establish_session(
+            binding(principal="other"),
+            confirm=True,
+            transfer_only=True,
+            handoff_key="handoff-cancel-strict",
+        )
+    with pytest.raises(StrategyHandleConflict):
+        service.establish_session(binding(), confirm=True, transfer_only=True, handoff_key="handoff-cancel-strict")
+
+
+def test_completed_handoff_replay_verifies_binding_and_source(tmp_path: Path) -> None:
+    cfg, _pins = _write_config(tmp_path)
+    adapter = FakeAdapter()
+    service = _service(adapter, tmp_path, cfg)
+    direct = service.establish_session(
+        binding(),
+        raw_session_id=SOURCE_SID,
+        title=SOURCE_TITLE,
+        directory=SOURCE_DIR,
+        raw_target_name=RAW_TARGET,
+        upstream_ref=UPSTREAM,
+    )
+    assert direct["mode"] == "direct_resume"
+    preview = service.establish_session(
+        binding(),
+        raw_session_id=SOURCE_SID,
+        title=SOURCE_TITLE,
+        directory=SOURCE_DIR,
+        raw_target_name=RAW_TARGET,
+        upstream_ref=UPSTREAM,
+        transfer_only=True,
+        handoff_key="handoff-replay-check",
+    )
+    assert preview["mode"] == "handoff_preview"
+    completed = service.establish_session(binding(), confirm=True, transfer_only=True, handoff_key="handoff-replay-check")
+    assert completed["mode"] == "handoff_complete"
+    import_attempts = adapter.import_attempts
+    with pytest.raises(StrategyHandleConflict):
+        service.establish_session(
+            binding(principal="other"),
+            confirm=True,
+            transfer_only=True,
+            handoff_key="handoff-replay-check",
+            raw_session_id=SOURCE_SID,
+        )
+    with pytest.raises(StrategyHandleConflict):
+        service.establish_session(
+            binding(),
+            confirm=True,
+            transfer_only=True,
+            handoff_key="handoff-replay-check",
+            raw_session_id=DECOY_SID,
+        )
+    assert adapter.import_attempts == import_attempts
+    replay = service.establish_session(binding(), confirm=True, handoff_key="handoff-replay-check")
+    assert replay["idempotent_replay"] is True
+    assert replay["session_handle"] == completed["session_handle"]
+
+
+def test_strategy_target_origin_pool_and_demo_guards(tmp_path: Path) -> None:
+    cfg, _pins = _write_config(tmp_path)
+    password = tmp_path / "opencode-password"
+    password.write_text("synthetic-pw\n", encoding="utf-8")
+    cfg.web_session_password_file = password
+    target = strategy_opencode_target(cfg, target_name=RAW_TARGET, upstream_base=UPSTREAM)
+    assert target.password_file == password
+    with pytest.raises(OpenCodeSecurityError):
+        strategy_opencode_target(cfg, target_name=RAW_TARGET, upstream_base="http://127.0.0.1:4097")
+    with pytest.raises(StrategyIsolationError):
+        strategy_opencode_target(cfg, target_name="local")
+    with pytest.raises(StrategyIsolationError):
+        strategy_opencode_target(cfg, target_name="")
+
+    pool_state = tmp_path / "hosts.json"
+    pool_state.write_text(
+        json.dumps(
+            {
+                "hosts": {
+                    "worker1": {
+                        "name": "worker1",
+                        "url": "http://127.0.0.1:4097",
+                        "state": "ACTIVE",
+                        "healthy": True,
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg.web_worker_pool_state = pool_state
+    for kwargs in (
+        {"pool_host": "worker1"},
+        {"server": "worker1"},
+        {"upstream_base": "http://127.0.0.1:4097"},
+    ):
+        with pytest.raises(StrategyIsolationError):
+            strategy_opencode_target(cfg, target_name=RAW_TARGET, **kwargs)
+    adapter = FakeAdapter()
+    service = _service(adapter, tmp_path, cfg)
+    with pytest.raises(StrategyIsolationError):
+        service.establish_session(
+            binding(),
+            raw_session_id=SOURCE_SID,
+            title=SOURCE_TITLE,
+            directory=SOURCE_DIR,
+            raw_target_name=RAW_TARGET,
+            upstream_ref="http://127.0.0.1:4097",
+        )
+    with pytest.raises(StrategyIsolationError):
+        service.establish_session(
+            binding(),
+            raw_session_id=SOURCE_SID,
+            title=SOURCE_TITLE,
+            directory=SOURCE_DIR,
+            raw_target_name="",
+            upstream_ref=UPSTREAM,
+        )
+
+    cfg.demo = True
+    with pytest.raises(StrategyIsolationError):
+        strategy_opencode_target(cfg, target_name=RAW_TARGET)
+    ref = _adapter_ref()
+    with pytest.raises(StrategyIsolationError):
+        opencode_target_from_ref(ref, cfg)
+    with pytest.raises(StrategyIsolationError):
+        service.establish_session(
+            binding(),
+            raw_session_id=SOURCE_SID,
+            title=SOURCE_TITLE,
+            directory=SOURCE_DIR,
+            raw_target_name=RAW_TARGET,
+            upstream_ref=UPSTREAM,
+        )
+
+
+def test_sse_sanitizer_preserves_real_events_and_maps_permission_shapes(tmp_path: Path) -> None:
+    cfg, _pins = _write_config(tmp_path)
+    adapter = FakeAdapter()
+    service = _service(adapter, tmp_path, cfg)
+    created = service.establish_session(
+        binding(),
+        raw_session_id=SOURCE_SID,
+        title=SOURCE_TITLE,
+        directory=SOURCE_DIR,
+        raw_target_name=RAW_TARGET,
+        upstream_ref=UPSTREAM,
+    )
+    handle = created["session_handle"]
+    resolved = service.registry.resolve_session(handle, binding(), operation="read")
+    sanitizer = service._sanitizer_for(resolved)
+    raw_perm = "rawpermABC123"
+    raw_request = "req-raw-456"
+    asked = sanitize_strategy_sse_frame(
+        "event: permission_asked\ndata: "
+        + json.dumps({"permission": {"id": raw_perm, "session_id": SOURCE_SID, "title": "Run"}}),
+        sanitizer,
+    )
+    assert "event: permission_asked" in asked
+    assert raw_perm not in asked
+    assert SOURCE_SID not in asked
+    assert re.search(r"pm1_[0-9a-f]{32}", asked)
+    replied = sanitize_strategy_sse_frame(
+        "event: permission_replied\ndata: "
+        + json.dumps({"request_id": raw_request, "reply": "once"}),
+        sanitizer,
+    )
+    assert "event: permission_replied" in replied
+    assert raw_request not in replied
+    assert re.search(r"pm1_[0-9a-f]{32}", replied)
+    event_names = (
+        "snapshot",
+        "text_delta",
+        "thought_delta",
+        "text_ended",
+        "thought_ended",
+        "tool_call",
+        "tool_call_update",
+        "user_message",
+        "state_update",
+        "usage_update",
+        "permission_asked",
+        "permission_replied",
+        "heartbeat",
+    )
+    for name in event_names:
+        frame = sanitize_strategy_sse_frame(
+            f"event: {name}\ndata: " + json.dumps({"ok": True}),
+            sanitizer,
+        )
+        assert f"event: {name}" in frame
+    raw = json.loads((tmp_path / "strategy-state" / "strategy_handles.json").read_text(encoding="utf-8"))
+    perm_records = raw["permissions"]
+    assert any(rec.get("raw_perm_id") == raw_perm for rec in perm_records.values())
+    assert any(rec.get("raw_perm_id") == raw_request for rec in perm_records.values())
+
+
+def test_handoff_import_origin_asset_forwarding_and_no_orphan_blob_mapping(tmp_path: Path) -> None:
+    cfg, _pins = _write_config(tmp_path)
+    adapter = FakeAdapter()
+    service = _service(adapter, tmp_path, cfg)
+    direct = service.establish_session(
+        binding(),
+        raw_session_id=SOURCE_SID,
+        title=SOURCE_TITLE,
+        directory=SOURCE_DIR,
+        raw_target_name=RAW_TARGET,
+        upstream_ref=UPSTREAM,
+    )
+    handle = direct["session_handle"]
+    assert direct["session"]["origin"] == "native"
+    assets = service.read_assets(handle, binding(), order="asc", counts=True)
+    assert assets["ok"] is True
+    assert adapter.asset_calls[-1]["order"] == "asc"
+    assert adapter.asset_calls[-1]["counts"] is True
+    registry_path = tmp_path / "strategy-state" / "strategy_handles.json"
+    raw = json.loads(registry_path.read_text(encoding="utf-8"))
+    blob_raws = [rec.get("raw_blob_id") for rec in raw["blobs"].values()]
+    assert "blob_src01" in blob_raws
+    assert "ast_src01" not in blob_raws
+    preview = service.establish_session(
+        binding(),
+        raw_session_id=SOURCE_SID,
+        title=SOURCE_TITLE,
+        directory=SOURCE_DIR,
+        raw_target_name=RAW_TARGET,
+        upstream_ref=UPSTREAM,
+        transfer_only=True,
+        handoff_key="handoff-origin-1",
+    )
+    assert preview["mode"] == "handoff_preview"
+    completed = service.establish_session(binding(), confirm=True, transfer_only=True, handoff_key="handoff-origin-1")
+    assert completed["origin"] == "imported"
+    assert completed["imported_at"]
+    assert completed["session"]["origin"] == "imported"
+    assert completed["session"]["imported_at"] == completed["imported_at"]
+    raw = json.loads(registry_path.read_text(encoding="utf-8"))
+    dest_handle = completed["session_handle"]
+    assert raw["sessions"][dest_handle]["origin"] == "imported"
+    assert raw["sessions"][dest_handle]["imported_at"]
+    assert raw["sessions"][handle]["origin"] == "native"
+
+
+def test_failed_receipt_mismatch_does_not_overwrite_or_send(tmp_path: Path) -> None:
+    cfg, _pins = _write_config(tmp_path)
+    adapter = FakeAdapter()
+    service = _service(adapter, tmp_path, cfg)
+    created = service.establish_session(
+        binding(),
+        raw_session_id=SOURCE_SID,
+        title=SOURCE_TITLE,
+        directory=SOURCE_DIR,
+        raw_target_name=RAW_TARGET,
+        upstream_ref=UPSTREAM,
+    )
+    handle = created["session_handle"]
+    key = normalize_strategy_key("turn-failed-key")
+    service.registry.put_receipt(
+        key,
+        {
+            "session_handle": handle,
+            "text_digest": "different-digest",
+            "delivery": "steer",
+            "status": "failed",
+            "result": {},
+        },
+    )
+    with pytest.raises(StrategyHandleConflict):
+        service.send_prompt(handle, "new prompt", binding(), idempotency_key="turn-failed-key")
+    stored = service.registry.get_receipt(key)
+    assert stored is not None
+    assert stored["status"] == "failed"
+    assert len(adapter.sent) == 0
+    digest = hashlib.sha256(b"amaryl:strategy-turn:v1:new prompt").hexdigest()[:32]
+    pending_key = normalize_strategy_key("turn-pending-key")
+    service.registry.put_receipt(
+        pending_key,
+        {
+            "session_handle": handle,
+            "text_digest": digest,
+            "delivery": "steer",
+            "status": "pending",
+            "result": {},
+        },
+    )
+    with pytest.raises(StrategyHandleConflict):
+        service.send_prompt(handle, "new prompt", binding(), idempotency_key="turn-pending-key")
+    assert len(adapter.sent) == 0

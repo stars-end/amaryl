@@ -38,6 +38,7 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import quote, unquote
 
+from .opencode_client import loopback_opencode_base, normalize_loopback_origin
 from .session_identity import (
     SESSION_ID_RE,
     StrategyIsolationError,
@@ -45,6 +46,7 @@ from .session_identity import (
     assert_strategy_target_allowed,
     is_execution_owned_session,
     normalize_strategy_app,
+    read_worker_pool_hosts,
     resolve_target_kind,
     strategy_binding_ref,
     strategy_workspace_ref,
@@ -133,7 +135,25 @@ _TARGET_KEYS = frozenset({"target", "target_name", "targetName"})
 _WORKSPACE_KEYS = frozenset({"cwd", "directory", "workspace", "workspace_dir", "workspaceDir", "workdir"})
 _ACCOUNT_KEYS = frozenset({"account", "account_ref", "accountRef"})
 _BLOB_KEYS = frozenset({"blob", "blob_id", "blobID", "blobId"})
-_SAFE_SSE_EVENTS = frozenset({"snapshot", "delta", "heartbeat", "error", "message", "status"})
+_SAFE_SSE_EVENTS = frozenset({
+    "snapshot",
+    "delta",
+    "heartbeat",
+    "error",
+    "message",
+    "status",
+    "text_delta",
+    "thought_delta",
+    "text_ended",
+    "thought_ended",
+    "tool_call",
+    "tool_call_update",
+    "user_message",
+    "state_update",
+    "usage_update",
+    "permission_asked",
+    "permission_replied",
+})
 
 
 def _iso_time(value: float | int | None) -> str | None:
@@ -416,11 +436,45 @@ def _constant_time_equal(left: str, right: str) -> bool:
 
 
 def _digests_match(stored: Mapping[str, Any], supplied: Mapping[str, str]) -> bool:
+    if not isinstance(stored, Mapping) or not isinstance(supplied, Mapping):
+        return False
     for name in REQUIRED_BINDING_FIELDS:
         expected = str(stored.get(name) or "")
         actual = str(supplied.get(name) or "")
         if not expected or not actual or not _constant_time_equal(expected, actual):
             return False
+    return True
+
+
+def _participant_binding_ok(record: Mapping[str, Any], caller_info: Mapping[str, Any]) -> bool:
+    stored_pdigest = str(record.get("participant_digest") or "")
+    stored_ph = str(record.get("participant_handle") or "")
+    caller_pdigest = str(caller_info.get("participant_digest") or "")
+    caller_ph = str(caller_info.get("participant_handle") or "")
+    if not stored_pdigest and not stored_ph:
+        return False
+    if stored_pdigest:
+        if caller_pdigest:
+            if not _constant_time_equal(stored_pdigest, caller_pdigest):
+                return False
+        elif caller_ph:
+            if not stored_ph or not _constant_time_equal(stored_ph, caller_ph):
+                return False
+        else:
+            return False
+    if stored_ph:
+        if caller_ph:
+            if not _constant_time_equal(stored_ph, caller_ph):
+                return False
+        elif caller_pdigest:
+            if stored_pdigest and not _constant_time_equal(stored_pdigest, caller_pdigest):
+                return False
+        else:
+            return False
+    if caller_pdigest and not stored_pdigest:
+        return False
+    if caller_ph and not stored_ph:
+        return False
     return True
 
 
@@ -659,16 +713,50 @@ class ResolvedBlob:
         }
 
 
+_PERMISSION_ID_FIELDS = ("id", "perm_id", "permId", "permission_id", "permissionId")
+
+
 def _collect_permission_ids(payload: Any) -> list[str]:
     out: list[str] = []
-    if isinstance(payload, Mapping):
-        perms = payload.get("permissions")
-        if isinstance(perms, list):
-            for entry in perms:
-                if isinstance(entry, Mapping):
-                    pid = entry.get("id") or entry.get("permission_id") or entry.get("permissionId")
-                    if isinstance(pid, str) and pid.strip():
-                        out.append(pid.strip())
+    seen: set[str] = set()
+
+    def _add(value: Any) -> None:
+        if not isinstance(value, str):
+            return
+        clean = value.strip()
+        if clean and clean not in seen:
+            seen.add(clean)
+            out.append(clean)
+
+    def _walk(node: Any) -> None:
+        if isinstance(node, Mapping):
+            for key, value in node.items():
+                name = str(key)
+                if name == "permission":
+                    if isinstance(value, Mapping):
+                        for field_name in _PERMISSION_ID_FIELDS:
+                            _add(value.get(field_name))
+                        _walk(value)
+                    elif isinstance(value, str):
+                        _add(value)
+                    continue
+                if name == "permissions" and isinstance(value, list):
+                    for entry in value:
+                        if isinstance(entry, Mapping):
+                            for field_name in _PERMISSION_ID_FIELDS:
+                                _add(entry.get(field_name))
+                            _walk(entry)
+                    continue
+                if name in {"request_id", "requestId", "perm_id", "permId", "permission_id", "permissionId"}:
+                    _add(value)
+                    continue
+                if isinstance(value, (Mapping, list, tuple)):
+                    _walk(value)
+        elif isinstance(node, (list, tuple)):
+            for item in node:
+                _walk(item)
+
+    _walk(payload)
     return out
 
 
@@ -811,6 +899,19 @@ class StrategyPayloadSanitizer:
             if name in _BLOB_KEYS and isinstance(value, str) and value.strip():
                 out["blob_handle"] = self._map_blob(value.strip())
                 continue
+            if name == "permission" and isinstance(value, Mapping):
+                out["permission"] = self._sanitize_dict(value, is_permission=True)
+                continue
+            if name == "permission" and isinstance(value, str) and value.strip():
+                token = self._map_permission(value.strip())
+                out["permission"] = token
+                out["permission_handle"] = token
+                continue
+            if name in {"request_id", "requestId"} and isinstance(value, str) and value.strip():
+                token = self._map_permission(value.strip())
+                out["request_id"] = token
+                out["permission_handle"] = token
+                continue
             if name in {"perm_id", "permId", "permission_id", "permissionId"} and isinstance(value, str):
                 raw_pid = value.strip()
                 if raw_pid:
@@ -827,9 +928,9 @@ class StrategyPayloadSanitizer:
                     out["permission_handle"] = token
                 continue
             if name == "id" and is_asset:
-                raw_asset = str(value or "").strip()
-                if raw_asset:
-                    out["id"] = self._map_blob(raw_asset)
+                # Asset ids are not blob ids; the sanitized content URL supplies the
+                # blob handle so we never register orphan blob mappings here.
+                out["id"] = ""
                 continue
             if name == "session" and isinstance(value, Mapping):
                 out[name] = self._sanitize_dict(value)
@@ -1024,6 +1125,8 @@ def _public_session_record(record: Mapping[str, Any]) -> dict[str, Any]:
         "handoff_key": str(record.get("handoff_key") or ""),
         "title": redact_strategy_text(record.get("title") or ""),
         "operations": list(record.get("operations") or []),
+        "origin": str(record.get("origin") or "native"),
+        "imported_at": _iso_time(record.get("imported_at")),
         "created_at": _iso_time(record.get("created_at")),
         "updated_at": _iso_time(record.get("updated_at")),
         "expires_at": _iso_time(record.get("expires_at")),
@@ -1548,6 +1651,8 @@ class StrategyHandleRegistry:
         expires_at: float | None = None,
         now: float | None = None,
         supersede_existing: bool = False,
+        origin: str = "",
+        imported_at: float | None = None,
     ) -> StrategyHandle:
         clean_sid = str(raw_session_id or "").strip()
         if not SESSION_ID_RE.fullmatch(clean_sid):
@@ -1630,6 +1735,8 @@ class StrategyHandleRegistry:
                 "binding_digests": norm.digests(),
                 "participant_digest": norm.participant_digest(),
                 "title": clean_title,
+                "origin": str(origin or "native").strip() or "native",
+                "imported_at": imported_at,
                 "created_at": now_value,
                 "updated_at": now_value,
                 "expires_at": expires,
@@ -1656,17 +1763,11 @@ class StrategyHandleRegistry:
         if str(record.get("kind") or "") != "strategy":
             raise StrategyHandleForbidden()
         if caller_info is None:
-            return
+            raise StrategyHandleForbidden("caller binding is required")
         stored = record.get("binding_digests") if isinstance(record.get("binding_digests"), dict) else {}
-        if stored and not _digests_match(stored, caller_info["digests"]):
+        if not stored or not _digests_match(stored, caller_info.get("digests") or {}):
             raise StrategyHandleForbidden()
-        stored_pdigest = str(record.get("participant_digest") or "")
-        caller_pdigest = str(caller_info.get("participant_digest") or "")
-        if stored_pdigest and caller_pdigest and not _constant_time_equal(stored_pdigest, caller_pdigest):
-            raise StrategyHandleForbidden()
-        stored_ph = str(record.get("participant_handle") or "")
-        caller_ph = str(caller_info.get("participant_handle") or "")
-        if stored_ph and caller_ph and not _constant_time_equal(stored_ph, caller_ph):
+        if not _participant_binding_ok(record, caller_info):
             raise StrategyHandleForbidden()
 
     def _resolve_active(
@@ -1689,6 +1790,11 @@ class StrategyHandleRegistry:
             if key is None:
                 raise StrategyHandleNotFound()
             record = txn.data[collection][key]
+            snapshot = copy.deepcopy(record)
+            self._authorize_record(snapshot, caller_info)
+            ops = set(snapshot.get("operations") or [])
+            if caller_info["operation"] not in ops:
+                raise StrategyHandleForbidden("strategy operation is not allowed for this handle")
             state = str(record.get("state") or "")
             if state in TERMINAL_GONE_STATES:
                 raise StrategyHandleGone()
@@ -1700,14 +1806,8 @@ class StrategyHandleRegistry:
                 txn.touch()
                 expired_now = True
                 snapshot = None
-            else:
-                snapshot = copy.deepcopy(record)
         if expired_now or snapshot is None:
             raise StrategyHandleNotFound()
-        self._authorize_record(snapshot, caller_info)
-        ops = set(snapshot.get("operations") or [])
-        if caller_info["operation"] not in ops:
-            raise StrategyHandleForbidden("strategy operation is not allowed for this handle")
         return snapshot
 
     def resolve_session(
@@ -1794,7 +1894,13 @@ class StrategyHandleRegistry:
             raise StrategyHandleInvalid("permission id is required")
         now_value = self.now(None)
         with self.transaction() as txn:
-            if _lookup_key(txn.data["sessions"], session_handle) is None:
+            session_key = _lookup_key(txn.data["sessions"], session_handle)
+            if session_key is None:
+                raise StrategyHandleNotFound()
+            session_state = str(txn.data["sessions"][session_key].get("state") or "")
+            if session_state in TERMINAL_GONE_STATES:
+                raise StrategyHandleGone()
+            if session_state != "active":
                 raise StrategyHandleNotFound()
             for ph, record in txn.data["permissions"].items():
                 if (
@@ -1820,7 +1926,13 @@ class StrategyHandleRegistry:
             raise StrategyHandleInvalid("blob id is required")
         now_value = self.now(None)
         with self.transaction() as txn:
-            if _lookup_key(txn.data["sessions"], session_handle) is None:
+            session_key = _lookup_key(txn.data["sessions"], session_handle)
+            if session_key is None:
+                raise StrategyHandleNotFound()
+            session_state = str(txn.data["sessions"][session_key].get("state") or "")
+            if session_state in TERMINAL_GONE_STATES:
+                raise StrategyHandleGone()
+            if session_state != "active":
                 raise StrategyHandleNotFound()
             for bh, record in txn.data["blobs"].items():
                 if (
@@ -1943,6 +2055,8 @@ class StrategyHandleRegistry:
             record["revoke_reason"] = "superseded"
             record["replaced_by"] = replaced_by
             _scrub_native(record)
+            self._scrub_handoffs_for_session(txn, handle)
+            self._scrub_children_for_session(txn, handle)
             superseded.append(handle)
         if superseded:
             txn.touch()
@@ -1982,7 +2096,7 @@ class StrategyHandleRegistry:
     ) -> StrategyHandle:
         if not is_strategy_handle(handle, prefix):
             raise StrategyHandleNotFound()
-        caller_info = normalize_caller(caller, operation=operation) if caller is not None else None
+        caller_info = normalize_caller(caller, operation=operation)
         now_value = self.now(now)
         new_handle = new_opaque_handle(prefix)
         with self.transaction() as txn:
@@ -1990,16 +2104,20 @@ class StrategyHandleRegistry:
             if key is None:
                 raise StrategyHandleNotFound()
             record = txn.data[collection][key]
-            state = str(record.get("state") or "")
-            if state in TERMINAL_GONE_STATES:
-                raise StrategyHandleGone()
-            if state == "expired" or _is_expired(record, now_value):
-                record["state"] = "expired"
-                record["updated_at"] = now_value
-                txn.touch()
-                raise StrategyHandleNotFound()
             snapshot = copy.deepcopy(record)
             self._authorize_record(snapshot, caller_info)
+            ops = set(snapshot.get("operations") or [])
+            if caller_info["operation"] not in ops:
+                raise StrategyHandleForbidden("strategy operation is not allowed for this handle")
+            state = str(snapshot.get("state") or "")
+            if state in TERMINAL_GONE_STATES:
+                raise StrategyHandleGone()
+            if state == "expired" or _is_expired(snapshot, now_value):
+                if state != "expired":
+                    record["state"] = "expired"
+                    record["updated_at"] = now_value
+                    txn.touch()
+                raise StrategyHandleNotFound()
             new_record = copy.deepcopy(record)
             new_record["handle"] = new_handle
             new_record["state"] = "active"
@@ -2020,6 +2138,9 @@ class StrategyHandleRegistry:
             old_record["replaced_by"] = new_handle
             if collection in {"sessions", "hosts"}:
                 _scrub_native(old_record)
+            if collection == "sessions":
+                self._scrub_handoffs_for_session(txn, handle)
+                self._scrub_children_for_session(txn, handle)
             txn.data[collection][new_handle] = new_record
             txn.touch()
         if prefix == SESSION_HANDLE_PREFIX:
@@ -2075,7 +2196,7 @@ class StrategyHandleRegistry:
                 break
         if not prefix:
             raise StrategyHandleNotFound()
-        caller_info = normalize_caller(caller, operation="read") if caller is not None else None
+        caller_info = normalize_caller(caller, operation="delete")
         now_value = self.now(now)
         with self.transaction() as txn:
             key = _lookup_key(txn.data[collection], handle)
@@ -2084,7 +2205,10 @@ class StrategyHandleRegistry:
             record = txn.data[collection][key]
             snapshot = copy.deepcopy(record)
             self._authorize_record(snapshot, caller_info)
-            current_state = str(record.get("state") or "")
+            ops = set(snapshot.get("operations") or [])
+            if caller_info["operation"] not in ops:
+                raise StrategyHandleForbidden("strategy operation is not allowed for this handle")
+            current_state = str(snapshot.get("state") or "")
             if current_state in TERMINAL_GONE_STATES:
                 result = {
                     "ok": True,
@@ -2102,6 +2226,7 @@ class StrategyHandleRegistry:
                 _scrub_native(record)
             if collection == "sessions":
                 self._scrub_handoffs_for_session(txn, handle)
+                self._scrub_children_for_session(txn, handle)
             txn.touch()
             result = {
                 "ok": True,
@@ -2129,6 +2254,21 @@ class StrategyHandleRegistry:
                         for field_name in ("session_id", "target_name", "upstream_ref", "workspace_dir", "account_label"):
                             if field_name in native:
                                 native[field_name] = ""
+
+    def _scrub_children_for_session(self, txn: _RegistryTxn, session_handle: str) -> None:
+        changed = False
+        for collection, raw_field in (("permissions", "raw_perm_id"), ("blobs", "raw_blob_id")):
+            for record in txn.data[collection].values():
+                if not isinstance(record, dict):
+                    continue
+                if record.get("session_handle") != session_handle:
+                    continue
+                if record.get(raw_field) or record.get("state") != "revoked":
+                    record[raw_field] = ""
+                    record["state"] = "revoked"
+                    changed = True
+        if changed:
+            txn.touch()
 
     def revoke_handle(
         self,
@@ -2204,6 +2344,45 @@ class StrategyHandleRegistry:
             txn.touch()
             return copy.deepcopy(merged)
 
+    def claim_receipt(
+        self,
+        key: str,
+        record: Mapping[str, Any],
+        *,
+        replace_statuses: Iterable[str] = (),
+        match_fields: Iterable[str] = (),
+        now: float | None = None,
+    ) -> tuple[dict[str, Any] | None, bool]:
+        """Atomically inspect or claim a turn receipt under one registry lock.
+
+        Returns ``(existing, False)`` when an existing receipt cannot be replaced
+        (including a binding-field mismatch), or ``(None, True)`` when the caller
+        now owns the claimed pending receipt.
+        """
+        normalized = normalize_strategy_key(key)
+        now_value = self.now(now)
+        replace = {str(status or "") for status in replace_statuses}
+        fields = tuple(str(field) for field in match_fields)
+        with self.transaction() as txn:
+            existing = txn.data["receipts"].get(normalized)
+            if isinstance(existing, dict):
+                for field_name in fields:
+                    if not _constant_time_equal(
+                        str(existing.get(field_name) or ""),
+                        str(record.get(field_name) or ""),
+                    ):
+                        return copy.deepcopy(existing), False
+                if str(existing.get("status") or "") not in replace:
+                    return copy.deepcopy(existing), False
+            merged: dict[str, Any] = copy.deepcopy(existing) if isinstance(existing, dict) else {}
+            merged.update(copy.deepcopy(dict(record)))
+            merged["key"] = normalized
+            merged.setdefault("created_at", now_value)
+            merged["updated_at"] = now_value
+            txn.data["receipts"][normalized] = merged
+            txn.touch()
+            return None, True
+
 
 async def _await_value(awaitable: Any) -> Any:
     return await awaitable
@@ -2257,12 +2436,13 @@ class StrategySessionService:
     ``probe_session(ref, raw_session_id)``, ``read_messages(ref, raw_session_id,
     *, limit, cursor)``, ``send_prompt(ref, raw_session_id, *, text,
     idempotency_key, delivery)``, ``cancel_session(ref, raw_session_id)``,
-    ``list_assets(ref, raw_session_id, *, limit, cursor, types)``,
+    ``list_assets(ref, raw_session_id, *, limit, cursor, types, order, counts)``,
     ``fetch_asset_content(ref, raw_session_id, raw_blob_id)``,
     ``reply_permission(ref, raw_session_id, raw_perm_id, *, decision, message)``,
     ``stream_events(ref, raw_session_id, *, is_disconnected, shutdown_event)``,
     ``create_session(ref, *, title, directory, handoff_key)``, and
-    ``import_history(ref, raw_session_id, messages, *, handoff_key)``.
+    ``import_history(ref, raw_session_id, messages, *, handoff_key, source_ref,
+    source_session_id)``.
     """
 
     def __init__(
@@ -2571,18 +2751,18 @@ class StrategySessionService:
         if handoff_key_value:
             existing = self.registry.get_handoff(handoff_key_value)
         if existing is not None:
+            if not _digests_match(existing.get("binding_digests") or {}, norm.digests()):
+                raise StrategyHandleConflict("strategy handoff binding mismatch")
+            native_source = existing.get("native_source") if isinstance(existing.get("native_source"), dict) else {}
+            existing_sid = str(native_source.get("session_id") or "").strip()
+            if existing_sid and raw_sid and raw_sid != existing_sid:
+                raise StrategyHandleConflict("strategy handoff source mismatch")
             status = str(existing.get("status") or "")
             if status == "completed":
                 return self._replay_completed_handoff(existing, norm, now=now)
             if status == "cancelled":
                 raise StrategyHandleConflict("strategy handoff was cancelled")
-            if not _digests_match(existing.get("binding_digests") or {}, norm.digests()):
-                raise StrategyHandleConflict("strategy handoff binding mismatch")
-            native_source = existing.get("native_source") if isinstance(existing.get("native_source"), dict) else {}
-            existing_sid = str(native_source.get("session_id") or "").strip()
             if existing_sid:
-                if raw_sid and raw_sid != existing_sid:
-                    raise StrategyHandleConflict("strategy handoff source mismatch")
                 if not raw_sid:
                     raw_sid = existing_sid
                 if not title_value:
@@ -2610,8 +2790,8 @@ class StrategySessionService:
             raise StrategyHandleInvalid("invalid host reference")
 
         if self.cfg is not None:
-            if raw_target:
-                assert_strategy_target_allowed(self.cfg, raw_target, action="strategy destination")
+            assert_strategy_target_allowed(self.cfg, raw_target, action="strategy destination")
+            _assert_strategy_origin_allowed(self.cfg, raw_target, upstream)
             assert_session_not_execution_owned(self.cfg, raw_sid, action="strategy session resume")
 
         source_binding_ref = strategy_binding_ref(app_value, raw_sid)
@@ -2862,6 +3042,8 @@ class StrategySessionService:
                 dest_sid,
                 messages,
                 handoff_key=handoff_key_value,
+                source_ref=source_ref,
+                source_session_id=raw_sid,
             )
         except StrategyHandleError:
             self.registry.put_handoff(
@@ -2918,6 +3100,8 @@ class StrategySessionService:
             expires_at=expires_at,
             now=now,
             supersede_existing=True,
+            origin="imported",
+            imported_at=self.registry.now(now),
         )
         public = handle.to_public()
         destination_public = {**destination_public, "workspace_ref": dest_workspace_ref}
@@ -2939,6 +3123,8 @@ class StrategySessionService:
             "project_ref": public.get("project_ref", ""),
             "title": public.get("title", ""),
             "operations": public.get("operations", []),
+            "origin": public.get("origin", "imported"),
+            "imported_at": public.get("imported_at"),
             "created_at": public.get("created_at"),
             "expires_at": public.get("expires_at"),
             "source": source_public,
@@ -2989,13 +3175,17 @@ class StrategySessionService:
         existing = self.registry.get_handoff(key)
         if existing is None:
             raise StrategyHandleNotFound("strategy handoff is not available")
+        if binding is None:
+            raise StrategyHandleForbidden("caller binding is required")
+        norm = normalize_strategy_binding(binding)
+        if not _digests_match(existing.get("binding_digests") or {}, norm.digests()):
+            raise StrategyHandleForbidden()
+        stored_pdigest = str(existing.get("participant_digest") or "")
+        if not stored_pdigest or not _constant_time_equal(stored_pdigest, norm.participant_digest()):
+            raise StrategyHandleForbidden()
         status = str(existing.get("status") or "")
         if status == "completed":
             raise StrategyHandleConflict("completed strategy handoff cannot be cancelled")
-        if binding is not None:
-            norm = normalize_strategy_binding(binding)
-            if not _digests_match(existing.get("binding_digests") or {}, norm.digests()):
-                raise StrategyHandleForbidden()
         self.registry.put_handoff(
             key,
             {
@@ -3066,8 +3256,22 @@ class StrategySessionService:
         clean_delivery = "queue" if str(delivery or "").strip().lower() == "queue" else "steer"
         key = normalize_strategy_key(idempotency_key) if str(idempotency_key or "").strip() else new_opaque_handle(HANDOFF_KEY_PREFIX)
         text_digest = hashlib.sha256(f"amaryl:strategy-turn:v1:{clean_text}".encode("utf-8")).hexdigest()[:32]
-        existing = self.registry.get_receipt(key)
-        if existing is not None:
+        pending_record = {
+            "session_handle": resolved.session_handle,
+            "text_digest": text_digest,
+            "delivery": clean_delivery,
+            "status": "pending",
+            "error_code": "",
+            "result": {},
+        }
+        existing, claimed = self.registry.claim_receipt(
+            key,
+            pending_record,
+            replace_statuses=("failed",),
+            match_fields=("session_handle", "text_digest", "delivery"),
+            now=now,
+        )
+        if not claimed and existing is not None:
             if not _constant_time_equal(str(existing.get("session_handle") or ""), resolved.session_handle):
                 raise StrategyHandleConflict("strategy turn key is bound to another session")
             if not _constant_time_equal(str(existing.get("text_digest") or ""), text_digest):
@@ -3083,17 +3287,7 @@ class StrategySessionService:
                 return replay
             if status == "pending":
                 raise StrategyHandleConflict("strategy turn is already in flight")
-        self.registry.put_receipt(
-            key,
-            {
-                "session_handle": resolved.session_handle,
-                "text_digest": text_digest,
-                "delivery": clean_delivery,
-                "status": "pending",
-                "result": {},
-            },
-            now=now,
-        )
+            raise StrategyHandleConflict("strategy turn key is already in use")
         try:
             native_result = self._call_adapter(
                 "send_prompt",
@@ -3192,12 +3386,8 @@ class StrategySessionService:
                 if match:
                     item["id"] = match.group(1)
                 else:
-                    raw_id = str(item.get("id") or "").strip()
-                    if raw_id and not is_strategy_handle(raw_id, BLOB_HANDLE_PREFIX):
-                        try:
-                            item["id"] = self.registry.blob_handle(resolved.session_handle, raw_id)
-                        except StrategyHandleError:
-                            item["id"] = ""
+                    blob_token = str(item.get("blob_handle") or "")
+                    item["id"] = blob_token if is_strategy_handle(blob_token, BLOB_HANDLE_PREFIX) else ""
                     if item.get("url"):
                         item["url"] = None
                 clean_assets.append(item)
@@ -3225,6 +3415,8 @@ class StrategySessionService:
             limit=max(1, min(int(limit or 60), 200)),
             cursor=str(cursor or ""),
             types=clean_types,
+            order=str(order or "desc").strip().lower() or "desc",
+            counts=bool(counts),
         )
         sanitized = self._sanitize_payload(resolved, native_payload if isinstance(native_payload, Mapping) else {})
         out = self._sanitize_asset_page(resolved, sanitized)
@@ -3461,6 +3653,57 @@ class StrategySessionService:
 
 StrategyHandoffService = StrategySessionService
 StrategyHandleService = StrategySessionService
+
+
+def _execution_pool_host_sets(cfg: Any) -> tuple[set[str], set[str]]:
+    if cfg is None:
+        return set(), set()
+    state_file = None
+    if not (getattr(cfg, "demo", False) and getattr(cfg, "web_worker_pool_state", None) is None):
+        try:
+            state_file = cfg.resolved_worker_pool_state
+        except Exception:
+            state_file = getattr(cfg, "web_worker_pool_state", None)
+    names: set[str] = set()
+    urls: set[str] = set()
+    try:
+        hosts = read_worker_pool_hosts(state_file)
+    except Exception:
+        hosts = []
+    for host in hosts:
+        name = str(host.get("name") or "").strip()
+        url = str(host.get("url") or "").strip()
+        if name:
+            names.add(name)
+        if url:
+            origin = normalize_loopback_origin(url, require_port=True, allow_ipv6=True)
+            if origin:
+                urls.add(origin)
+    return names, urls
+
+
+def _assert_strategy_origin_allowed(cfg: Any, target_name: str, upstream: str = "") -> None:
+    if getattr(cfg, "demo", False):
+        raise StrategyIsolationError("strategy destination cannot use demo mode")
+    pool_names, pool_urls = _execution_pool_host_sets(cfg)
+    clean_target = str(target_name or "").strip()
+    if clean_target and clean_target in pool_names:
+        raise StrategyIsolationError("strategy destination cannot use execution worker-pool hosts")
+    configured = loopback_opencode_base(cfg) if cfg is not None else None
+    clean_upstream = str(upstream or "").strip()
+    if not clean_upstream:
+        if not configured:
+            raise StrategyIsolationError("strategy destination origin is not configured")
+        if configured in pool_urls:
+            raise StrategyIsolationError("strategy destination cannot use execution worker-pool hosts")
+        return
+    origin = normalize_loopback_origin(clean_upstream, require_port=True, allow_ipv6=True)
+    if origin is None:
+        raise StrategyIsolationError("strategy destination origin is not allowed")
+    if origin in pool_urls:
+        raise StrategyIsolationError("strategy destination cannot use execution worker-pool hosts")
+    if not configured or origin != configured:
+        raise StrategyIsolationError("strategy destination origin is not in the configured allowlist")
 
 
 def _registry_from(
