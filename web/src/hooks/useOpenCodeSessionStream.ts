@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { getOpenCodeMessages, isStrategySessionHandle, normalizeStrategySessionSnapshot } from '../api'
+import { getOpenCodeMessages, getStrategySession, isStrategySessionHandle, normalizeStrategySessionSnapshot } from '../api'
 import type { OpenCodeMessage, OpenCodeSessionSnapshot } from '../types'
 import {
   readCachedSessionSnapshot,
@@ -91,7 +91,9 @@ export function useOpenCodeSessionStream({
 
   const refresh = useCallback(async () => {
     try {
-      const data = await getOpenCodeMessages(sessionId, { server })
+      const data = isStrategySessionHandle(sessionId)
+        ? normalizeStrategySessionSnapshot(await getStrategySession(sessionId), sessionId)
+        : await getOpenCodeMessages(sessionId, { server })
       receivedAnyRef.current = true
       markLive()
       setSnapRaw((prev) => reconcileOpenCodeSnapshot(prev, data))

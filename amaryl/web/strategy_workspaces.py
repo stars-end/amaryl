@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import inspect
 import json
 import os
 import re
@@ -973,10 +974,13 @@ class StrategyWorkspaceError(Exception):
         error: str | None = None,
         payload: Mapping[str, Any] | None = None,
     ) -> None:
-        clean = str(message or "").strip() or "Strategy workspace request failed."
+        raw = str(message or "").strip() or "Strategy workspace request failed."
+        clean = redact_strategy_text(raw)
         super().__init__(clean)
         self.message = clean
-        self.payload = dict(payload) if isinstance(payload, Mapping) else {}
+        self.payload = (
+            _sanitize_public(dict(payload)) if isinstance(payload, Mapping) else {}
+        )
         if status_code is not None:
             self.status_code = int(status_code)
         if error is not None:
@@ -1014,6 +1018,66 @@ async def _await_strategy_value(awaitable: Any) -> Any:
     return await awaitable
 
 
+class _StrategyEventLoopBridge:
+    """Run async adapter coroutines on the server's main event loop.
+
+    The OpenCode adapter shares a main-loop httpx.AsyncClient and the AGY handoff
+    owns an ACP manager started in FastAPI lifespan. Running their coroutines via
+    asyncio.run() in a worker thread would bind them to a closing loop, so worker
+    threads hand coroutines to the bound loop and wait for the result instead.
+    """
+
+    def __init__(self) -> None:
+        self._loop: Any = None
+        self._lock = threading.Lock()
+
+    def bind(self, loop: Any) -> None:
+        with self._lock:
+            self._loop = loop
+
+    def unbind(self) -> None:
+        with self._lock:
+            self._loop = None
+
+    def run(self, awaitable: Any) -> Any:
+        with self._lock:
+            loop = self._loop
+        if loop is not None and not loop.is_closed():
+            try:
+                running = asyncio.get_running_loop()
+            except RuntimeError:
+                running = None
+            if running is loop:
+                # Already executing on the bound loop (e.g. an async stream):
+                # hand the coroutine back so the caller can await it here.
+                return awaitable
+            return asyncio.run_coroutine_threadsafe(
+                _await_strategy_value(awaitable), loop
+            ).result()
+        return _run_strategy_awaitable(awaitable)
+
+
+class _LoopBoundAdapter:
+    """Adapter proxy that runs async methods on the server's event loop."""
+
+    def __init__(self, adapter: Any, bridge: _StrategyEventLoopBridge) -> None:
+        self._adapter = adapter
+        self._bridge = bridge
+
+    def __getattr__(self, name: str) -> Any:
+        attr = getattr(self._adapter, name)
+        if not callable(attr):
+            return attr
+
+        def _call(*args: Any, **kwargs: Any) -> Any:
+            result = attr(*args, **kwargs)
+            if inspect.isawaitable(result):
+                return self._bridge.run(result)
+            return result
+
+        return _call
+
+
 def _run_strategy_awaitable(awaitable: Any) -> Any:
     """Run an async handoff call from sync code, even inside a running loop."""
     try:
@@ -1034,6 +1098,30 @@ def _run_strategy_awaitable(awaitable: Any) -> Any:
     if "error" in box:
         raise box["error"]
     return box.get("value")
+
+
+def _sanitize_public(value: Any) -> Any:
+    """Recursively redact native ids and private paths from a public payload."""
+    if isinstance(value, Mapping):
+        return {str(key): _sanitize_public(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_public(item) for item in value]
+    if isinstance(value, str):
+        return redact_strategy_text(value)
+    return value
+
+
+def _sse_error_frame(exc: "StrategyWorkspaceError") -> str:
+    """Sanitized SSE error frame emitted after a 200 text/event-stream response."""
+    payload = json.dumps(
+        {
+            "ok": False,
+            "error": str(getattr(exc, "error", "strategy_error") or "strategy_error"),
+            "message": redact_strategy_text(str(getattr(exc, "message", "") or "Strategy request failed.")),
+        },
+        default=str,
+    )
+    return f"event: error\ndata: {payload}\n\n"
 
 
 def _strategy_target_name(cfg: Any, explicit: str = "") -> str:
@@ -1103,11 +1191,15 @@ class StrategyWorkspaceService:
         )
         self._opencode_adapter = opencode_adapter
         self._opencode_target = _strategy_target_name(cfg, opencode_target_name)
+        self._loop_bridge = _StrategyEventLoopBridge()
         if session_service is not None:
             self.session_service = session_service
         elif opencode_adapter is not None:
             self.session_service = StrategySessionService(
-                opencode_adapter, registry=self.registry, cfg=cfg, clock=clock
+                _LoopBoundAdapter(opencode_adapter, self._loop_bridge),
+                registry=self.registry,
+                cfg=cfg,
+                clock=clock,
             )
         else:
             self.session_service = None
@@ -1115,6 +1207,15 @@ class StrategyWorkspaceService:
         self._agy_factory = agy_factory
         self._agy_error = ""
         self._discovery = discovery
+
+    def bind_event_loop(self, loop: Any) -> None:
+        self._loop_bridge.bind(loop)
+
+    def unbind_event_loop(self) -> None:
+        self._loop_bridge.unbind()
+
+    def _run_agy(self, awaitable: Any) -> Any:
+        return self._loop_bridge.run(awaitable)
 
     # -- persistence ------------------------------------------------------
 
@@ -1272,11 +1373,11 @@ class StrategyWorkspaceService:
             out["imported"] = bool(setup.get("imported"))
             out["native_only"] = bool(setup.get("native_only"))
             if isinstance(setup.get("source"), Mapping):
-                out["source"] = dict(setup["source"])
+                out["source"] = _sanitize_public(dict(setup["source"]))
             if isinstance(setup.get("coverage"), Mapping):
-                out["coverage"] = dict(setup["coverage"])
+                out["coverage"] = _sanitize_public(dict(setup["coverage"]))
             if isinstance(setup.get("omissions"), list):
-                out["omissions"] = [str(x) for x in setup["omissions"]]
+                out["omissions"] = [redact_strategy_text(str(x)) for x in setup["omissions"]]
             if isinstance(setup.get("no_sync_notice"), str) and setup["no_sync_notice"]:
                 out["no_sync_notice"] = setup["no_sync_notice"]
         return out
@@ -1301,7 +1402,9 @@ class StrategyWorkspaceService:
             "session_handle": str(item.get("session_handle") or ""),
             "replaced_at": str(item.get("replaced_at") or ""),
             "replaced_by": redact_strategy_text(str(item.get("replaced_by") or "")),
-            "source": dict(item.get("source") or {}) if isinstance(item.get("source"), Mapping) else {},
+            "source": _sanitize_public(dict(item.get("source") or {}))
+            if isinstance(item.get("source"), Mapping)
+            else {},
             "origin": str(item.get("origin") or "replaced"),
         }
 
@@ -1311,10 +1414,10 @@ class StrategyWorkspaceService:
             "client": str(item.get("client") or ""),
             "app": str(item.get("app") or ""),
             "title": redact_strategy_text(str(item.get("title") or "")),
-            "host": str(item.get("host") or ""),
+            "host": redact_strategy_text(str(item.get("host") or "")),
             "verified": bool(item.get("verified", True)),
             "eligible": bool(item.get("eligible", True)),
-            "reason": str(item.get("reason") or ""),
+            "reason": redact_strategy_text(str(item.get("reason") or "")),
             "created_at": str(item.get("created_at") or ""),
         }
 
@@ -1791,7 +1894,7 @@ class StrategyWorkspaceService:
         transfer = preview.get("native_transfer") if isinstance(preview.get("native_transfer"), Mapping) else {}
         return {
             "source": {
-                "host": str(source.get("host") or ""),
+                "host": redact_strategy_text(str(source.get("host") or "")),
                 "app": str(source.get("app") or ""),
                 "title": redact_strategy_text(str(source.get("title") or "")),
                 "original_handle": original_handle,
@@ -1859,6 +1962,8 @@ class StrategyWorkspaceService:
         handle = str(original_handle or "").strip()
         if not handle:
             raise StrategyWorkspaceError("An original conversation is required.")
+        # Hold the state lock across the native handshake and the state commit so the
+        # expected revision cannot change after a side effect has been performed.
         with self._lock:
             state = self._load_locked()
             self._check_revision(state, expected_revision)
@@ -1886,207 +1991,222 @@ class StrategyWorkspaceService:
                     error="replacement_confirmation_required",
                 )
             original_copy = dict(original)
-        now = self._clock()
-        if cid == "opencode":
-            ready, reason = self._opencode_ready()
-            if not ready:
+            now = self._clock()
+            if cid == "opencode":
+                ready, reason = self._opencode_ready()
+                if not ready:
+                    raise StrategyWorkspaceUnavailable(
+                        "OpenCode sessions are not configured for Strategy.", payload={"reason": reason}
+                    )
+                binding = self._binding(pid, cid, principal)
+                source = self._opencode_source(original_copy)
+                try:
+                    result = self.session_service.establish_session(
+                        binding,
+                        source=source,
+                        confirm=False,
+                        app=source["app"],
+                        raw_session_id=source["raw_session_id"],
+                        title=source["title"],
+                        directory=source["directory"],
+                        raw_target_name=source["raw_target_name"],
+                        upstream_ref=source["upstream_ref"],
+                        now=now,
+                    )
+                except StrategyHandleError as exc:
+                    raise self._map_handle_error(exc) from None
+                except Exception as exc:
+                    raise StrategyWorkspaceUnavailable(
+                        "The native OpenCode adapter could not verify the selected conversation.",
+                        payload={"reason": type(exc).__name__},
+                    ) from None
+                mode = str(result.get("mode") or "")
+                if mode == "direct_resume":
+                    setup = self._setup_from_opencode_result(
+                        result,
+                        project=pid,
+                        client=cid,
+                        original_handle=handle,
+                        original=original_copy,
+                        principal=principal,
+                    )
+                    releases: list[dict[str, Any]] = []
+
+                    def apply_direct(state: dict[str, Any]) -> dict[str, Any]:
+                        self._check_revision(state, expected_revision)
+                        self._assert_original_not_elsewhere(state, pid, handle)
+                        replaced = self._install_setup(
+                            state,
+                            pid,
+                            cid,
+                            setup,
+                            replace=replace,
+                            principal=principal,
+                            releases=releases,
+                        )
+                        return {
+                            "mode": "direct_resume",
+                            "requires_confirmation": False,
+                            "project": pid,
+                            "client": cid,
+                            "setup": self._public_setup(pid, cid, setup),
+                            "replaced": replaced,
+                        }
+
+                    try:
+                        out = self._mutate(expected_revision, apply_direct)
+                    except Exception:
+                        self._compensate_handle(str(setup.get("session_handle") or ""), binding)
+                        raise
+                    for previous in releases:
+                        self._release_previous(previous, pid, cid, principal)
+                    out.update(
+                        {
+                            "mode": "direct_resume",
+                            "requires_confirmation": False,
+                            "project": pid,
+                            "client": cid,
+                            "participant": setup["participant"],
+                            "display": setup["display"],
+                            "app": setup["app"],
+                            "title": redact_strategy_text(setup["title"]),
+                            "session_handle": setup["session_handle"],
+                        }
+                    )
+                    return out
+                if mode == "handoff_preview":
+                    handoff_key = str(result.get("handoff_key") or "")
+                    if not is_strategy_handle(handoff_key, HANDOFF_KEY_PREFIX):
+                        raise StrategyWorkspaceUnavailable(
+                            "The native adapter returned an unusable handoff reference.",
+                            payload={"reason": "invalid_handoff_key"},
+                        )
+                    pending = {
+                        "handoff_key": handoff_key,
+                        "client": cid,
+                        "project": pid,
+                        "original_handle": handle,
+                        "binding": binding,
+                        "replace": bool(replace),
+                        "principal": self._principal(principal),
+                        "created_at": _now_iso(),
+                        "source": dict(result["source"]) if isinstance(result.get("source"), Mapping) else {},
+                        "destination": dict(result["destination"])
+                        if isinstance(result.get("destination"), Mapping)
+                        else {},
+                        "coverage": dict(result["coverage"]) if isinstance(result.get("coverage"), Mapping) else {},
+                        "omissions": list(result.get("omissions") or []),
+                        "no_sync_notice": str(result.get("no_sync_notice") or NO_SYNC_NOTICE),
+                    }
+
+                    def apply_preview(state: dict[str, Any]) -> dict[str, Any]:
+                        self._check_revision(state, expected_revision)
+                        state["pending_imports"][handoff_key] = pending
+                        return {"handoff_key": handoff_key, "project": pid, "client": cid}
+
+                    out = self._mutate(expected_revision, apply_preview)
+                    out.update(
+                        {
+                            "mode": "handoff_preview",
+                            "requires_confirmation": True,
+                            "handoff_key": handoff_key,
+                            "source": pending["source"],
+                            "destination": pending["destination"],
+                            "coverage": pending["coverage"],
+                            "omissions": pending["omissions"],
+                            "no_sync_notice": pending["no_sync_notice"],
+                            "project": pid,
+                            "client": cid,
+                            "participant": self.client_by_id[cid]["participant"],
+                            "display": self.client_by_id[cid]["display"],
+                            "app": self.client_by_id[cid]["app"],
+                            "title": redact_strategy_text(str(original_copy.get("title") or "")),
+                            "original_handle": handle,
+                        }
+                    )
+                    return out
                 raise StrategyWorkspaceUnavailable(
-                    "OpenCode sessions are not configured for Strategy.", payload={"reason": reason}
+                    "The native adapter returned an unsupported import mode.",
+                    payload={"reason": "unsupported_import_mode"},
                 )
-            binding = self._binding(pid, cid, principal)
-            source = self._opencode_source(original_copy)
+
+            agy = self._agy()
+            if agy is None:
+                raise StrategyWorkspaceUnavailable(
+                    "Antigravity handoff is not available.",
+                    payload={"reason": self._agy_error or "agy_handoff_unavailable"},
+                )
+            raw = original_copy.get("raw") if isinstance(original_copy.get("raw"), Mapping) else {}
+            thread = raw.get("source_thread") if isinstance(raw.get("source_thread"), Mapping) else None
+            if not isinstance(thread, dict):
+                raise StrategyWorkspaceError("The selected original has no verified conversation content.")
             try:
-                result = self.session_service.establish_session(
-                    binding,
-                    source=source,
-                    confirm=False,
-                    app=source["app"],
-                    raw_session_id=source["raw_session_id"],
-                    title=source["title"],
-                    directory=source["directory"],
-                    raw_target_name=source["raw_target_name"],
-                    upstream_ref=source["upstream_ref"],
-                    now=now,
+                preview = agy.preview(
+                    thread,
+                    source_host=str(original_copy.get("host") or "native"),
+                    source_app=str(original_copy.get("app") or self.client_by_id[cid]["app"]),
+                    destination_target="",
                 )
-            except StrategyHandleError as exc:
-                raise self._map_handle_error(exc) from None
             except Exception as exc:
                 raise StrategyWorkspaceUnavailable(
-                    "The native OpenCode adapter could not verify the selected conversation.",
+                    "Antigravity could not verify the selected conversation.",
                     payload={"reason": type(exc).__name__},
                 ) from None
-            mode = str(result.get("mode") or "")
-            if mode == "direct_resume":
-                setup = self._setup_from_opencode_result(
-                    result,
-                    project=pid,
-                    client=cid,
-                    original_handle=handle,
-                    original=original_copy,
-                    principal=principal,
+            if not isinstance(preview, Mapping):
+                raise StrategyWorkspaceUnavailable(
+                    "Antigravity returned an unusable preview.", payload={"reason": "invalid_preview"}
                 )
-
-                def apply_direct(state: dict[str, Any]) -> dict[str, Any]:
-                    self._check_revision(state, expected_revision)
-                    self._assert_original_not_elsewhere(state, pid, handle)
-                    replaced = self._install_setup(
-                        state, pid, cid, setup, replace=replace, principal=principal
-                    )
-                    return {
-                        "mode": "direct_resume",
-                        "requires_confirmation": False,
-                        "project": pid,
-                        "client": cid,
-                        "setup": self._public_setup(pid, cid, setup),
-                        "replaced": replaced,
-                    }
-
-                out = self._mutate(expected_revision, apply_direct)
-                out.update(
-                    {
-                        "mode": "direct_resume",
-                        "requires_confirmation": False,
-                        "project": pid,
-                        "client": cid,
-                        "participant": setup["participant"],
-                        "display": setup["display"],
-                        "app": setup["app"],
-                        "title": redact_strategy_text(setup["title"]),
-                        "session_handle": setup["session_handle"],
-                    }
+            handoff_key = str(preview.get("handoff_key") or "")
+            if not handoff_key:
+                raise StrategyWorkspaceUnavailable(
+                    "Antigravity returned an unusable handoff reference.",
+                    payload={"reason": "invalid_handoff_key"},
                 )
-                return out
-            if mode == "handoff_preview":
-                handoff_key = str(result.get("handoff_key") or "")
-                if not is_strategy_handle(handoff_key, HANDOFF_KEY_PREFIX):
-                    raise StrategyWorkspaceUnavailable(
-                        "The native adapter returned an unusable handoff reference.",
-                        payload={"reason": "invalid_handoff_key"},
-                    )
-                pending = {
-                    "handoff_key": handoff_key,
-                    "client": cid,
-                    "project": pid,
-                    "original_handle": handle,
-                    "binding": binding,
-                    "replace": bool(replace),
-                    "principal": self._principal(principal),
-                    "created_at": _now_iso(),
-                    "source": dict(result["source"]) if isinstance(result.get("source"), Mapping) else {},
-                    "destination": dict(result["destination"]) if isinstance(result.get("destination"), Mapping) else {},
-                    "coverage": dict(result["coverage"]) if isinstance(result.get("coverage"), Mapping) else {},
-                    "omissions": list(result.get("omissions") or []),
-                    "no_sync_notice": str(result.get("no_sync_notice") or NO_SYNC_NOTICE),
-                }
-
-                def apply_preview(state: dict[str, Any]) -> dict[str, Any]:
-                    self._check_revision(state, expected_revision)
-                    state["pending_imports"][handoff_key] = pending
-                    return {"handoff_key": handoff_key, "project": pid, "client": cid}
-
-                out = self._mutate(expected_revision, apply_preview)
-                out.update(
-                    {
-                        "mode": "handoff_preview",
-                        "requires_confirmation": True,
-                        "handoff_key": handoff_key,
-                        "source": pending["source"],
-                        "destination": pending["destination"],
-                        "coverage": pending["coverage"],
-                        "omissions": pending["omissions"],
-                        "no_sync_notice": pending["no_sync_notice"],
-                        "project": pid,
-                        "client": cid,
-                        "participant": self.client_by_id[cid]["participant"],
-                        "display": self.client_by_id[cid]["display"],
-                        "app": self.client_by_id[cid]["app"],
-                        "title": redact_strategy_text(str(original_copy.get("title") or "")),
-                        "original_handle": handle,
-                    }
-                )
-                return out
-            raise StrategyWorkspaceUnavailable(
-                "The native adapter returned an unsupported import mode.",
-                payload={"reason": "unsupported_import_mode"},
-            )
-
-        agy = self._agy()
-        if agy is None:
-            raise StrategyWorkspaceUnavailable(
-                "Antigravity handoff is not available.",
-                payload={"reason": self._agy_error or "agy_handoff_unavailable"},
-            )
-        raw = original_copy.get("raw") if isinstance(original_copy.get("raw"), Mapping) else {}
-        thread = raw.get("source_thread") if isinstance(raw.get("source_thread"), Mapping) else None
-        if not isinstance(thread, dict):
-            raise StrategyWorkspaceError("The selected original has no verified conversation content.")
-        try:
-            preview = agy.preview(
-                thread,
-                source_host=str(original_copy.get("host") or "native"),
-                source_app=str(original_copy.get("app") or self.client_by_id[cid]["app"]),
-                destination_target="",
-            )
-        except Exception as exc:
-            raise StrategyWorkspaceUnavailable(
-                "Antigravity could not verify the selected conversation.",
-                payload={"reason": type(exc).__name__},
-            ) from None
-        if not isinstance(preview, Mapping):
-            raise StrategyWorkspaceUnavailable(
-                "Antigravity returned an unusable preview.", payload={"reason": "invalid_preview"}
-            )
-        handoff_key = str(preview.get("handoff_key") or "")
-        if not handoff_key:
-            raise StrategyWorkspaceUnavailable(
-                "Antigravity returned an unusable handoff reference.",
-                payload={"reason": "invalid_handoff_key"},
-            )
-        public = self._public_agy_preview(preview, handle)
-        pending = {
-            "handoff_key": handoff_key,
-            "client": cid,
-            "project": pid,
-            "original_handle": handle,
-            "binding": self._binding(pid, cid, principal),
-            "replace": bool(replace),
-            "principal": self._principal(principal),
-            "created_at": _now_iso(),
-            "source": public["source"],
-            "destination": public["destination"],
-            "coverage": public["coverage"],
-            "omissions": public["omissions"],
-            "no_sync_notice": public["no_sync_notice"],
-            "raw_preview": dict(preview),
-        }
-
-        def apply_agy_preview(state: dict[str, Any]) -> dict[str, Any]:
-            self._check_revision(state, expected_revision)
-            state["pending_imports"][handoff_key] = pending
-            return {"handoff_key": handoff_key, "project": pid, "client": cid}
-
-        out = self._mutate(expected_revision, apply_agy_preview)
-        out.update(
-            {
-                "mode": "handoff_preview",
-                "requires_confirmation": True,
+            public = self._public_agy_preview(preview, handle)
+            pending = {
                 "handoff_key": handoff_key,
+                "client": cid,
+                "project": pid,
+                "original_handle": handle,
+                "binding": self._binding(pid, cid, principal),
+                "replace": bool(replace),
+                "principal": self._principal(principal),
+                "created_at": _now_iso(),
                 "source": public["source"],
                 "destination": public["destination"],
                 "coverage": public["coverage"],
                 "omissions": public["omissions"],
                 "no_sync_notice": public["no_sync_notice"],
-                "native_transfer": public["native_transfer"],
-                "project": pid,
-                "client": cid,
-                "participant": self.client_by_id[cid]["participant"],
-                "display": self.client_by_id[cid]["display"],
-                "app": self.client_by_id[cid]["app"],
-                "title": redact_strategy_text(str(original_copy.get("title") or "")),
-                "original_handle": handle,
+                "raw_preview": dict(preview),
             }
-        )
-        return out
+
+            def apply_agy_preview(state: dict[str, Any]) -> dict[str, Any]:
+                self._check_revision(state, expected_revision)
+                state["pending_imports"][handoff_key] = pending
+                return {"handoff_key": handoff_key, "project": pid, "client": cid}
+
+            out = self._mutate(expected_revision, apply_agy_preview)
+            out.update(
+                {
+                    "mode": "handoff_preview",
+                    "requires_confirmation": True,
+                    "handoff_key": handoff_key,
+                    "source": public["source"],
+                    "destination": public["destination"],
+                    "coverage": public["coverage"],
+                    "omissions": public["omissions"],
+                    "no_sync_notice": public["no_sync_notice"],
+                    "native_transfer": public["native_transfer"],
+                    "project": pid,
+                    "client": cid,
+                    "participant": self.client_by_id[cid]["participant"],
+                    "display": self.client_by_id[cid]["display"],
+                    "app": self.client_by_id[cid]["app"],
+                    "title": redact_strategy_text(str(original_copy.get("title") or "")),
+                    "original_handle": handle,
+                }
+            )
+            return out
 
     def confirm_import(
         self,
@@ -2101,6 +2221,8 @@ class StrategyWorkspaceService:
         key = str(handoff_key or "").strip()
         if not key:
             raise StrategyWorkspaceError("A handoff reference is required.")
+        # Hold the lock across the native confirm and the state commit so a stale
+        # revision is rejected before any native side effect, never after it.
         with self._lock:
             state = self._load_locked()
             pending = state["pending_imports"].get(key)
@@ -2108,6 +2230,7 @@ class StrategyWorkspaceService:
                 found = self._find_setup_by_handoff(state, key)
                 if found is not None:
                     pid, cid, setup = found
+                    self._setup_binding(setup, principal)
                     return {
                         "ok": True,
                         "mode": "handoff_complete",
@@ -2123,6 +2246,8 @@ class StrategyWorkspaceService:
                         "strategy_sessions": self._public_snapshot(state),
                     }
                 raise StrategyWorkspaceNotFound("This handoff is no longer available.")
+            if self._principal(str(pending.get("principal") or "")) != self._principal(principal):
+                raise StrategyWorkspaceForbidden("This handoff belongs to another principal.")
             self._check_revision(state, expected_revision)
             pending = dict(pending)
             original = state["originals"].get(str(pending.get("original_handle") or ""))
@@ -2142,44 +2267,43 @@ class StrategyWorkspaceService:
                     status_code=409,
                     error="replacement_confirmation_required",
                 )
-        cid = str(pending.get("client") or "")
-        pid = str(pending.get("project") or "")
-        pending_principal = str(pending.get("principal") or principal)
-        now = self._clock()
-        if cid == "opencode":
-            ready, reason = self._opencode_ready()
-            if not ready:
-                raise StrategyWorkspaceUnavailable(
-                    "OpenCode sessions are not configured for Strategy.", payload={"reason": reason}
-                )
-            binding = pending.get("binding")
-            if not isinstance(binding, Mapping):
-                binding = self._binding(pid, cid, pending_principal)
-            source = self._opencode_source(original_copy)
-            try:
-                result = self.session_service.establish_session(
-                    binding,
-                    source=source,
-                    confirm=True,
-                    handoff_key=key,
-                    app=source["app"],
-                    raw_session_id=source["raw_session_id"],
-                    title=source["title"],
-                    directory=source["directory"],
-                    raw_target_name=source["raw_target_name"],
-                    upstream_ref=source["upstream_ref"],
-                    now=now,
-                )
-            except StrategyHandleError as exc:
-                raise self._map_handle_error(exc) from None
-            except Exception as exc:
-                raise StrategyWorkspaceUnavailable(
-                    "The native OpenCode import did not complete.",
-                    payload={"reason": type(exc).__name__},
-                ) from None
-            mode = str(result.get("mode") or "")
-            if mode == "handoff_preview":
-                with self._lock:
+            cid = str(pending.get("client") or "")
+            pid = str(pending.get("project") or "")
+            pending_principal = self._principal(principal)
+            now = self._clock()
+            if cid == "opencode":
+                ready, reason = self._opencode_ready()
+                if not ready:
+                    raise StrategyWorkspaceUnavailable(
+                        "OpenCode sessions are not configured for Strategy.", payload={"reason": reason}
+                    )
+                binding = pending.get("binding")
+                if not isinstance(binding, Mapping):
+                    binding = self._binding(pid, cid, pending_principal)
+                source = self._opencode_source(original_copy)
+                try:
+                    result = self.session_service.establish_session(
+                        binding,
+                        source=source,
+                        confirm=True,
+                        handoff_key=key,
+                        app=source["app"],
+                        raw_session_id=source["raw_session_id"],
+                        title=source["title"],
+                        directory=source["directory"],
+                        raw_target_name=source["raw_target_name"],
+                        upstream_ref=source["upstream_ref"],
+                        now=now,
+                    )
+                except StrategyHandleError as exc:
+                    raise self._map_handle_error(exc) from None
+                except Exception as exc:
+                    raise StrategyWorkspaceUnavailable(
+                        "The native OpenCode import did not complete.",
+                        payload={"reason": type(exc).__name__},
+                    ) from None
+                mode = str(result.get("mode") or "")
+                if mode == "handoff_preview":
                     state = self._load_locked()
                     return {
                         "ok": True,
@@ -2191,23 +2315,135 @@ class StrategyWorkspaceService:
                         "revision": str(state.get("revision") or ""),
                         "strategy_sessions": self._public_snapshot(state),
                     }
-            if mode != "handoff_complete":
-                raise StrategyWorkspaceUnavailable(
-                    "The native OpenCode import did not complete.",
-                    payload={"reason": "unsupported_import_mode"},
+                if mode != "handoff_complete":
+                    raise StrategyWorkspaceUnavailable(
+                        "The native OpenCode import did not complete.",
+                        payload={"reason": "unsupported_import_mode"},
+                    )
+                setup = self._setup_from_opencode_result(
+                    result,
+                    project=pid,
+                    client=cid,
+                    original_handle=str(pending.get("original_handle") or ""),
+                    original=original_copy,
+                    principal=pending_principal,
                 )
-            setup = self._setup_from_opencode_result(
-                result,
-                project=pid,
-                client=cid,
-                original_handle=str(pending.get("original_handle") or ""),
-                original=original_copy,
-                principal=pending_principal,
-            )
-            setup["mode"] = "handoff_complete"
-            setup["imported"] = True
+                setup["mode"] = "handoff_complete"
+                setup["imported"] = True
+                releases: list[dict[str, Any]] = []
 
-            def apply_opencode(state: dict[str, Any]) -> dict[str, Any]:
+                def apply_opencode(state: dict[str, Any]) -> dict[str, Any]:
+                    self._check_revision(state, expected_revision)
+                    pending_now = state["pending_imports"].pop(key, None)
+                    if not isinstance(pending_now, dict):
+                        raise StrategyWorkspaceStaleRevision(
+                            "This handoff was already finalized. Refresh the workspace.",
+                            payload={"current_revision": str(state.get("revision") or "")},
+                        )
+                    replaced = self._install_setup(
+                        state,
+                        pid,
+                        cid,
+                        setup,
+                        replace=effective_replace,
+                        principal=pending_principal,
+                        releases=releases,
+                    )
+                    return {
+                        "mode": "handoff_complete",
+                        "requires_confirmation": False,
+                        "handoff_key": key,
+                        "session_handle": setup["session_handle"],
+                        "project": pid,
+                        "client": cid,
+                        "setup": self._public_setup(pid, cid, setup),
+                        "replaced": replaced,
+                        "imported": int(result.get("imported") or 0),
+                        "skipped": int(result.get("skipped") or 0),
+                        "source": setup["source"],
+                        "destination": dict(result["destination"])
+                        if isinstance(result.get("destination"), Mapping)
+                        else {},
+                        "coverage": setup["coverage"],
+                        "omissions": setup["omissions"],
+                        "no_sync_notice": setup["no_sync_notice"],
+                    }
+
+                try:
+                    out = self._mutate(expected_revision, apply_opencode)
+                except Exception:
+                    self._compensate_handle(str(setup.get("session_handle") or ""), binding)
+                    raise
+                for previous in releases:
+                    self._release_previous(previous, pid, cid, pending_principal)
+                out.update(
+                    {
+                        "participant": setup["participant"],
+                        "display": setup["display"],
+                        "app": setup["app"],
+                        "title": redact_strategy_text(setup["title"]),
+                        "idempotent_replay": bool(result.get("idempotent_replay")),
+                        "reconciled": bool(result.get("reconciled")),
+                    }
+                )
+                return out
+
+            agy = self._agy()
+            if agy is None:
+                raise StrategyWorkspaceUnavailable(
+                    "Antigravity handoff is not available.",
+                    payload={"reason": self._agy_error or "agy_handoff_unavailable"},
+                )
+            raw = original_copy.get("raw") if isinstance(original_copy.get("raw"), Mapping) else {}
+            thread = raw.get("source_thread") if isinstance(raw.get("source_thread"), Mapping) else None
+            if not isinstance(thread, dict):
+                raise StrategyWorkspaceError("The selected original has no verified conversation content.")
+            raw_preview = pending.get("raw_preview")
+            if not isinstance(raw_preview, Mapping):
+                raise StrategyWorkspaceUnavailable(
+                    "The handoff preview is no longer available.", payload={"reason": "missing_preview"}
+                )
+            try:
+                result = self._run_agy(
+                    agy.confirm(
+                        dict(raw_preview),
+                        source_thread=dict(thread),
+                        target_name=str(target_name or ""),
+                        native_session_id=str(native_session_id or ""),
+                    )
+                )
+            except Exception as exc:
+                raise StrategyWorkspaceUnavailable(
+                    "Antigravity could not complete the one-time import.",
+                    payload={"reason": type(exc).__name__},
+                ) from None
+            if not isinstance(result, Mapping):
+                raise StrategyWorkspaceUnavailable(
+                    "Antigravity returned an unusable import result.", payload={"reason": "invalid_result"}
+                )
+            setup = {
+                "client": "agy",
+                "project": pid,
+                "participant": self.client_by_id["agy"]["participant"],
+                "display": self.client_by_id["agy"]["display"],
+                "app": self.client_by_id["agy"]["app"],
+                "mode": "handoff_complete",
+                "session_handle": "",
+                "handoff_key": key,
+                "title": str((pending.get("source") or {}).get("title") or original_copy.get("title") or ""),
+                "imported": True,
+                "native_only": False,
+                "reason": "",
+                "source": pending.get("source") if isinstance(pending.get("source"), Mapping) else {},
+                "coverage": pending.get("coverage") if isinstance(pending.get("coverage"), Mapping) else {},
+                "omissions": list(pending.get("omissions") or []),
+                "no_sync_notice": str(pending.get("no_sync_notice") or NO_SYNC_NOTICE),
+                "original_handle": str(pending.get("original_handle") or ""),
+                "principal": self._principal(pending_principal),
+                "updated_at": _now_iso(),
+            }
+
+            def apply_agy(state: dict[str, Any]) -> dict[str, Any]:
                 self._check_revision(state, expected_revision)
                 pending_now = state["pending_imports"].pop(key, None)
                 if not isinstance(pending_now, dict):
@@ -2222,133 +2458,34 @@ class StrategyWorkspaceService:
                     "mode": "handoff_complete",
                     "requires_confirmation": False,
                     "handoff_key": key,
-                    "session_handle": setup["session_handle"],
+                    "session_handle": "",
                     "project": pid,
                     "client": cid,
                     "setup": self._public_setup(pid, cid, setup),
                     "replaced": replaced,
-                    "imported": int(result.get("imported") or 0),
-                    "skipped": int(result.get("skipped") or 0),
+                    "imported": True,
+                    "skipped": 0,
                     "source": setup["source"],
-                    "destination": dict(result["destination"])
-                    if isinstance(result.get("destination"), Mapping)
+                    "destination": pending.get("destination")
+                    if isinstance(pending.get("destination"), Mapping)
                     else {},
                     "coverage": setup["coverage"],
                     "omissions": setup["omissions"],
                     "no_sync_notice": setup["no_sync_notice"],
                 }
 
-            out = self._mutate(expected_revision, apply_opencode)
+            out = self._mutate(expected_revision, apply_agy)
             out.update(
                 {
                     "participant": setup["participant"],
                     "display": setup["display"],
                     "app": setup["app"],
                     "title": redact_strategy_text(setup["title"]),
-                    "idempotent_replay": bool(result.get("idempotent_replay")),
-                    "reconciled": bool(result.get("reconciled")),
+                    "idempotent_replay": False,
+                    "reconciled": False,
                 }
             )
             return out
-
-        agy = self._agy()
-        if agy is None:
-            raise StrategyWorkspaceUnavailable(
-                "Antigravity handoff is not available.",
-                payload={"reason": self._agy_error or "agy_handoff_unavailable"},
-            )
-        raw = original_copy.get("raw") if isinstance(original_copy.get("raw"), Mapping) else {}
-        thread = raw.get("source_thread") if isinstance(raw.get("source_thread"), Mapping) else None
-        if not isinstance(thread, dict):
-            raise StrategyWorkspaceError("The selected original has no verified conversation content.")
-        raw_preview = pending.get("raw_preview")
-        if not isinstance(raw_preview, Mapping):
-            raise StrategyWorkspaceUnavailable(
-                "The handoff preview is no longer available.", payload={"reason": "missing_preview"}
-            )
-        try:
-            result = _run_strategy_awaitable(
-                agy.confirm(
-                    dict(raw_preview),
-                    source_thread=dict(thread),
-                    target_name=str(target_name or ""),
-                    native_session_id=str(native_session_id or ""),
-                )
-            )
-        except Exception as exc:
-            raise StrategyWorkspaceUnavailable(
-                "Antigravity could not complete the one-time import.",
-                payload={"reason": type(exc).__name__},
-            ) from None
-        if not isinstance(result, Mapping):
-            raise StrategyWorkspaceUnavailable(
-                "Antigravity returned an unusable import result.", payload={"reason": "invalid_result"}
-            )
-        setup = {
-            "client": "agy",
-            "project": pid,
-            "participant": self.client_by_id["agy"]["participant"],
-            "display": self.client_by_id["agy"]["display"],
-            "app": self.client_by_id["agy"]["app"],
-            "mode": "handoff_complete",
-            "session_handle": "",
-            "handoff_key": key,
-            "title": str((pending.get("source") or {}).get("title") or original_copy.get("title") or ""),
-            "imported": True,
-            "native_only": False,
-            "reason": "",
-            "source": pending.get("source") if isinstance(pending.get("source"), Mapping) else {},
-            "coverage": pending.get("coverage") if isinstance(pending.get("coverage"), Mapping) else {},
-            "omissions": list(pending.get("omissions") or []),
-            "no_sync_notice": str(pending.get("no_sync_notice") or NO_SYNC_NOTICE),
-            "original_handle": str(pending.get("original_handle") or ""),
-            "principal": self._principal(pending_principal),
-            "updated_at": _now_iso(),
-        }
-
-        def apply_agy(state: dict[str, Any]) -> dict[str, Any]:
-            self._check_revision(state, expected_revision)
-            pending_now = state["pending_imports"].pop(key, None)
-            if not isinstance(pending_now, dict):
-                raise StrategyWorkspaceStaleRevision(
-                    "This handoff was already finalized. Refresh the workspace.",
-                    payload={"current_revision": str(state.get("revision") or "")},
-                )
-            replaced = self._install_setup(
-                state, pid, cid, setup, replace=effective_replace, principal=pending_principal
-            )
-            return {
-                "mode": "handoff_complete",
-                "requires_confirmation": False,
-                "handoff_key": key,
-                "session_handle": "",
-                "project": pid,
-                "client": cid,
-                "setup": self._public_setup(pid, cid, setup),
-                "replaced": replaced,
-                "imported": True,
-                "skipped": 0,
-                "source": setup["source"],
-                "destination": pending.get("destination")
-                if isinstance(pending.get("destination"), Mapping)
-                else {},
-                "coverage": setup["coverage"],
-                "omissions": setup["omissions"],
-                "no_sync_notice": setup["no_sync_notice"],
-            }
-
-        out = self._mutate(expected_revision, apply_agy)
-        out.update(
-            {
-                "participant": setup["participant"],
-                "display": setup["display"],
-                "app": setup["app"],
-                "title": redact_strategy_text(setup["title"]),
-                "idempotent_replay": False,
-                "reconciled": False,
-            }
-        )
-        return out
 
     def _release_previous(
         self,
@@ -2361,13 +2498,7 @@ class StrategyWorkspaceService:
         if not handle or client != "opencode" or self.session_service is None:
             return
         try:
-            caller = self._binding(
-                project,
-                client,
-                str(previous.get("principal") or principal),
-                participant=str(previous.get("participant") or ""),
-                app=str(previous.get("app") or ""),
-            )
+            caller = self._setup_binding(previous, principal)
             self.session_service.unlink_session(handle, caller=caller, reason="replaced")
         except StrategyHandleError as exc:
             if isinstance(exc, (StrategyHandleNotFound, StrategyHandleGone)):
@@ -2379,6 +2510,15 @@ class StrategyWorkspaceService:
                 payload={"reason": type(exc).__name__},
             ) from None
 
+    def _compensate_handle(self, handle: str, binding: Mapping[str, Any] | None) -> None:
+        """Best-effort cleanup of a handle created by a mutation that failed to commit."""
+        if not handle or self.session_service is None or not isinstance(binding, Mapping):
+            return
+        try:
+            self.session_service.unlink_session(str(handle), caller=dict(binding), reason="compensation")
+        except Exception:
+            pass
+
     def _install_setup(
         self,
         state: dict[str, Any],
@@ -2388,6 +2528,7 @@ class StrategyWorkspaceService:
         *,
         replace: bool,
         principal: str,
+        releases: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any] | None:
         row = state["projects"][project]
         setups = row.setdefault("setups", {})
@@ -2422,7 +2563,10 @@ class StrategyWorkspaceService:
             }
             row.setdefault("authorship", []).append(auth)
             replaced_public = self._public_authorship(auth)
-            self._release_previous(active_previous, project, client, principal)
+            if releases is not None:
+                releases.append(dict(active_previous))
+            else:
+                self._release_previous(active_previous, project, client, principal)
         setups[client] = setup
         preferred = row.setdefault("preferred", {})
         preferred[client] = str(setup.get("session_handle") or "")
@@ -2442,37 +2586,41 @@ class StrategyWorkspaceService:
             state = self._load_locked()
             pending = state["pending_imports"].get(key)
             if not isinstance(pending, dict):
-                if self._find_setup_by_handoff(state, key) is not None:
+                found = self._find_setup_by_handoff(state, key)
+                if found is not None:
+                    self._setup_binding(found[2], principal)
                     raise StrategyWorkspaceError(
                         "A completed handoff cannot be cancelled.",
                         status_code=409,
                         error="conflict",
                     )
                 raise StrategyWorkspaceNotFound("This handoff is no longer available.")
+            if self._principal(str(pending.get("principal") or "")) != self._principal(principal):
+                raise StrategyWorkspaceForbidden("This handoff belongs to another principal.")
             self._check_revision(state, expected_revision)
             pending = dict(pending)
-        if str(pending.get("client") or "") == "opencode" and self.session_service is not None:
-            binding = pending.get("binding")
-            if isinstance(binding, Mapping):
-                try:
-                    self.session_service.cancel_handoff(key, binding=binding)
-                except StrategyHandleError as exc:
-                    if not isinstance(exc, StrategyHandleNotFound):
-                        raise self._map_handle_error(exc) from None
+            if str(pending.get("client") or "") == "opencode" and self.session_service is not None:
+                binding = pending.get("binding")
+                if isinstance(binding, Mapping):
+                    try:
+                        self.session_service.cancel_handoff(key, binding=binding)
+                    except StrategyHandleError as exc:
+                        if not isinstance(exc, StrategyHandleNotFound):
+                            raise self._map_handle_error(exc) from None
 
-        def apply(state: dict[str, Any]) -> dict[str, Any]:
-            self._check_revision(state, expected_revision)
-            removed = state["pending_imports"].pop(key, None)
-            return {
-                "mode": "handoff_cancelled",
-                "handoff_key": key,
-                "cancelled": True,
-                "removed": removed is not None,
-            }
+            def apply(state: dict[str, Any]) -> dict[str, Any]:
+                self._check_revision(state, expected_revision)
+                removed = state["pending_imports"].pop(key, None)
+                return {
+                    "mode": "handoff_cancelled",
+                    "handoff_key": key,
+                    "cancelled": True,
+                    "removed": removed is not None,
+                }
 
-        out = self._mutate(expected_revision, apply)
-        out.update({"mode": "handoff_cancelled", "handoff_key": key, "cancelled": True})
-        return out
+            out = self._mutate(expected_revision, apply)
+            out.update({"mode": "handoff_cancelled", "handoff_key": key, "cancelled": True})
+            return out
 
     def unlink(
         self,
@@ -2499,45 +2647,47 @@ class StrategyWorkspaceService:
                     "strategy_sessions": self._public_snapshot(state),
                 }
             setup = dict(setup)
-        already_gone = False
-        if cid == "opencode" and setup.get("session_handle") and self.session_service is not None:
-            try:
-                caller = self._setup_binding(setup, principal)
-                result = self.session_service.unlink_session(
-                    str(setup["session_handle"]), caller=caller, reason="unlinked"
-                )
-                already_gone = bool(result.get("already_gone"))
-            except StrategyWorkspaceForbidden:
-                raise
-            except StrategyHandleError as exc:
-                if isinstance(exc, (StrategyHandleNotFound, StrategyHandleGone)):
-                    already_gone = True
-                else:
-                    raise self._map_handle_error(exc) from None
-            except Exception as exc:
-                raise StrategyWorkspaceUnavailable(
-                    "The conversation could not be unlinked.",
-                    payload={"reason": type(exc).__name__},
-                ) from None
+            # Verify ownership for every client (including agy setups) before any
+            # native side effect or state change.
+            caller = self._setup_binding(setup, principal)
+            already_gone = False
+            if cid == "opencode" and setup.get("session_handle") and self.session_service is not None:
+                try:
+                    result = self.session_service.unlink_session(
+                        str(setup["session_handle"]), caller=caller, reason="unlinked"
+                    )
+                    already_gone = bool(result.get("already_gone"))
+                except StrategyWorkspaceForbidden:
+                    raise
+                except StrategyHandleError as exc:
+                    if isinstance(exc, (StrategyHandleNotFound, StrategyHandleGone)):
+                        already_gone = True
+                    else:
+                        raise self._map_handle_error(exc) from None
+                except Exception as exc:
+                    raise StrategyWorkspaceUnavailable(
+                        "The conversation could not be unlinked.",
+                        payload={"reason": type(exc).__name__},
+                    ) from None
 
-        def apply(state: dict[str, Any]) -> dict[str, Any]:
-            self._check_revision(state, expected_revision)
-            row = state["projects"][pid]
-            setups = row.setdefault("setups", {})
-            if not isinstance(setups.get(cid), dict):
-                return {"unlinked": False, "already_gone": True, "_noop": True}
-            setups.pop(cid, None)
-            preferred = row.setdefault("preferred", {})
-            preferred.pop(cid, None)
-            return {
-                "unlinked": True,
-                "already_gone": already_gone,
-                "native_history_deleted": False,
-            }
+            def apply(state: dict[str, Any]) -> dict[str, Any]:
+                self._check_revision(state, expected_revision)
+                row = state["projects"][pid]
+                setups = row.setdefault("setups", {})
+                if not isinstance(setups.get(cid), dict):
+                    return {"unlinked": False, "already_gone": True, "_noop": True}
+                setups.pop(cid, None)
+                preferred = row.setdefault("preferred", {})
+                preferred.pop(cid, None)
+                return {
+                    "unlinked": True,
+                    "already_gone": already_gone,
+                    "native_history_deleted": False,
+                }
 
-        out = self._mutate(expected_revision, apply)
-        out["native_history_deleted"] = False
-        return out
+            out = self._mutate(expected_revision, apply)
+            out["native_history_deleted"] = False
+            return out
 
     def replace_setup(
         self,
@@ -2685,6 +2835,8 @@ class StrategyWorkspaceService:
             share = state["shares"].get(key)
             if not isinstance(share, dict):
                 raise StrategyWorkspaceNotFound("This share preview is no longer available.")
+            if self._principal(str(share.get("principal") or "")) != self._principal(principal):
+                raise StrategyWorkspaceForbidden("This share preview belongs to another principal.")
             if str(share.get("status") or "") == "confirmed":
                 return {
                     "share_key": key,
@@ -2793,6 +2945,91 @@ class StrategyWorkspaceService:
                 "The strategy turn could not be interrupted.", payload={"reason": type(exc).__name__}
             ) from None
 
+    def _clear_setups_for_handle(self, handle: str, *, new_handle: str = "") -> None:
+        """Detach workspace setups that referenced a now unlinked/rotated handle."""
+        with self._lock:
+            state = self._load_locked()
+            changed = False
+            for pid in self.project_ids:
+                row = state["projects"].get(pid) or {}
+                setups = row.get("setups") or {}
+                for cid in self.client_ids:
+                    entry = setups.get(cid)
+                    if not isinstance(entry, dict) or str(entry.get("session_handle") or "") != handle:
+                        continue
+                    changed = True
+                    if new_handle:
+                        entry["session_handle"] = new_handle
+                        preferred = row.setdefault("preferred", {})
+                        if str(preferred.get(cid) or "") == handle:
+                            preferred[cid] = new_handle
+                    else:
+                        setups.pop(cid, None)
+                        (row.get("preferred") or {}).pop(cid, None)
+            if changed:
+                self._save_locked(state)
+
+    def unlink_session(self, handle: str, *, principal: str = "", reason: str = "unlinked") -> dict[str, Any]:
+        _setup, binding = self._handle_context(handle, principal)
+        svc = self._require_session_service()
+        try:
+            result = svc.unlink_session(handle, caller=binding, reason=reason or "unlinked")
+        except StrategyHandleError as exc:
+            raise self._map_handle_error(exc) from None
+        except Exception as exc:
+            raise StrategyWorkspaceUnavailable(
+                "The strategy session could not be unlinked.", payload={"reason": type(exc).__name__}
+            ) from None
+        self._clear_setups_for_handle(handle)
+        out = dict(result) if isinstance(result, Mapping) else {}
+        out.update({"ok": True, "kind": "strategy", "session_handle": handle, "unlinked": True})
+        return out
+
+    def revoke_session(self, handle: str, *, principal: str = "", reason: str = "revoked") -> dict[str, Any]:
+        _setup, binding = self._handle_context(handle, principal)
+        svc = self._require_session_service()
+        try:
+            result = svc.revoke_session(handle, caller=binding, reason=reason or "revoked")
+        except StrategyHandleError as exc:
+            raise self._map_handle_error(exc) from None
+        except Exception as exc:
+            raise StrategyWorkspaceUnavailable(
+                "The strategy session could not be revoked.", payload={"reason": type(exc).__name__}
+            ) from None
+        self._clear_setups_for_handle(handle)
+        out = dict(result) if isinstance(result, Mapping) else {}
+        out.update({"ok": True, "kind": "strategy", "session_handle": handle, "revoked": True})
+        return out
+
+    def rotate_session(
+        self, handle: str, *, principal: str = "", operation: str = "read"
+    ) -> dict[str, Any]:
+        _setup, binding = self._handle_context(handle, principal)
+        svc = self._require_session_service()
+        try:
+            rotated = svc.rotate_session(handle, binding, operation=operation or "read")
+        except StrategyHandleError as exc:
+            raise self._map_handle_error(exc) from None
+        except Exception as exc:
+            raise StrategyWorkspaceUnavailable(
+                "The strategy session handle could not be rotated.", payload={"reason": type(exc).__name__}
+            ) from None
+        public = rotated.to_public() if hasattr(rotated, "to_public") else {}
+        new_handle = str(getattr(rotated, "session_handle", "") or public.get("session_handle") or "")
+        if not new_handle:
+            raise StrategyWorkspaceUnavailable(
+                "The strategy session handle could not be rotated.", payload={"reason": "invalid_handle"}
+            )
+        self._clear_setups_for_handle(handle, new_handle=new_handle)
+        return {
+            "ok": True,
+            "kind": "strategy",
+            "session_handle": new_handle,
+            "previous_handle": handle,
+            "state": "rotated",
+            "session": _sanitize_public(public),
+        }
+
     def read_assets(
         self,
         handle: str,
@@ -2880,7 +3117,89 @@ class StrategyWorkspaceService:
             ):
                 yield frame
         except StrategyHandleError as exc:
+            yield _sse_error_frame(self._map_handle_error(exc))
+        except StrategyWorkspaceError as exc:
+            yield _sse_error_frame(exc)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            yield _sse_error_frame(
+                StrategyWorkspaceUnavailable(
+                    "The strategy stream was interrupted.", payload={"reason": type(exc).__name__}
+                )
+            )
+
+    # -- Wave 1 native handoff delegation (binding fields from body) -----
+
+    def _handoff_binding(self, body: Mapping[str, Any], principal: str) -> tuple[dict[str, Any], str, str]:
+        project = str(body.get("project") or "").strip() or self.project_ids[0]
+        client = str(body.get("client") or "opencode").strip() or "opencode"
+        pid, cid = self._validate_project_client(project, client)
+        binding = self._binding(
+            pid,
+            cid,
+            principal,
+            participant=str(body.get("participant") or "").strip(),
+            app=str(body.get("app") or "").strip(),
+        )
+        for field in ("destination", "account"):
+            value = str(body.get(field) or "").strip()
+            if value:
+                binding[field] = value
+        return binding, pid, cid
+
+    def _handoff_kwargs(self, body: Mapping[str, Any]) -> dict[str, Any]:
+        kwargs: dict[str, Any] = {}
+        source = body.get("source")
+        if isinstance(source, Mapping):
+            kwargs["source"] = dict(source)
+        for key in (
+            "app",
+            "title",
+            "raw_session_id",
+            "directory",
+            "raw_target_name",
+            "upstream_ref",
+            "handoff_key",
+        ):
+            value = str(body.get(key) or "").strip()
+            if value:
+                kwargs[key] = value
+        return kwargs
+
+    def preview_handoff(self, *, body: Mapping[str, Any], principal: str = "") -> dict[str, Any]:
+        binding, _pid, cid = self._handoff_binding(body, principal)
+        if cid != "opencode":
+            raise StrategyWorkspaceError(
+                "Native handoff preview is only available for OpenCode sessions."
+            )
+        svc = self._require_session_service()
+        try:
+            result = svc.preview_handoff(binding, **self._handoff_kwargs(body))
+        except StrategyHandleError as exc:
             raise self._map_handle_error(exc) from None
+        except Exception as exc:
+            raise StrategyWorkspaceUnavailable(
+                "The handoff preview could not be prepared.", payload={"reason": type(exc).__name__}
+            ) from None
+        return _sanitize_public(dict(result)) if isinstance(result, Mapping) else {}
+
+    def confirm_handoff(self, *, body: Mapping[str, Any], principal: str = "") -> dict[str, Any]:
+        binding, _pid, cid = self._handoff_binding(body, principal)
+        if cid != "opencode":
+            raise StrategyWorkspaceError(
+                "Native handoff confirmation is only available for OpenCode sessions."
+            )
+        svc = self._require_session_service()
+        try:
+            result = svc.confirm_handoff(binding, **self._handoff_kwargs(body))
+        except StrategyHandleError as exc:
+            raise self._map_handle_error(exc) from None
+        except Exception as exc:
+            raise StrategyWorkspaceUnavailable(
+                "The handoff could not be confirmed.", payload={"reason": type(exc).__name__}
+            ) from None
+        return _sanitize_public(dict(result)) if isinstance(result, Mapping) else {}
 
     # -- Antigravity session delegation ----------------------------------
 
@@ -2918,6 +3237,18 @@ class StrategyWorkspaceService:
                 ).strip()
             messages.append({"id": f"m{index + 1}", "role": role, "text": redact_strategy_text(text)})
         loaded = bool(snap)
+        handoff_info = snap.get("handoff") if isinstance(snap.get("handoff"), Mapping) else {}
+        responding_client = str(
+            handoff_info.get("responding_client")
+            or snap.get("responding_client")
+            or ""
+        ).strip()
+        responding_model = str(
+            handoff_info.get("responding_model")
+            or snap.get("responding_model")
+            or snap.get("model")
+            or ""
+        ).strip()
         return {
             "ok": True,
             "kind": "strategy",
@@ -2928,8 +3259,8 @@ class StrategyWorkspaceService:
             "state": str(snap.get("state") or ("idle" if loaded else "unloaded")),
             "title": redact_strategy_text(str(snap.get("title") or setup.get("title") or "")),
             "messages": messages,
-            "responding_client": "antigravity-app",
-            "responding_model": str(snap.get("model") or ""),
+            "responding_client": redact_strategy_text(responding_client),
+            "responding_model": redact_strategy_text(responding_model),
             "imported": True,
             "source": setup.get("source") if isinstance(setup.get("source"), Mapping) else {},
             "coverage": setup.get("coverage") if isinstance(setup.get("coverage"), Mapping) else {},
@@ -2980,12 +3311,36 @@ class StrategyWorkspaceService:
             else new_opaque_handle(HANDOFF_KEY_PREFIX)
         )
         try:
-            result = _run_strategy_awaitable(agy.send_turn(key, clean, idempotency_key=idem))
+            result = self._run_agy(agy.send_turn(key, clean, idempotency_key=idem))
         except Exception as exc:
             raise StrategyWorkspaceUnavailable(
                 "The Antigravity turn could not be delivered.", payload={"reason": type(exc).__name__}
             ) from None
         safe = result if isinstance(result, Mapping) else {}
+        responding_client = ""
+        responding_model = ""
+        try:
+            snap = agy.snapshot(key)
+        except Exception:
+            snap = None
+        if isinstance(snap, Mapping):
+            handoff_info = snap.get("handoff") if isinstance(snap.get("handoff"), Mapping) else {}
+            responding_client = str(
+                handoff_info.get("responding_client") or snap.get("responding_client") or ""
+            ).strip()
+            responding_model = str(
+                handoff_info.get("responding_model")
+                or snap.get("responding_model")
+                or snap.get("model")
+                or ""
+            ).strip()
+        if not responding_client:
+            responding_client = str(
+                safe.get("responding_client")
+                or (safe.get("handoff") or {}).get("responding_client")
+                if isinstance(safe.get("handoff"), Mapping)
+                else safe.get("responding_client") or ""
+            ).strip()
         return {
             "ok": True,
             "kind": "strategy",
@@ -2995,7 +3350,8 @@ class StrategyWorkspaceService:
             "state": str(safe.get("state") or "working"),
             "reconciled": bool(safe.get("reconciled")),
             "idempotent_replay": bool(safe.get("idempotent_replay")),
-            "responding_client": "antigravity-app",
+            "responding_client": redact_strategy_text(responding_client),
+            "responding_model": redact_strategy_text(responding_model),
         }
 
 
