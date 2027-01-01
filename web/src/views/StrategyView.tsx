@@ -10,7 +10,16 @@ import {
   STRATEGY_OVERVIEW_KEY,
   useStrategyResource,
 } from '../components/strategy/strategyReadCache'
-import { getStrategyOverview } from '../api'
+import {
+  getStrategyOverview,
+  getStrategyWorkspace,
+  isStrategySessionHandle,
+  removeStrategyShortcut,
+  selectStrategyProject,
+  type StrategyWorkspaceSnapshot,
+} from '../api'
+import { StrategyCompanionRail } from '../components/strategy/StrategyCompanionRail'
+import { OpenCodeSessionPane } from '../components/OpenCodeSessionPane'
 import type { StrategyOverviewResponse } from '../types'
 
 const SECTIONS: Array<{ id: StrategySection; label: string }> = [
@@ -282,6 +291,335 @@ export function StrategyView({ section, topicId, onNavigate }: Props) {
         className="min-h-0 min-w-0 flex-1 overflow-y-auto p-5 max-sm:p-3"
       >
         {body}
+      </div>
+    </div>
+  )
+}
+
+function strategyErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message) return err.message
+  if (typeof err === 'string' && err) return err
+  return fallback
+}
+
+interface PairedProps {
+  section?: StrategySection
+  topicId?: string
+  onNavigate: (route: Route) => void
+}
+
+const PAIRED_BUTTON =
+  'min-h-8 cursor-pointer rounded-md border border-border bg-background px-2.5 text-[11px] font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50'
+const PAIRED_BUTTON_ACTIVE =
+  'min-h-8 cursor-pointer rounded-md border border-border bg-accent px-2.5 text-[11px] font-medium text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring'
+
+export function PairedStrategyView({ section, topicId, onNavigate }: PairedProps) {
+  const [snapshot, setSnapshot] = useState<StrategyWorkspaceSnapshot | null>(null)
+  const [overview, setOverview] = useState<StrategyOverviewResponse | null>(null)
+  const [overviewState, setOverviewState] = useState<'loading' | 'ready' | 'error'>('loading')
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [switching, setSwitching] = useState(false)
+  const [layout, setLayout] = useState<'pair' | 'focus'>('pair')
+  const [railCollapsed, setRailCollapsed] = useState(false)
+
+  useEffect(() => {
+    let cancelled = false
+    getStrategyWorkspace()
+      .then((next) => {
+        if (!cancelled) setSnapshot(next)
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) setError(strategyErrorMessage(err, 'Could not load the strategy workspace.'))
+      })
+    getStrategyOverview()
+      .then((next) => {
+        if (!cancelled) {
+          setOverview(next)
+          setOverviewState('ready')
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setOverviewState('error')
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const projects = snapshot?.projects ?? []
+  const selectedId = snapshot?.selected_project ?? ''
+  const project =
+    projects.find((item) => item.id === selectedId) ?? projects.find((item) => item.selected) ?? projects[0]
+  const clients = snapshot?.clients ?? []
+  const opencodeSetup = project?.setups?.['opencode']
+  const agySetup = project?.setups?.['agy']
+  const clientLabel = (id: string) => clients.find((client) => client.id === id)?.label || id
+
+  const refreshSnapshot = async () => {
+    const next = await getStrategyWorkspace()
+    setSnapshot(next)
+  }
+
+  const switchProject = async (id: string) => {
+    if (!snapshot || !id || id === project?.id) return
+    setSwitching(true)
+    setNotice('')
+    try {
+      await selectStrategyProject(id, snapshot.revision)
+      await refreshSnapshot()
+    } catch (err: unknown) {
+      setNotice(strategyErrorMessage(err, 'Could not switch the strategy project.'))
+    } finally {
+      setSwitching(false)
+    }
+  }
+
+  const removeShortcut = async (shortcutId: string) => {
+    if (!snapshot || !project) return
+    setNotice('')
+    try {
+      await removeStrategyShortcut(shortcutId, project.id, snapshot.revision)
+      await refreshSnapshot()
+    } catch (err: unknown) {
+      setNotice(strategyErrorMessage(err, 'Could not remove the private shortcut.'))
+    }
+  }
+
+  const openExecution = () => onNavigate({ name: 'workspace', workspace: 'execution' })
+  const nextSliceNotice = (what: string) => setNotice(`${what} opens in the next slice.`)
+
+  const opencodeHandle = opencodeSetup?.session_handle ?? ''
+  const opencodeMode = opencodeSetup?.mode ?? ''
+  const opencodeReady =
+    isStrategySessionHandle(opencodeHandle) && (opencodeMode === 'direct_resume' || opencodeMode === 'handoff_complete')
+
+  const opencodePane = (
+    <div className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-lg border border-border">
+      {opencodeReady ? (
+        <OpenCodeSessionPane
+          sessionId={opencodeHandle}
+          server=""
+          label={opencodeSetup?.title || clientLabel('opencode')}
+          targetName={opencodeSetup?.title || clientLabel('opencode')}
+          active={true}
+        />
+      ) : (
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 p-4 text-center text-xs text-muted-foreground">
+          <p className="text-sm font-medium text-foreground">No OpenCode conversation connected</p>
+          <p>Connect an OpenCode session for this project to continue the paired strategy conversation.</p>
+          <button type="button" className={PAIRED_BUTTON} onClick={() => nextSliceNotice('Continue in Amaryl')}>
+            Continue in Amaryl
+          </button>
+        </div>
+      )}
+    </div>
+  )
+
+  const agyPane = (
+    <div className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-lg border border-border">
+      <header className="flex shrink-0 items-center justify-between border-b border-border bg-card px-3 py-2">
+        <h2 className="truncate text-[12px] font-semibold tracking-tight text-foreground">{clientLabel('agy')}</h2>
+      </header>
+      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-3 text-xs">
+        {agySetup && (agySetup.session_handle || agySetup.handoff_key || agySetup.title) ? (
+          <>
+            <p className="truncate font-medium text-foreground">{agySetup.display || agySetup.title}</p>
+            <p className="text-[11px] text-muted-foreground">Mode: {agySetup.mode || 'Not connected'}</p>
+            <p className="text-[11px] text-muted-foreground">Imported: {agySetup.imported ? 'Yes' : 'No'}</p>
+            <p className="text-[11px] text-muted-foreground">
+              Conversation transcript arrives with the Antigravity pane slice.
+            </p>
+            <p className="text-[11px] text-muted-foreground">
+              Continue in Amaryl keeps this conversation in the paired workspace.
+            </p>
+          </>
+        ) : (
+          <>
+            <p className="font-medium text-foreground">No Antigravity conversation connected</p>
+            <p className="text-[11px] text-muted-foreground">
+              The Antigravity pane arrives with the next slice. Continue in Amaryl keeps the conversation in this
+              workspace.
+            </p>
+            <div>
+              <button type="button" className={PAIRED_BUTTON} onClick={() => nextSliceNotice('Continue in Amaryl')}>
+                Continue in Amaryl
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  )
+
+  const railKey = `${section === 'decisions' ? 'decisions' : 'discussions'}:${topicId || ''}`
+
+  return (
+    <div data-testid="strategy-view" className="flex h-full min-h-0 min-w-0 flex-col bg-background text-foreground">
+      <header className="flex shrink-0 flex-wrap items-center gap-3 border-b border-border bg-card px-4 py-2">
+        <span className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Amaryl</span>
+        <span aria-hidden="true" className="text-muted-foreground">
+          |
+        </span>
+        <h1 className="text-[14px] font-semibold tracking-tight text-foreground">Strategy</h1>
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          <select
+            aria-label="Project"
+            value={project?.id ?? ''}
+            onChange={(event) => void switchProject(event.target.value)}
+            disabled={switching || !snapshot}
+            className="min-h-8 cursor-pointer rounded-md border border-border bg-background px-2 text-[11px] text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {projects.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.label}
+              </option>
+            ))}
+          </select>
+          <div role="group" aria-label="Layout" className="flex gap-1">
+            <button
+              type="button"
+              aria-pressed={layout === 'pair'}
+              className={layout === 'pair' ? PAIRED_BUTTON_ACTIVE : PAIRED_BUTTON}
+              onClick={() => setLayout('pair')}
+            >
+              Pair
+            </button>
+            <button
+              type="button"
+              aria-pressed={layout === 'focus'}
+              className={layout === 'focus' ? PAIRED_BUTTON_ACTIVE : PAIRED_BUTTON}
+              onClick={() => setLayout('focus')}
+            >
+              Focus
+            </button>
+          </div>
+          <button type="button" className={PAIRED_BUTTON} onClick={() => nextSliceNotice('Import existing session')}>
+            Import existing session
+          </button>
+        </div>
+      </header>
+
+      {error ? (
+        <div role="alert" className="shrink-0 border-b border-border bg-card px-4 py-2 text-[11px] text-foreground">
+          {error}
+        </div>
+      ) : null}
+      {snapshot && snapshot.available === false ? (
+        <div role="status" className="shrink-0 border-b border-border bg-card px-4 py-2 text-[11px] text-foreground">
+          <p>Strategy workspaces are unavailable.</p>
+          {snapshot.reason ? <p className="text-muted-foreground">{snapshot.reason}</p> : null}
+          {snapshot.no_sync_notice ? <p className="text-muted-foreground">{snapshot.no_sync_notice}</p> : null}
+        </div>
+      ) : null}
+      {notice ? (
+        <div role="status" className="shrink-0 border-b border-border bg-card px-4 py-2 text-[11px] text-foreground">
+          {notice}
+        </div>
+      ) : null}
+
+      <div className="flex min-h-0 flex-1">
+        <aside className="flex w-56 shrink-0 flex-col gap-3 overflow-y-auto border-r border-border p-3 text-xs">
+          <section className="flex min-w-0 flex-col gap-1">
+            <h2 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Sessions</h2>
+            {clients.map((client) => {
+              const setup = project?.setups?.[client.id]
+              return (
+                <div key={client.id} className="flex min-w-0 flex-col gap-0.5">
+                  <span className="truncate font-medium text-foreground">
+                    {setup?.display || setup?.title || client.label}
+                  </span>
+                  <span className="text-[11px] text-muted-foreground">{setup?.mode || 'Not connected'}</span>
+                </div>
+              )
+            })}
+            <div className="flex flex-wrap gap-1 pt-1">
+              <button type="button" className={PAIRED_BUTTON} onClick={() => nextSliceNotice('+ New OpenCode')}>
+                + New OpenCode
+              </button>
+              <button type="button" className={PAIRED_BUTTON} onClick={() => nextSliceNotice('+ New Antigravity')}>
+                + New Antigravity
+              </button>
+            </div>
+          </section>
+
+          <section className="flex min-w-0 flex-col gap-1">
+            <h2 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Recent</h2>
+            {(project?.authorship ?? []).slice(0, 5).map((entry) => (
+              <div key={`${entry.session_handle}:${entry.participant}`} className="truncate text-[11px] text-foreground">
+                {entry.title || entry.display}
+              </div>
+            ))}
+            {(project?.authorship ?? []).length === 0 ? (
+              <p className="text-[11px] text-muted-foreground">No recent conversations.</p>
+            ) : null}
+          </section>
+
+          <section className="flex min-w-0 flex-col gap-1">
+            <h2 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+              PRIVATE SHORTCUTS
+            </h2>
+            {(project?.shortcuts ?? []).map((shortcut) => {
+              const title = shortcut.title || clientLabel(shortcut.client)
+              return (
+                <div key={shortcut.id} className="flex min-w-0 items-center justify-between gap-1">
+                  <span className="truncate text-[11px] text-foreground">{title}</span>
+                  <button
+                    type="button"
+                    aria-label={`Remove ${title}`}
+                    className={PAIRED_BUTTON}
+                    onClick={() => void removeShortcut(shortcut.id)}
+                  >
+                    Remove
+                  </button>
+                </div>
+              )
+            })}
+            {(project?.shortcuts ?? []).length === 0 ? (
+              <p className="text-[11px] text-muted-foreground">No private shortcuts.</p>
+            ) : null}
+          </section>
+
+          <button type="button" className={PAIRED_BUTTON} onClick={openExecution}>
+            Open Execution
+          </button>
+        </aside>
+
+        {layout === 'pair' ? (
+          <div className="grid min-h-0 min-w-0 flex-1 grid-cols-2 gap-2 p-2">
+            {opencodePane}
+            {agyPane}
+          </div>
+        ) : (
+          <div className="min-h-0 min-w-0 flex-1 p-2">{opencodePane}</div>
+        )}
+
+        <div className="flex min-h-0 min-w-0 shrink-0 flex-col py-2 pr-2">
+          <StrategyCompanionRail
+            key={railKey}
+            overview={overview}
+            initialTab={section === 'decisions' ? 'decisions' : 'discussions'}
+            collapsed={railCollapsed}
+            onCollapsedChange={setRailCollapsed}
+            onOpenTopic={(nextTopicId) =>
+              onNavigate({ name: 'strategy', section: 'discussions', topicId: nextTopicId })
+            }
+          />
+        </div>
+      </div>
+
+      <div hidden aria-hidden="true">
+        {overviewState === 'error' ? (
+          <div data-testid="strategy-overview-error" />
+        ) : overviewState === 'ready' && overview ? (
+          overview.available !== true ? (
+            <div data-testid="strategy-overview-unavailable" />
+          ) : (overview.homes?.length || 0) === 0 && (overview.participants?.length || 0) === 0 ? (
+            <div data-testid="strategy-overview-empty" />
+          ) : (
+            <StrategyOverview data={overview} />
+          )
+        ) : null}
       </div>
     </div>
   )
