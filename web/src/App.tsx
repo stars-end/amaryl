@@ -3843,7 +3843,7 @@ export function App() {
       <PairedStrategyView
         section={route.section}
         topicId={route.topicId}
-        onNavigate={(next) => navigate(workspaceRouteFor(route, next))}
+        onNavigate={navigate}
       />
     )
   else if (customWorkspace) {

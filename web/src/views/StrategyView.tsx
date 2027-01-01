@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react'
 import type { Route, StrategySection } from '../app/route'
 import { StrategyOverview } from '../components/strategy/StrategyOverview'
 import { StrategyDiscussions } from '../components/strategy/StrategyDiscussions'
@@ -13,9 +13,11 @@ import {
 import {
   getStrategyOverview,
   getStrategyWorkspace,
+  getStrategyWorkspaceSupport,
   isStrategySessionHandle,
   removeStrategyShortcut,
   selectStrategyProject,
+  subscribeStrategyWorkspaceSupport,
   type StrategyWorkspaceSnapshot,
 } from '../api'
 import { StrategyCompanionRail } from '../components/strategy/StrategyCompanionRail'
@@ -313,10 +315,23 @@ const PAIRED_BUTTON =
 const PAIRED_BUTTON_ACTIVE =
   'min-h-8 cursor-pointer rounded-md border border-border bg-accent px-2.5 text-[11px] font-medium text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring'
 
-export function PairedStrategyView({ section, topicId, onNavigate }: PairedProps) {
-  const [snapshot, setSnapshot] = useState<StrategyWorkspaceSnapshot | null>(null)
-  const [overview, setOverview] = useState<StrategyOverviewResponse | null>(null)
-  const [overviewState, setOverviewState] = useState<'loading' | 'ready' | 'error'>('loading')
+export function PairedStrategyView({ section, onNavigate }: PairedProps) {
+  const support = useSyncExternalStore(
+    subscribeStrategyWorkspaceSupport,
+    getStrategyWorkspaceSupport,
+    getStrategyWorkspaceSupport,
+  )
+  const [fallbackSnapshot, setFallbackSnapshot] = useState<StrategyWorkspaceSnapshot | null>(null)
+  const snapshot = support.snapshot ?? fallbackSnapshot
+  const overviewResource = useStrategyResource<StrategyOverviewResponse>(STRATEGY_OVERVIEW_KEY, getStrategyOverview)
+  const overview = overviewResource.data
+  const overviewState: 'loading' | 'ready' | 'error' = overviewResource.error
+    ? 'error'
+    : overviewResource.loading
+      ? 'loading'
+      : overview
+        ? 'ready'
+        : 'loading'
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [switching, setSwitching] = useState(false)
@@ -324,28 +339,19 @@ export function PairedStrategyView({ section, topicId, onNavigate }: PairedProps
   const [railCollapsed, setRailCollapsed] = useState(false)
 
   useEffect(() => {
+    if (!support.checked || !support.supported || support.snapshot) return
     let cancelled = false
     getStrategyWorkspace()
       .then((next) => {
-        if (!cancelled) setSnapshot(next)
+        if (!cancelled) setFallbackSnapshot(next)
       })
       .catch((err: unknown) => {
         if (!cancelled) setError(strategyErrorMessage(err, 'Could not load the strategy workspace.'))
       })
-    getStrategyOverview()
-      .then((next) => {
-        if (!cancelled) {
-          setOverview(next)
-          setOverviewState('ready')
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setOverviewState('error')
-      })
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [support.checked, support.supported, support.snapshot])
 
   const projects = snapshot?.projects ?? []
   const selectedId = snapshot?.selected_project ?? ''
@@ -356,18 +362,12 @@ export function PairedStrategyView({ section, topicId, onNavigate }: PairedProps
   const agySetup = project?.setups?.['agy']
   const clientLabel = (id: string) => clients.find((client) => client.id === id)?.label || id
 
-  const refreshSnapshot = async () => {
-    const next = await getStrategyWorkspace()
-    setSnapshot(next)
-  }
-
   const switchProject = async (id: string) => {
     if (!snapshot || !id || id === project?.id) return
     setSwitching(true)
     setNotice('')
     try {
       await selectStrategyProject(id, snapshot.revision)
-      await refreshSnapshot()
     } catch (err: unknown) {
       setNotice(strategyErrorMessage(err, 'Could not switch the strategy project.'))
     } finally {
@@ -380,7 +380,6 @@ export function PairedStrategyView({ section, topicId, onNavigate }: PairedProps
     setNotice('')
     try {
       await removeStrategyShortcut(shortcutId, project.id, snapshot.revision)
-      await refreshSnapshot()
     } catch (err: unknown) {
       setNotice(strategyErrorMessage(err, 'Could not remove the private shortcut.'))
     }
@@ -395,7 +394,7 @@ export function PairedStrategyView({ section, topicId, onNavigate }: PairedProps
     isStrategySessionHandle(opencodeHandle) && (opencodeMode === 'direct_resume' || opencodeMode === 'handoff_complete')
 
   const opencodePane = (
-    <div className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-lg border border-border">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-border">
       {opencodeReady ? (
         <OpenCodeSessionPane
           sessionId={opencodeHandle}
@@ -417,7 +416,7 @@ export function PairedStrategyView({ section, topicId, onNavigate }: PairedProps
   )
 
   const agyPane = (
-    <div className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-lg border border-border">
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-border">
       <header className="flex shrink-0 items-center justify-between border-b border-border bg-card px-3 py-2">
         <h2 className="truncate text-[12px] font-semibold tracking-tight text-foreground">{clientLabel('agy')}</h2>
       </header>
@@ -452,7 +451,7 @@ export function PairedStrategyView({ section, topicId, onNavigate }: PairedProps
     </div>
   )
 
-  const railKey = `${section === 'decisions' ? 'decisions' : 'discussions'}:${topicId || ''}`
+  const railKey = section === 'decisions' ? 'decisions' : 'discussions'
 
   return (
     <div data-testid="strategy-view" className="flex h-full min-h-0 min-w-0 flex-col bg-background text-foreground">
@@ -467,7 +466,7 @@ export function PairedStrategyView({ section, topicId, onNavigate }: PairedProps
             aria-label="Project"
             value={project?.id ?? ''}
             onChange={(event) => void switchProject(event.target.value)}
-            disabled={switching || !snapshot}
+            disabled={switching || !snapshot || !support.supported}
             className="min-h-8 cursor-pointer rounded-md border border-border bg-background px-2 text-[11px] text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
           >
             {projects.map((item) => (
@@ -503,6 +502,17 @@ export function PairedStrategyView({ section, topicId, onNavigate }: PairedProps
       {error ? (
         <div role="alert" className="shrink-0 border-b border-border bg-card px-4 py-2 text-[11px] text-foreground">
           {error}
+        </div>
+      ) : null}
+      {support.checked && !support.supported ? (
+        <div role="status" className="shrink-0 border-b border-border bg-card px-4 py-2 text-[11px] text-foreground">
+          <p>Strategy workspaces are unavailable.</p>
+          <p className="text-muted-foreground">This server does not provide paired strategy workspaces.</p>
+        </div>
+      ) : null}
+      {!support.checked || (support.supported && !snapshot && !error) ? (
+        <div role="status" className="shrink-0 border-b border-border bg-card px-4 py-2 text-[11px] text-muted-foreground">
+          Loading strategy workspace…
         </div>
       ) : null}
       {snapshot && snapshot.available === false ? (
@@ -545,8 +555,11 @@ export function PairedStrategyView({ section, topicId, onNavigate }: PairedProps
 
           <section className="flex min-w-0 flex-col gap-1">
             <h2 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">Recent</h2>
-            {(project?.authorship ?? []).slice(0, 5).map((entry) => (
-              <div key={`${entry.session_handle}:${entry.participant}`} className="truncate text-[11px] text-foreground">
+            {(project?.authorship ?? []).slice(0, 5).map((entry, index) => (
+              <div
+                key={`${entry.session_handle}:${entry.participant}:${entry.replaced_at}:${index}`}
+                className="truncate text-[11px] text-foreground"
+              >
                 {entry.title || entry.display}
               </div>
             ))}
@@ -591,7 +604,7 @@ export function PairedStrategyView({ section, topicId, onNavigate }: PairedProps
             {agyPane}
           </div>
         ) : (
-          <div className="min-h-0 min-w-0 flex-1 p-2">{opencodePane}</div>
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col p-2">{opencodePane}</div>
         )}
 
         <div className="flex min-h-0 min-w-0 shrink-0 flex-col py-2 pr-2">
