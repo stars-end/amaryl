@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react'
 import type { Route, StrategySection } from '../app/route'
 import { StrategyOverview } from '../components/strategy/StrategyOverview'
 import { StrategyDiscussions } from '../components/strategy/StrategyDiscussions'
@@ -529,6 +529,7 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
   const opencodePaneRef = useRef<HTMLDivElement | null>(null)
   const sharedPaneRef = useRef<HTMLDivElement | null>(null)
   const pendingByKeyRef = useRef<Record<string, { text: string; key: string }>>({})
+  const agyEarlierAnchorRef = useRef<{ prevHeight: number; prevTop: number } | null>(null)
   const scrollTopRef = useRef(0)
   const scrollTimerRef = useRef<number | null>(null)
   const agyKeyRef = useRef('')
@@ -1380,25 +1381,28 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
     setAgyLoadingEarlier(true)
     try {
       const page = await getStrategyHandoffSnapshot(agyHandoffKey, { before, limit: 30 })
+      if (el) agyEarlierAnchorRef.current = { prevHeight, prevTop }
       setAgySnapshot((prev) =>
         mergeAgySnapshot(prev && prev.handoff_key === agyHandoffKey ? prev : null, page),
       )
       setAgySnapshotKey(agyHandoffKey)
       setAgyError('')
-      if (el && typeof window !== 'undefined') {
-        const adjust = () => {
-          const delta = el.scrollHeight - prevHeight
-          if (delta > 0) el.scrollTop = prevTop + delta
-        }
-        if (typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(adjust)
-        else window.setTimeout(adjust, 0)
-      }
     } catch (err: unknown) {
       setAgyError(strategyErrorMessage(err, 'Could not load earlier messages.'))
     } finally {
       setAgyLoadingEarlier(false)
     }
   }
+
+  useLayoutEffect(() => {
+    const anchor = agyEarlierAnchorRef.current
+    if (!anchor) return
+    agyEarlierAnchorRef.current = null
+    const el = agyTranscriptRef.current
+    if (!el) return
+    const delta = el.scrollHeight - anchor.prevHeight
+    if (delta > 0) el.scrollTop = anchor.prevTop + delta
+  }, [agySnapshot])
 
   const opencodeHandle = opencodeSetup?.session_handle ?? ''
   const opencodeMode = opencodeSetup?.mode ?? ''

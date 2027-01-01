@@ -1670,7 +1670,7 @@ async function sectionConfigMoveAndShots(browser) {
         topicReady && topicOverflow.doc <= topicOverflow.inner && topicOverflow.body <= topicOverflow.inner,
         JSON.stringify({ ready: topicReady, overflow: topicOverflow }),
       )
-      await shot(c.page, 'strategy-topic-' + c.label + '.png', tag)
+      await shot(c.page, 'strategy-forum-topic-' + c.label + '.png', tag)
 
       await c.page.goto(baseUrl + '/?e2e=shot-collab-' + c.label + '#/strategy')
       const collabReady = await waitUntil(
@@ -1749,7 +1749,7 @@ async function sectionConfigMoveAndShots(browser) {
         for (const prefix of [
           'strategy-two-window',
           'strategy-forum',
-          'strategy-topic',
+          'strategy-forum-topic',
           'strategy-collaborators',
           'strategy-move-undo',
         ]) {

@@ -47,7 +47,7 @@
  *        the gates as parallel shards); unset runs every spec
  */
 import { spawn } from 'node:child_process'
-import { mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ensureBundle } from '../ensure-bundle.mjs'
@@ -59,6 +59,40 @@ const PORT = Number(process.env.FIXTURE_PORT || 8799)
 const BASE = `http://127.0.0.1:${PORT}`
 const SHOTS = process.env.SHOTS_DIR || ''
 if (SHOTS) mkdirSync(SHOTS, { recursive: true })
+
+// On worker VMs the installed Playwright revision can differ from the cached
+// browser directory. Map the expected revision onto the cached one before any
+// spec spawns, so every child (including specs without their own mapping)
+// inherits a working PLAYWRIGHT_BROWSERS_PATH. A no-op on CI, where the cache
+// either matches or is absent.
+function preparePlaywrightEnv() {
+  const pkgPath = path.join(HERE, '../node_modules/playwright-core/browsers.json')
+  if (!existsSync(pkgPath)) return
+  const pkg = JSON.parse(readFileSync(pkgPath, 'utf8'))
+  const wanted = (pkg.browsers || []).filter((b) => ['chromium', 'chromium-headless-shell', 'ffmpeg'].includes(b.name))
+  const cacheRoot = process.env.PLAYWRIGHT_BROWSERS_PATH || '/opt/worker-tools/ms-playwright'
+  if (!existsSync(cacheRoot)) return
+  const entries = readdirSync(cacheRoot)
+  const dirFor = (b) => (b.name === 'chromium-headless-shell' ? 'chromium_headless_shell-' + b.revision : b.name + '-' + b.revision)
+  if (wanted.every((b) => existsSync(path.join(cacheRoot, dirFor(b))))) return
+  const scratch = path.join(path.resolve(HERE, '../..'), '.agent-scratch', 'ms-playwright')
+  mkdirSync(scratch, { recursive: true })
+  for (const b of wanted) {
+    const prefix = b.name === 'chromium-headless-shell' ? 'chromium_headless_shell' : b.name
+    const target = entries.find((name) => name.startsWith(prefix + '-'))
+    if (!target) continue
+    const link = path.join(scratch, dirFor(b))
+    if (!existsSync(link)) {
+      try {
+        symlinkSync(path.join(cacheRoot, target), link)
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+  process.env.PLAYWRIGHT_BROWSERS_PATH = scratch
+}
+preparePlaywrightEnv()
 
 const server = spawn(process.execPath, [path.join(HERE, 'fixture-server.mjs')], {
   env: { ...process.env, FIXTURE_PORT: String(PORT) },
@@ -151,6 +185,10 @@ const SPECS = [
   'strategyRailNarrow.e2e.mjs',
   // Appended last so every earlier spec keeps its CI shard.
   'strategySidebar.e2e.mjs',
+  // Appended last so every earlier spec keeps its CI shard.
+  'pairedStrategy.e2e.mjs',
+  // Appended last so every earlier spec keeps its CI shard.
+  'strategyForum.e2e.mjs',
 ]
 for (const spec of shard(SPECS)) {
   console.log(`\n== ${spec} ==`)
