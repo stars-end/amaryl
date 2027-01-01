@@ -1156,12 +1156,13 @@ def _open_original_row(
     directory: str,
     target_name: str,
     upstream_ref: str,
+    app: str = "opencode-server",
     eligible: bool = True,
     reason: str = "",
 ) -> dict[str, Any]:
     return {
         "client": "opencode",
-        "app": "OpenCode",
+        "app": app,
         "raw_session_id": sid,
         "title": title,
         "directory": directory,
@@ -1258,6 +1259,7 @@ def discover_opencode_sessions(cfg: Any, *, timeout: float = 10.0) -> dict[str, 
                 directory=directory,
                 target_name=target_name,
                 upstream_ref=base,
+                app="opencode-server",
             )
         )
     return {"originals": out[:50], "excluded_ids": excluded, "server_ids": server_ids}
@@ -1342,6 +1344,7 @@ def discover_desktop_cli_originals(
                 directory=directory,
                 target_name=target_name,
                 upstream_ref="",
+                app="opencode-desktop",
                 eligible=eligible,
                 reason=reason,
             )
@@ -2134,6 +2137,8 @@ class StrategyWorkspaceService:
                     raise StrategyWorkspaceForbidden("The selected original is already linked to another project.")
 
     def _opencode_source(self, original: Mapping[str, Any]) -> dict[str, Any]:
+        from ..session_identity import normalize_strategy_app
+
         raw = original.get("raw") if isinstance(original.get("raw"), Mapping) else {}
         return {
             "raw_session_id": str(raw.get("raw_session_id") or ""),
@@ -2141,7 +2146,7 @@ class StrategyWorkspaceService:
             "directory": str(raw.get("directory") or ""),
             "raw_target_name": str(raw.get("target_name") or self._opencode_target),
             "upstream_ref": str(raw.get("upstream_ref") or ""),
-            "app": str(original.get("app") or self.client_by_id["opencode"]["app"]),
+            "app": normalize_strategy_app(original.get("app")) or self.client_by_id["opencode"]["app"],
         }
 
     def _public_agy_preview(self, preview: Mapping[str, Any], original_handle: str) -> dict[str, Any]:
@@ -3701,7 +3706,11 @@ class StrategyWorkspaceService:
                 payload={"reason": self._agy_error or "agy_handoff_unavailable"},
             )
         try:
-            snap = agy.snapshot(key)
+            rehydrate = getattr(agy, "ensure_snapshot", None)
+            if callable(rehydrate):
+                snap = self._run_agy(rehydrate(key))
+            else:
+                snap = agy.snapshot(key)
         except KeyError:
             raise StrategyHandleNotFound("This strategy conversation is not available.") from None
         except Exception as exc:

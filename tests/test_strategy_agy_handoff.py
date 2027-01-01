@@ -1339,3 +1339,94 @@ def test_normal_non_handoff_load_still_falls_back_to_session_new(tmp_path: Path,
             await mgr.stop()
 
     asyncio.run(_run())
+
+
+def test_ensure_snapshot_rehydrates_after_restart_and_fails_closed(tmp_path: Path):
+    fake_script = _write_fake_script(tmp_path)
+    cfg = _base_cfg(tmp_path, agy_bin=str(fake_script))
+    scope_root = tmp_path / "strategy-scope"
+    main_thread = _main_thread()
+    main_sid = "native-main-0001"
+    native_file = _place_native_session(scope_root, main_sid, main_thread)
+
+    async def _run():
+        handoff = StrategyAgyHandoff(cfg, scope_root=scope_root)
+        await handoff.start()
+        try:
+            preview = handoff.preview(
+                main_thread,
+                source_host="strategy.example.com",
+                source_app="Antigravity App",
+            )
+            key = preview["handoff_key"]
+            result = await handoff.confirm(
+                preview, source_thread=main_thread, native_session_id=main_sid
+            )
+            target = result["target_name"]
+            assert handoff.snapshot(key)["loaded"] is True
+            calls_before = len(
+                [c for c in _read_calls(scope_root) if c["method"] == "session/load"]
+            )
+        finally:
+            await handoff.stop()
+
+        # Fresh handoff after restart: no persisted manager session map, only the registry.
+        sessions_file = strategy_scope_paths(scope_root).sessions_file
+        sessions_file.unlink(missing_ok=True)
+        restarted = StrategyAgyHandoff(cfg, scope_root=scope_root)
+        await restarted.start()
+        try:
+            assert restarted.manager._sessions == {}
+            assert restarted.snapshot(key) == {}
+            snap = await restarted.ensure_snapshot(key)
+            assert snap["loaded"] is True
+            assert snap["session_id"] == main_sid
+            assert [m["text"] for m in snap["messages"]] == [
+                "Prior strategy prompt",
+                "Prior strategy reply",
+            ]
+            calls = _read_calls(scope_root)
+            assert [c["method"] for c in calls if c["method"] == "session/new"] == []
+            assert len([c for c in calls if c["method"] == "session/load"]) == calls_before + 1
+            record = restarted.store.get(key)
+            assert record["status"] == "imported"
+            assert record["target_name"] == target
+            assert record["session_id"] == main_sid
+            assert record["native_session_id"] == main_sid
+            assert record["snapshot"]["messages"]
+            assert record["error"] == ""
+            assert record["fallback"] == {}
+
+            # A second call reuses the live session without another session/load.
+            again = await restarted.ensure_snapshot(key)
+            assert [m["text"] for m in again["messages"]] == [
+                "Prior strategy prompt",
+                "Prior strategy reply",
+            ]
+            calls = _read_calls(scope_root)
+            assert len([c for c in calls if c["method"] == "session/load"]) == calls_before + 1
+
+            # Missing native session fails closed instead of returning an empty snapshot.
+            native_file.unlink()
+            restarted.manager._sessions.clear()
+            restarted.manager._by_sid.clear()
+            with pytest.raises(StrategyHandoffLoadError) as excinfo:
+                await restarted.ensure_snapshot(key)
+            assert excinfo.value.fallback["status"] == "failed"
+            assert excinfo.value.fallback["blank_session_created"] is False
+            assert excinfo.value.fallback["source_kept_intact"] is True
+            assert target not in restarted.manager._sessions
+            failed = restarted.store.get(key)
+            assert failed["status"] == "imported"
+            assert failed["session_id"] == main_sid
+            assert failed["native_session_id"] == main_sid
+            assert failed["error"]
+            assert failed["fallback"]["status"] == "failed"
+            calls = _read_calls(scope_root)
+            assert [c["method"] for c in calls if c["method"] == "session/new"] == []
+            assert len([c for c in calls if c["method"] == "session/load"]) == calls_before + 2
+        finally:
+            await restarted.stop()
+
+    asyncio.run(_run())
+

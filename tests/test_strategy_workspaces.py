@@ -44,6 +44,8 @@ from amaryl.web.strategy_workspaces import (
     StrategyWorkspaceStaleRevision,
     StrategyWorkspaceUnavailable,
     WorkspaceStore,
+    discover_desktop_cli_originals,
+    discover_opencode_sessions,
 )
 
 VALID_CONFIG = """
@@ -1808,6 +1810,7 @@ class _FakeAgyHandoff:
         self.confirms: list[dict[str, Any]] = []
         self.turns: list[tuple[str, str, str]] = []
         self.snapshots: dict[str, dict[str, Any]] = {}
+        self.ensure_snapshot_calls: list[str] = []
 
     def preview(
         self,
@@ -1875,6 +1878,10 @@ class _FakeAgyHandoff:
         if handoff_key not in self.snapshots:
             raise KeyError(handoff_key)
         return dict(self.snapshots[handoff_key])
+
+    async def ensure_snapshot(self, handoff_key: str) -> dict[str, Any]:
+        self.ensure_snapshot_calls.append(handoff_key)
+        return self.snapshot(handoff_key)
 
     async def send_turn(
         self, handoff_key: str, text: str, *, idempotency_key: str = ""
@@ -2689,6 +2696,7 @@ def test_strategy_agy_snapshot_route_uses_honest_attribution_and_redacts(tmp_pat
     resp = client.get(f"/api/strategy/handoffs/{key}/snapshot")
     assert resp.status_code == 200, resp.text
     assert resp.headers.get("cache-control") == "private, no-store"
+    assert fake.ensure_snapshot_calls == [key]
     body = resp.json()
     assert body["responding_client"] == "antigravity-cli"
     assert body["responding_client"] != "antigravity-app"
@@ -3122,3 +3130,214 @@ def test_strategy_stream_events_does_not_deadlock_during_inflight_import(tmp_pat
     assert elapsed < 1.5
     assert "out" in result, result
     assert result["out"]["mode"] == "handoff_complete"
+
+
+def test_discovery_emits_canonical_strategy_app_identities(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _demo_cfg(tmp_path)
+    cfg.demo = False
+    cfg.web_session_server = "http://127.0.0.1:4096"
+    pw = tmp_path / "pw"
+    pw.write_text("secret\n", encoding="utf-8")
+    pw.chmod(0o600)
+    cfg.web_session_password_file = pw
+    cfg.target_kinds = {"synthetic-strategy": "strategy"}
+    payload = {
+        "data": [
+            {
+                "id": "ses_elig-0001",
+                "title": "Eligible chat",
+                "location": {"directory": "/synthetic/project"},
+            }
+        ]
+    }
+
+    class _Resp:
+        def __enter__(self) -> "_Resp":
+            return self
+
+        def __exit__(self, *a: Any) -> bool:
+            return False
+
+        def read(self) -> bytes:
+            return json.dumps(payload).encode("utf-8")
+
+    monkeypatch.setattr(
+        "amaryl.web.strategy_workspaces.urllib.request.urlopen", lambda *a, **k: _Resp()
+    )
+    rows = discover_opencode_sessions(cfg)["originals"]
+    assert [r["raw_session_id"] for r in rows] == ["ses_elig-0001"]
+    assert rows[0]["app"] == "opencode-server"
+    assert rows[0]["client"] == "opencode"
+
+    cfg.pair_desktop_cli = "/synthetic/opencode"
+    monkeypatch.setattr(
+        "amaryl.web.strategy_workspaces.subprocess.run",
+        lambda *a, **k: SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps(
+                [
+                    {
+                        "id": "ses_desk-0001",
+                        "title": "Desktop chat",
+                        "directory": "/synthetic/desktop",
+                    }
+                ]
+            ),
+            stderr="",
+        ),
+    )
+    desktop = discover_desktop_cli_originals(cfg)
+    assert [r["raw_session_id"] for r in desktop] == ["ses_desk-0001"]
+    assert desktop[0]["app"] == "opencode-desktop"
+    assert desktop[0]["client"] == "opencode"
+
+
+def test_discovered_opencode_original_previews_with_canonical_app(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    app, client = _real_strategy_app(tmp_path, monkeypatch)
+    with client:
+        service = app.state.strategy_workspace
+        service._discovery = lambda **_kwargs: [
+            {
+                "client": "opencode",
+                "app": "opencode-server",
+                "raw_session_id": "ses_demo1",
+                "title": "Alpha check-in",
+                "directory": "/work/strategy/alpha",
+                "target_name": "strategy-analyst",
+                "upstream_ref": "http://127.0.0.1:4096",
+                "verified": True,
+                "eligible": True,
+            }
+        ]
+        scanned = service.scan_originals(client="opencode", project="domain-alpha")
+        handle = scanned["originals"][0]["handle"]
+        preview = service.preview_import(
+            handle, project="domain-alpha", client="opencode", principal="alpha"
+        )
+        assert preview["mode"] == "direct_resume"
+        assert preview["app"] == "opencode-server"
+
+
+def test_legacy_opencode_original_app_normalizes_cleanly(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    app, client = _real_strategy_app(tmp_path, monkeypatch)
+    with client:
+        service = app.state.strategy_workspace
+        registered = service.register_original(
+            client="opencode",
+            app="OpenCode",
+            raw_session_id="ses_demo1",
+            title="Alpha check-in",
+            directory="/work/strategy/alpha",
+            target_name="strategy-analyst",
+            upstream_ref="http://127.0.0.1:4096",
+            project="domain-alpha",
+        )
+        handle = registered["original"]["handle"]
+        state = json.loads(service.state_path.read_text(encoding="utf-8"))
+        assert state["originals"][handle]["app"] == "OpenCode"
+        source = service._opencode_source(state["originals"][handle])
+        assert source["app"] == "opencode-desktop"
+        preview = service.preview_import(
+            handle, project="domain-alpha", client="opencode", principal="alpha"
+        )
+        assert preview["mode"] == "direct_resume"
+        assert preview["app"] == "opencode-desktop"
+
+
+def test_strategy_agy_snapshot_route_rehydrates_after_cold_restart(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    from test_strategy_agy_handoff import (
+        _main_thread as _agy_main_thread,
+        _place_native_session,
+        _read_calls,
+        _write_fake_script,
+    )
+
+    fake_script = _write_fake_script(tmp_path)
+    main_thread = _agy_main_thread()
+    main_sid = "native-main-0001"
+    scope_root = tmp_path / "state" / "strategy-agy"
+    _place_native_session(scope_root, main_sid, main_thread)
+
+    app, client = _real_strategy_app(tmp_path, monkeypatch)
+    app.state.strategy_workspace.cfg.agy_bin = str(fake_script)
+    with client:
+        service = app.state.strategy_workspace
+        handoff = app.state.strategy_agy_handoff()
+        assert handoff is not None
+        registered = service.register_original(
+            client="agy",
+            app="antigravity-app",
+            title=main_thread["title"],
+            host="demo-host",
+            project="domain-alpha",
+            source_thread=main_thread,
+        )
+        preview = service.preview_import(
+            registered["original"]["handle"],
+            project="domain-alpha",
+            client="agy",
+            principal="alpha",
+        )
+        key = preview["handoff_key"]
+        confirmed = service.confirm_import(
+            key, principal="alpha", native_session_id=main_sid
+        )
+        assert confirmed["mode"] == "handoff_complete"
+        service.agy_prompt(key, "Private strategy follow-up", principal="alpha")
+        for _ in range(100):
+            snap = handoff.snapshot(key)
+            if snap.get("state") == "idle" and any(
+                "Strategy reply:" in m.get("text", "") for m in snap.get("messages", [])
+            ):
+                break
+            time.sleep(0.05)
+        live = service._run_agy(handoff.ensure_snapshot(key))
+        assert len(live["messages"]) >= 4
+        record = handoff.store.get(key)
+        assert record is not None and record["status"] == "imported"
+        assert record["handoff"]["responding_client"] == "Fake Strategy ACP 2.0.0"
+        assert record["native_session_id"] == main_sid
+        sessions_file = handoff.scope.sessions_file
+        loads_before = len(
+            [c for c in _read_calls(scope_root) if c["method"] == "session/load"]
+        )
+        assert loads_before >= 1
+        handoff.manager._sessions.clear()
+        handoff.manager._by_sid.clear()
+
+    sessions_file.unlink(missing_ok=True)
+
+    app2, client2 = _real_strategy_app(tmp_path, monkeypatch)
+    app2.state.strategy_workspace.cfg.agy_bin = str(fake_script)
+    with client2:
+        handoff2 = app2.state.strategy_agy_handoff()
+        assert handoff2 is not None
+        assert handoff2.manager._sessions == {}
+        resp = client2.get(f"/api/strategy/handoffs/{key}/snapshot")
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        texts = [m["text"] for m in body["messages"]]
+        assert "Prior strategy prompt" in texts
+        assert "Prior strategy reply" in texts
+        assert len(texts) >= 2
+        assert body["available"] is True
+        assert body["responding_client"] == "Fake Strategy ACP 2.0.0"
+        assert body["responding_model"] == "strategy-model-1"
+        assert body["state"] == "idle"
+        assert main_sid not in resp.text
+        calls = _read_calls(scope_root)
+        assert [c["method"] for c in calls if c["method"] == "session/new"] == []
+        assert len([c for c in calls if c["method"] == "session/load"]) == loads_before + 1
+        record2 = handoff2.store.get(key)
+        assert record2 is not None and record2["status"] == "imported"
+        assert record2["snapshot"]["messages"]
+        assert record2["native_session_id"] == main_sid
+

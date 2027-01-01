@@ -10,9 +10,11 @@ session is missing instead of silently creating a blank replacement chat.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -429,6 +431,7 @@ class StrategyAgyHandoff:
             strategy_home=self.scope.home_dir,
         )
         self.store = StrategyHandoffStore(self.scope.handoff_registry_file)
+        self._snapshot_locks: dict[tuple[int, str], asyncio.Lock] = {}
 
     async def start(self) -> None:
         await self.manager.start()
@@ -851,14 +854,9 @@ class StrategyAgyHandoff:
             idempotency_key=idempotency_key,
         )
         rec = self.manager._sessions.get(target)
-        if rec is not None and rec.handoff:
-            self.store.upsert(
-                handoff_key,
-                {
-                    "handoff": dict(rec.handoff),
-                    "session_id": rec.session_id,
-                },
-            )
+        if rec is not None:
+            snapshot = self.manager._snapshot_for(rec)
+            self._persist_live_snapshot(handoff_key, record, rec, snapshot)
         return res
 
     def snapshot(self, handoff_key: str) -> dict[str, Any]:
@@ -870,3 +868,193 @@ class StrategyAgyHandoff:
         if rec is None:
             return {}
         return self.manager._snapshot_for(rec)
+
+    def _snapshot_lock(self, handoff_key: str) -> asyncio.Lock:
+        locks = getattr(self, "_snapshot_locks", None)
+        if not isinstance(locks, dict):
+            locks = {}
+            self._snapshot_locks = locks
+        lock_key = (id(asyncio.get_running_loop()), handoff_key)
+        lock = locks.get(lock_key)
+        if lock is None:
+            lock = asyncio.Lock()
+            locks[lock_key] = lock
+        return lock
+
+    def _source_thread_id(self, record: Mapping[str, Any], handoff: Mapping[str, Any]) -> str:
+        preview = record.get("preview") if isinstance(record.get("preview"), Mapping) else {}
+        preview_source = preview.get("source") if isinstance(preview.get("source"), Mapping) else {}
+        source = handoff.get("source") if isinstance(handoff.get("source"), Mapping) else {}
+        return str(source.get("thread_id") or preview_source.get("thread_id") or "").strip()
+
+    def _persist_live_snapshot(
+        self,
+        handoff_key: str,
+        record: Mapping[str, Any],
+        rec: Any,
+        snapshot: dict[str, Any],
+    ) -> None:
+        handoff = dict(rec.handoff or record.get("handoff") or {})
+        self.store.upsert(
+            handoff_key,
+            {
+                "status": "imported",
+                "target_name": rec.target_name,
+                "session_id": rec.session_id,
+                "native_session_id": str(
+                    handoff.get("native_session_id")
+                    or record.get("native_session_id")
+                    or rec.session_id
+                ),
+                "handoff": handoff,
+                "snapshot": snapshot,
+                "error": "",
+                "fallback": {},
+            },
+        )
+
+    async def ensure_snapshot(self, handoff_key: str) -> dict[str, Any]:
+        """Return a live snapshot, re-attaching an imported handoff after restart."""
+        key = str(handoff_key or "").strip()
+        lock = self._snapshot_lock(key)
+        async with lock:
+            record = self.store.get(key)
+            if record is None:
+                raise KeyError(f"Unknown strategy handoff: {key}")
+            target = str(record.get("target_name") or "").strip()
+            preview = record.get("preview") if isinstance(record.get("preview"), Mapping) else {}
+            preview_source = preview.get("source") if isinstance(preview.get("source"), Mapping) else {}
+            rec = self.manager._sessions.get(target) if target else None
+            if rec is not None:
+                if rec.handoff and not rec.loaded and record.get("status") == "imported":
+                    try:
+                        await self.manager._ensure_loaded(rec)
+                    except StrategyHandoffLoadError as exc:
+                        source_thread_id = self._source_thread_id(record, rec.handoff)
+                        fallback = _handoff_fallback(str(exc), source_thread_id=source_thread_id)
+                        self.store.upsert(
+                            key,
+                            {
+                                "status": "imported",
+                                "target_name": target,
+                                "session_id": rec.session_id,
+                                "handoff": dict(rec.handoff or {}),
+                                "error": str(exc),
+                                "fallback": fallback,
+                            },
+                        )
+                        raise StrategyHandoffLoadError(str(exc), fallback=fallback) from exc
+                snapshot = self.manager._snapshot_for(rec)
+                if record.get("status") == "imported":
+                    self._persist_live_snapshot(key, record, rec, snapshot)
+                return snapshot
+            if record.get("status") != "imported":
+                persisted = record.get("snapshot")
+                if isinstance(persisted, Mapping) and persisted:
+                    return dict(persisted)
+                return {}
+            stored_handoff = self._handoff_for_reattach(target, key, record)
+            source_thread_id = self._source_thread_id(record, stored_handoff)
+            if not target or not _TARGET_NAME_RE.fullmatch(target):
+                error = "Stored strategy handoff has an invalid target name."
+                fallback = _handoff_fallback(error, source_thread_id=source_thread_id)
+                self.store.upsert(
+                    key,
+                    {
+                        "status": "imported",
+                        "target_name": target,
+                        "session_id": str(record.get("session_id") or ""),
+                        "handoff": stored_handoff,
+                        "error": error,
+                        "fallback": fallback,
+                    },
+                )
+                raise StrategyHandoffLoadError(error, fallback=fallback)
+            stored_sid = str(record.get("session_id") or record.get("native_session_id") or "").strip()
+            if not stored_sid:
+                persisted = self.manager._load_persisted().get(target)
+                if isinstance(persisted, dict):
+                    stored_sid = str(persisted.get("session_id") or "").strip()
+            if not stored_sid:
+                stored_sid = str(stored_handoff.get("native_session_id") or "").strip()
+            if not stored_sid or not stored_handoff:
+                error = "Stored strategy handoff has no saved native CLI session to re-attach."
+                fallback = _handoff_fallback(error, source_thread_id=source_thread_id)
+                self.store.upsert(
+                    key,
+                    {
+                        "status": "imported",
+                        "target_name": target,
+                        "session_id": stored_sid,
+                        "handoff": stored_handoff,
+                        "error": error,
+                        "fallback": fallback,
+                    },
+                )
+                raise StrategyHandoffLoadError(error, fallback=fallback)
+            handoff_source = stored_handoff.get("source") if isinstance(stored_handoff.get("source"), Mapping) else {}
+            title = str(handoff_source.get("title") or preview_source.get("title") or "").strip()
+            try:
+                await self.manager.attach_handoff_session(
+                    target,
+                    cwd=str(self.scope.workspace_dir),
+                    session_id=stored_sid,
+                    handoff=stored_handoff,
+                    label=_handoff_label(title),
+                    title=title,
+                )
+            except StrategyHandoffLoadError as exc:
+                fallback = _handoff_fallback(str(exc), source_thread_id=source_thread_id)
+                self.store.upsert(
+                    key,
+                    {
+                        "status": "imported",
+                        "target_name": target,
+                        "session_id": stored_sid,
+                        "native_session_id": str(
+                            record.get("native_session_id")
+                            or stored_handoff.get("native_session_id")
+                            or stored_sid
+                        ),
+                        "handoff": stored_handoff,
+                        "error": str(exc),
+                        "fallback": fallback,
+                    },
+                )
+                raise StrategyHandoffLoadError(str(exc), fallback=fallback) from exc
+            rec = self.manager._sessions.get(target)
+            if rec is None:
+                error = "Strategy handoff re-attach did not produce a session record."
+                fallback = _handoff_fallback(error, source_thread_id=source_thread_id)
+                self.store.upsert(
+                    key,
+                    {
+                        "status": "imported",
+                        "target_name": target,
+                        "session_id": stored_sid,
+                        "handoff": stored_handoff,
+                        "error": error,
+                        "fallback": fallback,
+                    },
+                )
+                raise StrategyHandoffLoadError(error, fallback=fallback)
+            snapshot = self.manager._snapshot_for(rec)
+            handoff = dict(rec.handoff or stored_handoff)
+            self.store.upsert(
+                key,
+                {
+                    "status": "imported",
+                    "target_name": target,
+                    "session_id": rec.session_id,
+                    "native_session_id": str(
+                        handoff.get("native_session_id")
+                        or record.get("native_session_id")
+                        or rec.session_id
+                    ),
+                    "handoff": handoff,
+                    "snapshot": snapshot,
+                    "error": "",
+                    "fallback": {},
+                },
+            )
+            return snapshot
