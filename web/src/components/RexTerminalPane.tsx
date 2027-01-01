@@ -53,7 +53,12 @@ function initialWrap(): boolean {
 
 export function RexTerminalPane({ target, reloadKey = 0, active = true, registerRefresher }: Props) {
   const [screen, setScreen] = useState<PaneScreenResponse | null>(null)
-  const [error, setError] = useState('')
+  // Fetch problems clear as soon as a poll succeeds; send problems (conflict / failure)
+  // stay on screen across polls until the next send lands, so the founder can read why
+  // their draft was kept instead of watching the alert vanish on the next refresh.
+  const [screenError, setScreenError] = useState('')
+  const [sendError, setSendError] = useState('')
+  const error = sendError || screenError
   // The draft is session-keyed: it lives in the client session store under the pane's
   // target (matching the Agy composer), so a remount, slot move or swap never loses it.
   const sessionKey = rexDraftKey(target)
@@ -123,11 +128,11 @@ export function RexTerminalPane({ target, reloadKey = 0, active = true, register
         cache: 'no-store',
       })
       if (!resp.ok) {
-        setError(`Pane unavailable (${resp.status})`)
+        setScreenError(`Pane unavailable (${resp.status})`)
         return
       }
       const data = (await resp.json()) as PaneScreenResponse
-      setError('')
+      setScreenError('')
       if (data.html !== htmlRef.current) {
         htmlRef.current = data.html
         setScreen(data)
@@ -144,7 +149,7 @@ export function RexTerminalPane({ target, reloadKey = 0, active = true, register
         )
       }
     } catch {
-      setError('Connection interrupted — retrying…')
+      setScreenError('Connection interrupted — retrying…')
     } finally {
       inFlightRef.current = false
     }
@@ -196,15 +201,15 @@ export function RexTerminalPane({ target, reloadKey = 0, active = true, register
       })
       if (!resp.ok) {
         const body = await resp.json().catch(() => ({}))
-        setError(String(body?.detail || `Send failed (${resp.status})`))
+        setSendError(String(body?.detail || `Send failed (${resp.status})`))
       } else {
-        setError('')
+        setSendError('')
         pinnedBottomRef.current = true
         window.setTimeout(() => void fetchScreen(), 220)
         window.setTimeout(() => void fetchScreen(), 850)
       }
     } catch {
-      setError('Could not deliver input to Rex pane.')
+      setSendError('Could not deliver input to Rex pane.')
     } finally {
       setSending(false)
     }
@@ -250,7 +255,7 @@ export function RexTerminalPane({ target, reloadKey = 0, active = true, register
         })
         if (!resp.ok) {
           const body = await resp.json().catch(() => ({}))
-          setError(formatPaneSendError(resp.status, body))
+          setSendError(formatPaneSendError(resp.status, body))
           if (opts?.clearDraftOnSend) setDraft(prevDraft)
           else setDraft(rawText)
           if (prevCtx.length > 0) composerCtx?.onRestoreItems(target, prevCtx)
@@ -258,13 +263,13 @@ export function RexTerminalPane({ target, reloadKey = 0, active = true, register
         }
         const body = (await resp.json().catch(() => ({}))) as { method?: string }
         setSubmitMethod(body?.method === 'submit' || body?.method === 'send-enter' ? body.method : '')
-        setError('')
+        setSendError('')
         pinnedBottomRef.current = true
         window.setTimeout(() => void fetchScreen(), 220)
         window.setTimeout(() => void fetchScreen(), 850)
         return true
       } catch {
-        setError(PANE_NETWORK_ERROR)
+        setSendError(PANE_NETWORK_ERROR)
         if (opts?.clearDraftOnSend) setDraft(prevDraft)
         else setDraft(rawText)
         if (prevCtx.length > 0) composerCtx?.onRestoreItems(target, prevCtx)

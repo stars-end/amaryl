@@ -125,24 +125,28 @@ const agoMin = (m) => new Date(Date.now() - m * 60_000).toISOString()
 /**
  * Made-up workers per repo, shaped like the payload the backend serves:
  * running ones with host + updated_at, one that needs you, two finished.
+ * Timestamps are computed per request so a long-lived fixture server (one
+ * process per CI shard) never ages a healthy worker into `stalled`.
  */
-export const WORKERS = {
-  'lumen-park': [
-    { session_id: 'w_lp_1', bead: 'fx-201', title: 'worker fx-201', active: true, session_url: '/session/w_lp_1', updated_at: agoMin(47), worker_host: 'lab-1', worker_backend: 'opencode', provider_wait: true },
-    { session_id: 'w_lp_2', bead: 'fx-202', title: 'worker fx-202', active: false, session_url: '/session/w_lp_2', updated_at: agoMin(310), worker_state: 'exited' },
-  ],
-  'quill-ferry': [
-    { session_id: 'w_qf_1', bead: 'fx-211', title: 'worker fx-211', active: true, session_url: '/session/w_qf_1', updated_at: agoMin(12), worker_host: 'lab-1', worker_backend: 'opencode', running_tests: true },
-    { session_id: 'w_qf_2', bead: 'fx-212', title: 'worker fx-212', active: true, session_url: '/session/w_qf_2', updated_at: agoMin(133), worker_host: 'lab-2', worker_backend: 'opencode', investigating: true },
-    { session_id: 'w_qf_3', bead: 'fx-213', title: 'worker fx-213', active: true, needs_attention: 'permission', waiting_on: 'ci', session_url: '/session/w_qf_3', updated_at: agoMin(5), worker_host: 'lab-2', worker_backend: 'opencode' },
-  ],
-  'orchid-bay': [
-    { session_id: 'w_ob_1', bead: 'fx-221', title: 'worker fx-221', active: true, session_url: '/session/w_ob_1', updated_at: agoMin(26), last_progress_at: agoMin(1), worker_host: 'lab-3', worker_backend: 'opencode' },
-    { session_id: 'w_ob_2', bead: 'fx-222', title: 'worker fx-222', active: false, session_url: '/session/w_ob_2', updated_at: agoMin(1900), worker_state: 'failed' },
-  ],
-  'sable-ridge': [
-    { session_id: 'w_sr_1', bead: 'fx-231', title: 'worker fx-231', active: true, needs_attention: 'question', session_url: '/session/w_sr_1', updated_at: agoMin(9), worker_host: 'lab-3', worker_backend: 'opencode' },
-  ],
+export function workerFixtures() {
+  return {
+    'lumen-park': [
+      { session_id: 'w_lp_1', bead: 'fx-201', title: 'worker fx-201', active: true, session_url: '/session/w_lp_1', updated_at: agoMin(47), worker_host: 'lab-1', worker_backend: 'opencode', provider_wait: true },
+      { session_id: 'w_lp_2', bead: 'fx-202', title: 'worker fx-202', active: false, session_url: '/session/w_lp_2', updated_at: agoMin(310), worker_state: 'exited' },
+    ],
+    'quill-ferry': [
+      { session_id: 'w_qf_1', bead: 'fx-211', title: 'worker fx-211', active: true, session_url: '/session/w_qf_1', updated_at: agoMin(12), worker_host: 'lab-1', worker_backend: 'opencode', running_tests: true },
+      { session_id: 'w_qf_2', bead: 'fx-212', title: 'worker fx-212', active: true, session_url: '/session/w_qf_2', updated_at: agoMin(133), worker_host: 'lab-2', worker_backend: 'opencode', investigating: true },
+      { session_id: 'w_qf_3', bead: 'fx-213', title: 'worker fx-213', active: true, needs_attention: 'permission', waiting_on: 'ci', session_url: '/session/w_qf_3', updated_at: agoMin(5), worker_host: 'lab-2', worker_backend: 'opencode' },
+    ],
+    'orchid-bay': [
+      { session_id: 'w_ob_1', bead: 'fx-221', title: 'worker fx-221', active: true, session_url: '/session/w_ob_1', updated_at: agoMin(26), last_progress_at: agoMin(1), worker_host: 'lab-3', worker_backend: 'opencode' },
+      { session_id: 'w_ob_2', bead: 'fx-222', title: 'worker fx-222', active: false, session_url: '/session/w_ob_2', updated_at: agoMin(1900), worker_state: 'failed' },
+    ],
+    'sable-ridge': [
+      { session_id: 'w_sr_1', bead: 'fx-231', title: 'worker fx-231', active: true, needs_attention: 'question', session_url: '/session/w_sr_1', updated_at: agoMin(9), worker_host: 'lab-3', worker_backend: 'opencode' },
+    ],
+  }
 }
 
 /** Board titles for the made-up worker beads, as `/api/board` would carry them. */
@@ -371,8 +375,8 @@ const mediaContentHits = []
 /** The proxied blob route the gallery and the inline image load their bytes from. */
 const sessionMediaContentUrl = (blob) => `/api/opencode/sessions/${SESSION_MEDIA_SESSION}/assets/${blob}/content`
 
-function workersFor(repo) {
-  const base = WORKERS[repo] ?? []
+function workersFor(repo, fixtures = workerFixtures()) {
+  const base = fixtures[repo] ?? []
   if (workerMix === 'empty') return []
   if (workerMix === 'healthy') return base.map((w) => ({ ...w, needs_attention: '' }))
   if (workerMix === 'pool') {
@@ -551,6 +555,7 @@ function broadcastSessionEvent(event) {
 
 function targets() {
   const out = []
+  const workerFixturesByRepo = workerFixtures()
   for (const repo of REPOS) {
     out.push({
       target_name: `${repo}:oc`,
@@ -565,7 +570,7 @@ function targets() {
       session_title: `${repo} lead`,
       ...(needsYou.has(`${repo}:oc`) ? { needs_attention: true } : {}),
       updated_at: now(),
-      ...(WORKERS[repo] ? { workers: workersFor(repo) } : {}),
+      ...(workerFixturesByRepo[repo] ? { workers: workersFor(repo, workerFixturesByRepo) } : {}),
     })
     out.push({
       target_name: `${repo}:agy`,

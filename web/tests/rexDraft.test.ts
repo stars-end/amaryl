@@ -229,6 +229,28 @@ describe('RexTerminalPane durable drafts', () => {
     }
   })
 
+  it('keeps a send conflict alert across a successful screen poll', async () => {
+    installFetch()
+    const view = await mountPane('target-conflict-poll')
+    try {
+      await typeDraft(view.host, 'keep this prompt through a refresh')
+      await submitForm(view.host)
+      const first = view.host.querySelector('[data-testid="rex-send-error"]')
+      assert.ok(first, 'conflict shows the inline error bar')
+      // The pane polls its screen; a successful poll clears fetch errors, never a send
+      // conflict that explains why the draft was kept.
+      await view.rerender(
+        React.createElement(RexTerminalPane, { target: 'target-conflict-poll', active: true, reloadKey: 1 }),
+      )
+      const after = view.host.querySelector('[data-testid="rex-send-error"]')
+      assert.ok(after, 'conflict alert stays after a successful screen refresh')
+      assert.match(after.textContent ?? '', /conflict/i)
+      assert.match(after.textContent ?? '', /draft was kept/i)
+    } finally {
+      await view.close()
+    }
+  })
+
   it('omits unknown guard fields and sends the refreshed screen identity after a poll', async () => {
     const calls: FetchCall[] = []
     let screenPayload: Record<string, unknown> = { state: '', html: '<div>ready</div>' }
