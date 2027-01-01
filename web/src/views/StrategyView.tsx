@@ -530,8 +530,19 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
   const project =
     projects.find((item) => item.id === selectedId) ?? projects.find((item) => item.selected) ?? projects[0]
   const clients = snapshot?.clients ?? []
-  const connectedClients = clients.filter((client) => Boolean(project?.setups?.[client.id]))
+  const isConnectedSetup = (
+    setup: { session_handle?: string; handoff_key?: string; mode?: string } | null | undefined
+  ): boolean => Boolean(setup && (setup.session_handle || setup.handoff_key || setup.mode))
+  const connectedClients = clients.filter((client) => isConnectedSetup(project?.setups?.[client.id]))
   const defaultShareClient = connectedClients[0]?.id || clients[0]?.id || ''
+  useEffect(() => {
+    setShareFinding('')
+    setShareRecipients([])
+    setShareClient('')
+    setSharePreview(null)
+    setShareNotice('')
+    setShareError('')
+  }, [project?.id])
   const recipientOptions = (() => {
     const out: string[] = []
     const add = (value: unknown) => {
@@ -965,14 +976,14 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
   const replaceSetup = async (original: StrategyOriginal) => {
     if (!snapshot || !project || replaceBusyHandle) return
     const setup = project.setups?.[original.client]
-    if (!setup) return
+    if (!setup || !isConnectedSetup(setup)) return
     setReplaceBusyHandle(original.handle)
     setImportError('')
     setImportNotice('')
     try {
       const previewHandle =
         importPreview && importPreview.original_handle === original.handle ? importPreview.handoff_key : undefined
-      await replaceStrategySetup({
+      const result = await replaceStrategySetup({
         project: project.id,
         client: original.client,
         original_handle: original.handle,
@@ -981,6 +992,11 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
         expected_revision: snapshot.revision,
         ...(setup.session_handle ? { expected_session_handle: setup.session_handle } : {}),
       })
+      if (result.mode === 'handoff_preview' || result.requires_confirmation === true) {
+        setImportPreview(result)
+        setImportNotice('Review the import preview, then confirm to replace the current conversation.')
+        return
+      }
       setImportPreview(null)
       setImportNotice('Conversation replaced.')
       setNotice('Conversation replaced.')
@@ -1807,7 +1823,7 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
                   {originals.map((original) => {
                     const setup = project?.setups?.[original.client]
                     const canImport = original.verified && original.eligible
-                    const canShortcut = original.verified && original.client === 'agy' && !original.eligible
+                    const canShortcut = original.verified && !original.eligible
                     const reason =
                       original.reason ||
                       (original.verified
@@ -1857,7 +1873,7 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
                                 {importBusy && importPendingHandle === original.handle ? 'Loading…' : 'Import'}
                               </button>
                             ) : null}
-                            {canImport && setup ? (
+                            {canImport && isConnectedSetup(setup) ? (
                               <button
                                 type="button"
                                 data-testid="strategy-original-replace"
@@ -1953,7 +1969,7 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
                   </h3>
                   {connectedClients.map((client) => {
                     const setup = project?.setups?.[client.id]
-                    if (!setup) return null
+                    if (!setup || !isConnectedSetup(setup)) return null
                     const confirming = unlinkConfirm === client.id
                     return (
                       <div
