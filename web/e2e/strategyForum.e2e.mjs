@@ -389,7 +389,9 @@ async function sectionTwoWindow(browser) {
     const shellA = await pageA.locator('.oc-shell').first().waitFor({ state: 'visible', timeout: 10000 }).then(() => true).catch(() => false)
     const shellB = await pageB.locator('.oc-shell').first().waitFor({ state: 'visible', timeout: 10000 }).then(() => true).catch(() => false)
     const liveA = await waitUntil(pageA, () => Boolean(document.querySelector('[data-live="true"]')), null, 10000)
-    const liveB = await waitUntil(pageB, () => Boolean(document.querySelector('[data-live="true"]')), null, 10000)
+    // The paired strategy route hides the outer sidebar (and its Live dot), so the
+    // strategy window is ready when its workspace shell and strategy view render.
+    const liveB = await waitUntil(pageB, () => document.querySelector('.oc-shell')?.getAttribute('data-workspace') === 'strategy', null, 10000)
     const strategyReady = await pageB
       .locator('[data-testid="strategy-view"]')
       .waitFor({ state: 'visible', timeout: 10000 })
@@ -445,7 +447,7 @@ async function sectionTwoWindow(browser) {
     )
     const reloadB = await waitUntil(
       pageB,
-      () => Boolean(document.querySelector('[data-testid="strategy-view"]')) && document.querySelector('.oc-session')?.getAttribute('data-slots') === '4' && Boolean(document.querySelector('[data-live="true"]')),
+      () => Boolean(document.querySelector('[data-testid="strategy-view"]')) && document.querySelector('.oc-session')?.getAttribute('data-slots') === '4',
       null,
       10000,
     )
@@ -910,21 +912,17 @@ async function sectionPromotion(browser) {
     const routeFacts = await page.evaluate(() => ({
       workspace: document.querySelector('.oc-shell')?.getAttribute('data-workspace'),
       strategyView: Boolean(document.querySelector('[data-testid="strategy-view"]')),
-      navIds: [...document.querySelectorAll('[data-workspace-nav]')].map((el) => el.getAttribute('data-workspace-nav')),
-      researchNav: (() => {
-        const el = document.querySelector('[data-workspace-nav="research-lab"]')
-        return el ? (el.innerText || '').replace(/\s+/g, ' ').trim() : ''
-      })(),
+      navigationAsides: document.querySelectorAll('aside[aria-label="Navigation"]').length,
+      sidebarWorkers: document.querySelectorAll('[data-testid="sidebar-workers"]').length,
       tabs: [...document.querySelectorAll('[data-testid="strategy-tabs"] button, [data-testid="strategy-tabs"] [role="tab"]')].map((el) => (el.innerText || '').trim()),
     }))
     check(
       tag,
-      'strategy workspace panel and custom workspace shortcuts stay present',
+      'paired strategy workspace hides the outer Execution sidebar and keeps its panels',
       routeFacts.workspace === 'strategy' &&
         routeFacts.strategyView &&
-        routeFacts.navIds.includes('research-lab') &&
-        routeFacts.researchNav.includes('Research Lab') &&
-        routeFacts.researchNav.includes('G 9'),
+        routeFacts.navigationAsides === 0 &&
+        routeFacts.sidebarWorkers === 0,
       JSON.stringify(routeFacts),
     )
     const overviewRetained = await fetchJson(baseUrl + '/api/strategy/overview')

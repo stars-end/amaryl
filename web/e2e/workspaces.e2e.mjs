@@ -50,6 +50,10 @@ const EXPECTED_CUSTOM = [
   { id: 'review-queue', title: 'Review Queue', shortcut: '⌥9' },
   { id: 'ops-notes', title: 'Ops Notes', shortcut: '⌥8' },
 ]
+// Strategy-kind workspaces never appear in the outer Execution sidebar or palette;
+// only execution-kind custom workspaces get nav entries.
+const EXECUTION_CUSTOM = EXPECTED_CUSTOM.filter((w) => w.id === 'review-desk' || w.id === 'review-queue')
+const STRATEGY_CUSTOM_IDS = ['ops-desk', 'research-lab', 'ops-notes']
 const SECTIONS_INITIAL = [
   { group: null, panels: ['sessions'] },
   { group: 'alpha', panels: ['overview', 'decisions'] },
@@ -387,7 +391,16 @@ try {
       await openRoute(pageA, '#/w/execution')
       await openRoute(pageB, '#/w/strategy')
       await waitLive(pageA, `${tag}-execution`)
-      await waitLive(pageB, `${tag}-strategy`)
+      const strategyReady = await waitUntil(
+        pageB,
+        () =>
+          Boolean(document.querySelector('[data-testid="strategy-view"]')) &&
+          document.querySelector('.oc-shell')?.getAttribute('data-workspace') === 'strategy',
+        null,
+        8000,
+      )
+      if (!strategyReady) fail(`${tag}-strategy: paired strategy window did not render`)
+      else log(`${tag}-strategy: paired strategy window rendered (outer sidebar hidden)`)
 
       const shellA = await pageA.evaluate(() => {
         const el = document.querySelector('.oc-shell')
@@ -480,8 +493,7 @@ try {
         pageB,
         () =>
           Boolean(document.querySelector('[data-testid="strategy-view"]')) &&
-          document.querySelector('.oc-session')?.getAttribute('data-slots') === '4' &&
-          Boolean(document.querySelector('[data-live="true"]')),
+          document.querySelector('.oc-session')?.getAttribute('data-slots') === '4',
         null,
         10000,
       )
@@ -702,15 +714,15 @@ try {
       const configureSaved = Date.now()
       const navsAppeared = await waitUntil(
         page,
-        () => document.querySelectorAll('[data-workspace-nav]').length === 5,
-        null,
+        (expected) => document.querySelectorAll('[data-workspace-nav]').length === expected,
+        EXECUTION_CUSTOM.length,
         6000,
       )
       const configureMs = Date.now() - configureSaved
       timing('configure valid-save->UI', configureMs)
-      if (!navsAppeared) fail(`${tag}: sidebar did not show 5 custom workspaces within 6s`)
+      if (!navsAppeared) fail(`${tag}: sidebar did not show ${EXECUTION_CUSTOM.length} execution-kind custom workspaces within 6s`)
       else if (configureMs > 5000) fail(`${tag}: configure save->UI took ${configureMs}ms (>5000ms)`)
-      else log(`${tag}: 7 workspaces (2 built-in + 5 custom) live in ${configureMs}ms (<=5000ms)`)
+      else log(`${tag}: 7 workspaces (2 built-in + 5 custom, ${EXECUTION_CUSTOM.length} execution-kind in the outer sidebar) live in ${configureMs}ms (<=5000ms)`)
 
       const snapshot = await fetch(`${BASE}/api/workspaces`).then((r) => r.json())
       const wsCount = Object.keys(snapshot?.workspaces || {}).length
@@ -720,16 +732,19 @@ try {
       else log(`${tag}: live config carries 7 workspaces and a 7-entry order`)
 
       const navs = await readNavs(page)
-      if (navs.map((n) => n.id).join(',') !== EXPECTED_CUSTOM.map((w) => w.id).join(','))
-        fail(`${tag}: custom workspace sidebar order is ${JSON.stringify(navs.map((n) => n.id))}`)
-      else log(`${tag}: custom workspaces render in configured order`)
-      for (const expected of EXPECTED_CUSTOM) {
+      if (navs.map((n) => n.id).join(',') !== EXECUTION_CUSTOM.map((w) => w.id).join(','))
+        fail(`${tag}: execution-kind custom workspace sidebar order is ${JSON.stringify(navs.map((n) => n.id))}`)
+      else log(`${tag}: execution-kind custom workspaces render in configured order`)
+      for (const expected of EXECUTION_CUSTOM) {
         const nav = navs.find((n) => n.id === expected.id)
         const combined = nav ? `${nav.text} ${nav.title}` : ''
         if (!nav || !combined.includes(expected.title) || !combined.includes(expected.shortcut))
           fail(`${tag}: sidebar entry for ${expected.id} is ${JSON.stringify(nav)} (wanted title + ${expected.shortcut})`)
       }
-      if (EXPECTED_CUSTOM.every((e) => navs.some((n) => n.id === e.id))) log(`${tag}: sidebar entries show all five titles and shortcuts`)
+      if (EXECUTION_CUSTOM.every((e) => navs.some((n) => n.id === e.id))) log(`${tag}: sidebar entries show both execution-kind titles and shortcuts`)
+      const leakedStrategyNav = navs.filter((n) => STRATEGY_CUSTOM_IDS.includes(n.id))
+      if (leakedStrategyNav.length) fail(`${tag}: strategy-kind workspaces leaked into the outer sidebar: ${JSON.stringify(leakedStrategyNav)}`)
+      else log(`${tag}: no strategy-kind workspace appears in the outer sidebar`)
 
       // Palette lists every custom workspace with its formatted shortcut.
       await page.keyboard.press('Control+k')
@@ -743,15 +758,17 @@ try {
           els.map((el) => (el.innerText || '').replace(/\s+/g, ' ').trim()),
         )
         const wsRows = rows.filter((row) => row.includes('Workspace · '))
-        if (wsRows.length !== EXPECTED_CUSTOM.length)
-          fail(`${tag}: palette shows ${wsRows.length} workspace rows, expected ${EXPECTED_CUSTOM.length}: ${JSON.stringify(wsRows)}`)
-        for (const expected of EXPECTED_CUSTOM) {
+        if (wsRows.length !== EXECUTION_CUSTOM.length)
+          fail(`${tag}: palette shows ${wsRows.length} workspace rows, expected ${EXECUTION_CUSTOM.length}: ${JSON.stringify(wsRows)}`)
+        for (const expected of EXECUTION_CUSTOM) {
           const row = wsRows.find((text) => text.includes(`Workspace · ${expected.title}`))
           if (!row) fail(`${tag}: palette has no row for Workspace · ${expected.title}`)
           else if (!row.includes(expected.shortcut))
             fail(`${tag}: palette row for ${expected.title} reads "${row}", missing ${expected.shortcut}`)
         }
-        if (wsRows.length === EXPECTED_CUSTOM.length) log(`${tag}: palette lists all five custom workspaces with shortcuts`)
+        const leakedStrategyRows = wsRows.filter((row) => /Ops Desk|Research Lab|Ops Notes/.test(row))
+        if (leakedStrategyRows.length) fail(`${tag}: strategy-kind workspaces leaked into the palette: ${JSON.stringify(leakedStrategyRows)}`)
+        else if (wsRows.length === EXECUTION_CUSTOM.length) log(`${tag}: palette lists both execution-kind custom workspaces and skips strategy-kind workspaces`)
         await page.keyboard.press('Escape')
         await paletteInput.waitFor({ state: 'hidden', timeout: 3000 }).catch(() => {})
       }

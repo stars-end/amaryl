@@ -3139,7 +3139,7 @@ export function App() {
       items.push({ id: v.id, group: 'Go to', label: v.label, shortcut: v.shortcut, icon: v.icon, run: () => navigate(v.route) })
     }
     for (const ws of configuredWorkspaces) {
-      if (ws.id === 'execution' || ws.id === 'strategy') continue
+      if (ws.id === 'execution' || ws.id === 'strategy' || ws.kind === 'strategy') continue
       items.push({
         id: `workspace:${ws.id}`,
         group: 'Go to',
@@ -3877,7 +3877,9 @@ export function App() {
       data-route={route.name}
       data-workspace={workspaceId}
     >
-      {!isPhone && <Sidebar variant="side" collapsed={collapsed} onToggleCollapsed={() => setCollapsed((v) => !v)} {...sidebarProps} />}
+      {!isPhone && !(route.name === 'workspace' && route.workspace === STRATEGY_WORKSPACE) && (
+        <Sidebar variant="side" collapsed={collapsed} onToggleCollapsed={() => setCollapsed((v) => !v)} {...sidebarProps} />
+      )}
 
       <main className="am-main relative flex min-h-0 min-w-0 flex-1 flex-col bg-background">
         {phoneTopBar && (

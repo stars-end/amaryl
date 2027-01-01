@@ -262,7 +262,7 @@ export function Sidebar(props: SidebarProps) {
         (n.name === 'strategy' && route.name === 'workspace' && route.workspace === 'strategy'),
     }))
     const custom: NavItem[] = (props.workspaces || [])
-      .filter((ws) => ws.id !== 'execution' && ws.id !== 'strategy')
+      .filter((ws) => ws.id !== 'execution' && ws.id !== 'strategy' && ws.kind !== 'strategy')
       .map((ws) => ({
         key: `workspace:${ws.id}`,
         label: ws.title || ws.id,
