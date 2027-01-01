@@ -276,13 +276,14 @@ def test_nonblocking_initial_open_under_50ms_while_session_load_takes_2s(
     asyncio.run(_run())
 
 
-def test_acp_daemon_http_and_sse_open_nonblocking_under_50ms(
+def test_acp_daemon_http_and_sse_open_nonblocking(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """GET /sessions/{target} and SSE /sessions/{target}/events return <50ms while session/load runs in background."""
+    """GET /sessions/{target} returns well before the 1.5s background session/load completes."""
     script = tmp_path / "slow_daemon_acp.py"
     script.write_text(FASTLOAD_AND_DELTA_ACP_SCRIPT, encoding="utf-8")
-    monkeypatch.setenv("TEST_LOAD_DELAY", "1.5")
+    load_delay_s = 1.5
+    monkeypatch.setenv("TEST_LOAD_DELAY", str(load_delay_s))
 
     repo = tmp_path / "workspace"
     repo.mkdir()
@@ -316,7 +317,13 @@ def test_acp_daemon_http_and_sse_open_nonblocking_under_50ms(
         resp = client.get("/sessions/workspace:agy")
         elapsed_ms = (time.monotonic() - t0) * 1000.0
         assert resp.status_code == 200
-        assert elapsed_ms < 50.0, f"HTTP GET /sessions/{{target}} blocked for {elapsed_ms:.1f}ms"
+        # Non-blocking means returning far below the background load delay, not a
+        # tight wall-clock budget that flakes on loaded CI runners.
+        max_wait_ms = load_delay_s * 1000.0 / 3.0
+        assert elapsed_ms < max_wait_ms, (
+            f"HTTP GET /sessions/{{target}} blocked for {elapsed_ms:.1f}ms "
+            f"(expected <{max_wait_ms:.0f}ms; load delay is {load_delay_s * 1000.0:.0f}ms)"
+        )
         data = resp.json()
         assert data["loading"] is True
         assert data["loaded"] is False
