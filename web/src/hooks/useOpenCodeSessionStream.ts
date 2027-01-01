@@ -121,7 +121,7 @@ export function useOpenCodeSessionStream({
   // cold launch (before the SSE snapshot arrives), then let the live stream
   // reconcile over it.
   useEffect(() => {
-    if (!active || !sessionId) return
+    if (!active || !sessionId || isStrategySessionHandle(sessionId)) return
     let cancelled = false
     const key = `${sessionId}:${server}`
     void readCachedSessionSnapshot(sessionId, server).then((cached) => {
@@ -139,7 +139,7 @@ export function useOpenCodeSessionStream({
   // Persist viewed snapshots (bounded LRU in IndexedDB); first snapshot writes
   // immediately, later stream deltas are debounced.
   useEffect(() => {
-    if (!snap || !sessionId) return
+    if (!snap || !sessionId || isStrategySessionHandle(sessionId)) return
     const key = `${sessionId}:${server}`
     if (writeTimerRef.current !== null) {
       window.clearTimeout(writeTimerRef.current)
