@@ -3808,10 +3808,10 @@ def test_strategy_agy_events_route_streams_snapshot_and_unknown_error_frame(
     assert unknown_key not in denied.text
     assert "not available" in denied.text.lower()
 
-_SHARE_V3_PROJECT = "afforda" + "bot-v3"
-_SHARE_V3_TITLE = "Afforda" + "bot v3"
-_SHARE_V3_ASTRA = f"astra-{_SHARE_V3_PROJECT}"
-_SHARE_V3_NEON = f"neon-{_SHARE_V3_PROJECT}"
+_SHARE_THIRD_PROJECT = "domain-v3"
+_SHARE_THIRD_TITLE = "Domain v3"
+_SHARE_THIRD_ASTRA = f"astra-{_SHARE_THIRD_PROJECT}"
+_SHARE_THIRD_NEON = f"neon-{_SHARE_THIRD_PROJECT}"
 
 SHARE_ROLE_CONFIG = f"""
 [workspaces.asl]
@@ -3836,12 +3836,12 @@ kind = "strategy-overview"
 title = "Overview"
 order = 0
 
-[workspaces.{_SHARE_V3_PROJECT}]
-title = "{_SHARE_V3_TITLE}"
+[workspaces.{_SHARE_THIRD_PROJECT}]
+title = "{_SHARE_THIRD_TITLE}"
 kind = "strategy"
 order = 2
 
-[[workspaces.{_SHARE_V3_PROJECT}.panels]]
+[[workspaces.{_SHARE_THIRD_PROJECT}.panels]]
 id = "strategy-overview"
 kind = "strategy-overview"
 title = "Overview"
@@ -3920,8 +3920,8 @@ def test_share_recipient_roles_map_to_project_client_slots(tmp_path: Path) -> No
         "neon-asl": ("asl", "agy"),
         "astra-prime": ("prime", "opencode"),
         "neon-prime": ("prime", "agy"),
-        _SHARE_V3_ASTRA: (_SHARE_V3_PROJECT, "opencode"),
-        _SHARE_V3_NEON: (_SHARE_V3_PROJECT, "agy"),
+        _SHARE_THIRD_ASTRA: (_SHARE_THIRD_PROJECT, "opencode"),
+        _SHARE_THIRD_NEON: (_SHARE_THIRD_PROJECT, "agy"),
         "prime-reviewer": ("prime", "agy"),
     }
     for role, slot in expected.items():
@@ -3974,7 +3974,7 @@ def test_confirm_share_delivers_connected_sessions_and_reports_truthful_statuses
         "astra-asl": "round-share-1",
         "neon-asl": "round-share-2",
         "astra-prime": "round-share-3",
-        _SHARE_V3_ASTRA: "round-share-4",
+        _SHARE_THIRD_ASTRA: "round-share-4",
         "prime-reviewer": "round-share-5",
     }
 
@@ -3989,7 +3989,7 @@ def test_confirm_share_delivers_connected_sessions_and_reports_truthful_statuses
                 "astra-asl",
                 "neon-asl",
                 "astra-prime",
-                _SHARE_V3_ASTRA,
+                _SHARE_THIRD_ASTRA,
                 "prime-reviewer",
             ],
             "capture_key": "cap-share-1",
@@ -4007,7 +4007,7 @@ def test_confirm_share_delivers_connected_sessions_and_reports_truthful_statuses
     _seed_share_setup(service, "asl", "opencode", "alpha", session_handle=sh_alpha)
     _seed_share_setup(service, "asl", "agy", "alpha", handoff_key=hk_alpha)
     _seed_share_setup(service, "prime", "opencode", "beta", session_handle=sh_beta)
-    _seed_share_setup(service, _SHARE_V3_PROJECT, "opencode", "alpha", session_handle="")
+    _seed_share_setup(service, _SHARE_THIRD_PROJECT, "opencode", "alpha", session_handle="")
     _seed_share_setup(service, "prime", "agy", "alpha", handoff_key=hk_prime)
 
     def fake_send(
@@ -4060,7 +4060,7 @@ def test_confirm_share_delivers_connected_sessions_and_reports_truthful_statuses
             "astra-asl",
             "neon-asl",
             "astra-prime",
-            _SHARE_V3_ASTRA,
+            _SHARE_THIRD_ASTRA,
             "prime-reviewer",
         ],
         position="amend",
@@ -4090,7 +4090,7 @@ def test_confirm_share_delivers_connected_sessions_and_reports_truthful_statuses
         "astra-asl",
         "neon-asl",
         "astra-prime",
-        _SHARE_V3_ASTRA,
+        _SHARE_THIRD_ASTRA,
         "prime-reviewer",
     ]
     assert out["standing_subscription"] is False
@@ -4111,9 +4111,9 @@ def test_confirm_share_delivers_connected_sessions_and_reports_truthful_statuses
     assert statuses["astra-prime"]["delivered"] is False
     assert statuses["astra-prime"]["reason"] == "recipient_not_connected"
     assert statuses["astra-prime"]["slot"] == "prime:opencode"
-    assert statuses[_SHARE_V3_ASTRA]["status"] == "invited"
-    assert statuses[_SHARE_V3_ASTRA]["delivered"] is False
-    assert statuses[_SHARE_V3_ASTRA]["reason"] == "recipient_not_connected"
+    assert statuses[_SHARE_THIRD_ASTRA]["status"] == "invited"
+    assert statuses[_SHARE_THIRD_ASTRA]["delivered"] is False
+    assert statuses[_SHARE_THIRD_ASTRA]["reason"] == "recipient_not_connected"
     assert statuses["prime-reviewer"]["status"] == "failed"
     assert statuses["prime-reviewer"]["delivered"] is False
     assert statuses["prime-reviewer"]["reason"] == "delivery offline"

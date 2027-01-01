@@ -40,15 +40,13 @@ def _demo_cfg(tmp_path: Path) -> BoardConfig:
     cfg.web_origin = "http://127.0.0.1:8787"
     return cfg
 
-_SHARE_V3_PROJECT = "afforda" + "bot-v3"
-_SHARE_V3_TITLE = "Afforda" + "bot v3"
-_SHARE_SIX_VOICES = (
-    "astra-prime",
-    "neon-prime",
-    f"astra-{_SHARE_V3_PROJECT}",
-    f"neon-{_SHARE_V3_PROJECT}",
-    "astra-asl",
-    "neon-asl",
+_SHARE_PROJECTS = ("asl", "prime", "domain-v3")
+_SHARE_SIX_VOICES = tuple(
+    f"{agent}-{pid}" for pid in _SHARE_PROJECTS for agent in ("astra", "neon")
+)
+_DEMO_PROJECTS = ("domain-alpha", "domain-beta", "domain-gamma")
+_DEMO_SIX_VOICES = tuple(
+    f"{agent}-{pid}" for pid in _DEMO_PROJECTS for agent in ("astra", "neon")
 )
 
 _SHARE_STRICT_CONFIG = f"""
@@ -74,12 +72,12 @@ kind = "strategy-overview"
 title = "Overview"
 order = 0
 
-[workspaces.{_SHARE_V3_PROJECT}]
-title = "{_SHARE_V3_TITLE}"
+[workspaces.{_SHARE_PROJECTS[2]}]
+title = "Domain v3"
 kind = "strategy"
 order = 2
 
-[[workspaces.{_SHARE_V3_PROJECT}.panels]]
+[[workspaces.{_SHARE_PROJECTS[2]}.panels]]
 id = "strategy-overview"
 kind = "strategy-overview"
 title = "Overview"
@@ -89,7 +87,6 @@ order = 0
 kind = "strategy"
 display = "Astra"
 role = "analyst"
-workspace = "asl"
 target = "opencode"
 aliases = ["opencode"]
 
@@ -97,7 +94,6 @@ aliases = ["opencode"]
 kind = "strategy"
 display = "Neon"
 role = "analyst"
-workspace = "asl"
 target = "agy"
 aliases = ["agy"]
 """
@@ -107,7 +103,8 @@ import json, re, sys
 from pathlib import Path
 
 HOMES = __HOMES__
-SIX = __SIX__
+VOICES = __VOICES__
+APPS = {"opencode-desktop", "opencode-server", "antigravity-app", "agy-cli"}
 args = sys.argv[1:]
 log = Path(__file__).with_suffix(".log")
 with log.open("a", encoding="utf-8") as fh:
@@ -116,7 +113,16 @@ state_path = Path(__file__).with_suffix(".state.json")
 try:
     state = json.loads(state_path.read_text(encoding="utf-8"))
 except Exception:
-    state = {"revision": 0, "topics": {}, "rounds": {}, "captures": {}, "next_topic": 0}
+    state = {}
+for key, default in (
+    ("revision", 0),
+    ("topics", {}),
+    ("rounds", {}),
+    ("captures", {}),
+    ("memberships", {}),
+    ("next_topic", 0),
+):
+    state.setdefault(key, default)
 
 def save():
     state_path.write_text(json.dumps(state), encoding="utf-8")
@@ -158,14 +164,35 @@ def canonical_role(role):
     text = str(role or "").strip().lower()
     if not re.fullmatch(r"(astra|neon)-[a-z0-9][a-z0-9-]*", text):
         fail("invalid voice: " + text)
+    if text not in VOICES:
+        fail("unknown voice: " + text)
     return text
 
 def role_slot(role):
     return canonical_role(role).split("-", 1)[1]
 
+def check_app(value):
+    if not value:
+        return
+    if value not in APPS:
+        fail("invalid app: " + value)
+
+def check_topic_slots(topic, roles):
+    if not HOMES:
+        return
+    linked = state["topics"].get(topic)
+    if not isinstance(linked, list):
+        fail("topic homes unknown: " + topic)
+    linked_slots = {str(item).strip().lower() for item in linked}
+    for role in roles:
+        if role_slot(role) not in linked_slots:
+            fail("role slot not linked: " + role)
+
 cmd = args[0] if args else ""
 if cmd == "list":
     print(json.dumps({"homes": HOMES, "topics": []}))
+elif cmd == "voices":
+    print(json.dumps({"participants": [{"role": role, "display": role} for role in VOICES]}))
 elif cmd == "topic":
     state["next_topic"] += 1
     topic_id = "topic-synthetic-" + str(state["next_topic"])
@@ -173,31 +200,44 @@ elif cmd == "topic":
     save()
     alias = opt("--alias", "")
     print(json.dumps({"status": "created", "id": topic_id, "alias": alias}))
+elif cmd == "join":
+    topic = args[1] if len(args) > 1 and not args[1].startswith("-") else topic_arg()
+    role = canonical_role(val("--role"))
+    check_app(val("--app"))
+    actor = val("--actor")
+    if not topic:
+        fail("join requires a topic")
+    check_topic_slots(topic, [role])
+    state["memberships"].setdefault(topic, {})[role] = "joined"
+    save()
+    print(json.dumps({"status": "joined", "topic": topic, "role": role, "actor": actor}))
 elif cmd == "round":
     mode = opt("--mode", "")
     raw_participants = opt("--participants", "") or ""
     participants = [item.strip() for item in raw_participants.split(",") if item.strip()]
     if mode == "six" and not participants:
-        participants = list(SIX)
+        participants = list(VOICES)
     key = opt("--key", "")
     topic = topic_arg()
     if mode not in ("named", "pair", "six"):
         fail("unsupported mode: " + mode)
+    if not re.fullmatch(r"[A-Za-z0-9._:-]{1,100}", key or ""):
+        fail("invalid round key: " + str(key))
     if mode == "named" and len(participants) != 1:
         fail("named requires exactly 1 participant")
     if mode == "pair" and len(participants) != 2:
         fail("pair requires exactly 2 participants")
-    if mode == "six" and (len(participants) != 6 or set(participants) != set(SIX)):
+    if mode == "six" and (len(participants) != 6 or set(participants) != set(VOICES)):
         fail("six requires all six permanent voices")
     normalized = [canonical_role(item) for item in participants]
+    if not opt("--evidence", ""):
+        fail("round requires evidence")
+    if not opt("--question", ""):
+        fail("round requires a question")
+    if not opt("--summary", ""):
+        fail("round requires a summary")
     if HOMES:
-        linked = state["topics"].get(topic)
-        if not isinstance(linked, list):
-            fail("topic homes unknown: " + topic)
-        linked_slots = {str(item).strip().lower() for item in linked}
-        for item in normalized:
-            if role_slot(item) not in linked_slots:
-                fail("role slot not linked: " + item)
+        check_topic_slots(topic, normalized)
     existing = state["rounds"].get(key)
     if isinstance(existing, dict):
         print(json.dumps(existing))
@@ -213,6 +253,7 @@ elif cmd == "round":
                 "mode": mode,
                 "question": opt("--question", ""),
                 "summary": opt("--summary", ""),
+                "evidence": opt("--evidence", ""),
             },
             "revision": state["revision"],
         }
@@ -223,8 +264,20 @@ elif cmd == "capture":
     key = val("--key")
     topic = topic_arg()
     role = val("--role", "")
+    position = val("--position", "")
+    check_app(val("--app"))
+    if position not in ("agree", "amend", "object", "uncertain"):
+        fail("invalid position: " + position)
+    if not key:
+        fail("capture requires a key")
+    if not val("--summary"):
+        fail("capture requires a summary")
+    if not val("--evidence"):
+        fail("capture requires evidence")
     if role:
-        canonical_role(role)
+        role = canonical_role(role)
+        if state["memberships"].get(topic, {}).get(role) != "joined":
+            fail("role '" + role + "' is not joined in topic '" + topic + "'; run join before capturing")
     existing = state["captures"].get(key)
     if isinstance(existing, dict):
         print(json.dumps(existing))
@@ -235,6 +288,14 @@ elif cmd == "capture":
             "topic": topic,
             "capture_key": key,
             "key": key,
+            "role": role,
+            "position": position,
+            "actor": val("--actor"),
+            "model": val("--model"),
+            "evidence": val("--evidence"),
+            "SUMMARY": val("--summary"),
+            "headline": val("--headline"),
+            "tldr": val("--tldr"),
             "revision": state["revision"],
         }
         state["captures"][key] = payload
@@ -247,19 +308,20 @@ elif cmd == "resume":
 elif cmd == "comments":
     print(json.dumps({"comments": []}))
 else:
-    fail("unsupported command: " + cmd)
-"""
+    fail("unsupported command: " + cmd)"""
 
 
 def _write_strict_strategy_helper(
     tmp_path: Path,
     *,
     homes: list[dict[str, str]] | None = None,
+    voices: tuple[str, ...] | list[str] | None = None,
     name: str = "fake_strategy",
 ) -> Path:
     script = tmp_path / name
+    allowed = list(voices) if voices is not None else list(_SHARE_SIX_VOICES)
     text = _STRICT_HELPER_TEMPLATE.replace("__HOMES__", json.dumps(homes or []))
-    text = text.replace("__SIX__", json.dumps(list(_SHARE_SIX_VOICES)))
+    text = text.replace("__VOICES__", json.dumps(allowed))
     script.write_text(text, encoding="utf-8")
     script.chmod(0o755)
     return script
@@ -726,7 +788,9 @@ def test_discover_desktop_cli_originals_parses_and_falls_back(
 
 
 def test_share_deliverer_links_provisioned_home_and_uses_unique_alias(tmp_path: Path) -> None:
-    script = _write_strict_strategy_helper(tmp_path, homes=[{"slot": "domain-alpha"}])
+    script = _write_strict_strategy_helper(
+        tmp_path, homes=[{"slot": "domain-alpha"}], voices=_DEMO_SIX_VOICES
+    )
     cfg = _demo_cfg(tmp_path)
     cfg.strategy_helper_cmd = [sys.executable, str(script)]
     cfg.strategy_timeout_seconds = 10
@@ -798,7 +862,7 @@ def test_share_deliverer_captures_only_explicit_position_with_truthful_metadata(
     tmp_path: Path,
 ) -> None:
     script = _write_strict_strategy_helper(tmp_path, homes=[])
-    cfg = _demo_cfg(tmp_path)
+    cfg = _share_cfg(tmp_path, _SHARE_STRICT_CONFIG)
     cfg.strategy_helper_cmd = [sys.executable, str(script)]
     cfg.strategy_timeout_seconds = 10
     app = create_app(cfg, unsafe_demo_auth=True, start_poller=False)
@@ -858,6 +922,16 @@ def test_share_deliverer_captures_only_explicit_position_with_truthful_metadata(
     assert rounds[1][rounds[1].index("--key") + 1] == "sk-meta-2-round"
     assert "--model" not in rounds[1]
     assert rounds[0][-1] == "topic-existing-1"
+    joins = [a for a in log_lines if a and a[0] == "join"]
+    assert len(joins) == 1
+    assert joins[0][1] == "topic-existing-1"
+    assert "--role=astra-asl" in joins[0]
+    assert "--actor=alpha" in joins[0]
+    assert "--app=opencode-desktop" in joins[0]
+    assert "--json" in joins[0]
+    join_index = next(i for i, a in enumerate(log_lines) if a and a[0] == "join")
+    capture_index = next(i for i, a in enumerate(log_lines) if a and a[0] == "capture")
+    assert join_index < capture_index
     captures = [a for a in log_lines if a and a[0] == "capture"]
     assert len(captures) == 2
     assert "--position=amend" in captures[0]
@@ -878,7 +952,7 @@ def test_share_deliverer_captures_only_explicit_position_with_truthful_metadata(
 
 
 def test_share_strict_contract_matches_real_helper(tmp_path: Path) -> None:
-    homes = [{"slot": "asl"}, {"slot": "prime"}, {"slot": _SHARE_V3_PROJECT}]
+    homes = [{"slot": project} for project in _SHARE_PROJECTS]
     script = _write_strict_strategy_helper(tmp_path, homes=homes)
     cfg = _share_cfg(tmp_path, _SHARE_STRICT_CONFIG)
     cfg.strategy_helper_cmd = [sys.executable, str(script)]
@@ -907,6 +981,7 @@ def test_share_strict_contract_matches_real_helper(tmp_path: Path) -> None:
     pair_calls = new_calls(before)
     pair_topics = [a for a in pair_calls if a and a[0] == "topic"]
     pair_rounds = [a for a in pair_calls if a and a[0] == "round"]
+    pair_joins = [a for a in pair_calls if a and a[0] == "join"]
     pair_captures = [a for a in pair_calls if a and a[0] == "capture"]
     assert len(pair_topics) == 1
     assert _flag_values(pair_topics[0], "--home") == ["asl", "prime"]
@@ -923,9 +998,18 @@ def test_share_strict_contract_matches_real_helper(tmp_path: Path) -> None:
         "astra-prime": pair_out["round_key"],
     }
     assert pair_out["invited_to"] == ["neon-asl", "astra-prime"]
+    assert len(pair_joins) == 1
+    assert pair_joins[0][1] == pair_out["topic_id"]
+    assert "--role=astra-asl" in pair_joins[0]
+    assert "--actor=alpha" in pair_joins[0]
+    assert "--app=opencode-desktop" in pair_joins[0]
+    assert "--json" in pair_joins[0]
     assert len(pair_captures) == 1
+    assert pair_calls.index(pair_joins[0]) < pair_calls.index(pair_captures[0])
     assert "--position=amend" in pair_captures[0]
     assert "--role=astra-asl" in pair_captures[0]
+    assert "--actor=alpha" in pair_captures[0]
+    assert "--app=opencode-desktop" in pair_captures[0]
     assert all(arg != "--role=astra" for arg in pair_captures[0])
     assert all(not arg.startswith("--model=") for arg in pair_captures[0])
 
@@ -1071,7 +1155,7 @@ def test_share_strict_contract_matches_real_helper(tmp_path: Path) -> None:
         project="asl",
         client="opencode",
         finding="Bad role finding",
-        recipients=["astra"],
+        recipients=["unmapped-role"],
         principal="alpha",
     )
     bad_key = bad_preview["share_key"]
@@ -1099,6 +1183,150 @@ def test_share_strict_contract_matches_real_helper(tmp_path: Path) -> None:
     unlinked_calls = new_calls(before)
     assert not [a for a in unlinked_calls if a and a[0] in ("list", "topic")]
     assert [a for a in unlinked_calls if a and a[0] == "round"]
+
+
+def test_share_canonicalizes_production_ui_recipients(tmp_path: Path) -> None:
+    homes = [{"slot": project} for project in _SHARE_PROJECTS]
+    script = _write_strict_strategy_helper(tmp_path, homes=homes)
+    cfg = _share_cfg(tmp_path, _SHARE_STRICT_CONFIG)
+    cfg.strategy_helper_cmd = [sys.executable, str(script)]
+    cfg.strategy_timeout_seconds = 10
+    app = create_app(cfg, unsafe_demo_auth=True, start_poller=False)
+    service = app.state.strategy_workspace
+
+    before = len(_helper_log(script))
+    preview = service.preview_share(
+        project="asl",
+        client="opencode",
+        finding="Production UI finding",
+        recipients=["astra", "neon"],
+        position="amend",
+        principal="alpha",
+    )
+    assert preview["recipients"] == ["astra", "neon"]
+    key = preview["share_key"]
+    out = service.confirm_share(key, consent=True, principal="alpha")
+    assert out["recipients"] == ["astra", "neon"]
+    assert out["invited_to"] == ["astra-asl", "neon-asl"]
+    assert out["round_keys"] == {
+        "astra-asl": out["round_key"],
+        "neon-asl": out["round_key"],
+    }
+    calls = _helper_log(script)[before:]
+    rounds = [a for a in calls if a and a[0] == "round"]
+    assert len(rounds) == 1
+    assert rounds[0][rounds[0].index("--mode") + 1] == "pair"
+    assert rounds[0][rounds[0].index("--participants") + 1] == "astra-asl,neon-asl"
+    joins = [a for a in calls if a and a[0] == "join"]
+    assert len(joins) == 1
+    assert "--role=astra-asl" in joins[0]
+    statuses = {row["recipient"]: row for row in out["recipient_statuses"]}
+    assert set(statuses) == {"astra-asl", "neon-asl"}
+    assert statuses["astra-asl"]["slot"] == "asl:opencode"
+    assert statuses["neon-asl"]["slot"] == "asl:agy"
+    assert statuses["astra-asl"]["round_key"] == out["round_key"]
+    assert statuses["neon-asl"]["round_key"] == out["round_key"]
+
+    state_path = script.with_suffix(".state.json")
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    state["resume_captures"] = {
+        out["topic_id"]: [
+            {
+                "role": "astra-asl",
+                "round_key": out["round_key"],
+                "provenance": "direct",
+                "relayed_from": "",
+                "headline": "Astra headline",
+                "tldr": "Astra tldr",
+                "SUMMARY": "Astra uppercase summary",
+                "POSITION": "amend",
+                "CAPTURE_KEY": "cap-prod-astra",
+            },
+            {
+                "role": "neon-asl",
+                "round_key": out["round_key"],
+                "provenance": "direct",
+                "relayed_from": "",
+                "headline": "Neon headline",
+                "tldr": "Neon tldr",
+                "SUMMARY": "Neon uppercase summary",
+                "POSITION": "agree",
+                "CAPTURE_KEY": "cap-prod-neon",
+            },
+        ]
+    }
+    state_path.write_text(json.dumps(state), encoding="utf-8")
+    read = service.read_share(key, principal="alpha")
+    assert read["recipients"] == ["astra", "neon"]
+    assert read["invited_to"] == ["astra-asl", "neon-asl"]
+    assert read["answered_by"] == ["astra-asl", "neon-asl"]
+    read_statuses = {row["recipient"]: row for row in read["recipient_statuses"]}
+    assert read_statuses["astra-asl"]["reply_summary"] == "Astra uppercase summary"
+    assert read_statuses["neon-asl"]["reply_summary"] == "Neon uppercase summary"
+
+    before = len(_helper_log(script))
+    canonical_preview = service.preview_share(
+        project="asl",
+        client="opencode",
+        finding="Canonical recipient finding",
+        recipients=["astra-prime"],
+        principal="alpha",
+    )
+    canonical_out = service.confirm_share(
+        canonical_preview["share_key"], consent=True, principal="alpha"
+    )
+    assert canonical_out["invited_to"] == ["astra-prime"]
+    assert canonical_out["round_keys"] == {"astra-prime": canonical_out["round_key"]}
+    canonical_rounds = [
+        a for a in _helper_log(script)[before:] if a and a[0] == "round"
+    ]
+    assert len(canonical_rounds) == 1
+    assert canonical_rounds[0][canonical_rounds[0].index("--mode") + 1] == "named"
+    assert (
+        canonical_rounds[0][canonical_rounds[0].index("--participants") + 1]
+        == "astra-prime"
+    )
+    canonical_statuses = {
+        row["recipient"]: row for row in canonical_out["recipient_statuses"]
+    }
+    assert canonical_statuses["astra-prime"]["slot"] == "prime:opencode"
+
+
+def test_share_capture_falls_back_without_role_when_join_fails(tmp_path: Path) -> None:
+    script = _write_strict_strategy_helper(tmp_path, homes=[{"slot": "asl"}])
+    cfg = _share_cfg(tmp_path, _SHARE_STRICT_CONFIG)
+    cfg.strategy_helper_cmd = [sys.executable, str(script)]
+    cfg.strategy_timeout_seconds = 10
+    app = create_app(cfg, unsafe_demo_auth=True, start_poller=False)
+    deliver = app.state.strategy_workspace._share_deliverer
+    assert callable(deliver)
+
+    out = deliver(
+        {
+            "share_key": "sk_join_fallback",
+            "project": "domain-v3",
+            "finding": "Fallback finding",
+            "recipients": ["astra-asl"],
+            "client": "opencode",
+            "sender_role": "astra",
+            "position": "agree",
+            "app": "amaryl",
+            "principal": "alpha",
+        }
+    )
+    assert out["capture_key"] == "sk-join-fallback"
+    calls = _helper_log(script)
+    topics = [a for a in calls if a and a[0] == "topic"]
+    assert len(topics) == 1
+    assert _flag_values(topics[0], "--home") == ["asl"]
+    joins = [a for a in calls if a and a[0] == "join"]
+    assert len(joins) == 1
+    assert "--role=astra-domain-v3" in joins[0]
+    assert all(not arg.startswith("--app=") for arg in joins[0])
+    captures = [a for a in calls if a and a[0] == "capture"]
+    assert len(captures) == 1
+    assert all(not arg.startswith("--role=") for arg in captures[0])
+    assert all(not arg.startswith("--app=") for arg in captures[0])
 
 
 def test_share_reader_falls_back_to_comments_on_resume_failure(tmp_path: Path) -> None:

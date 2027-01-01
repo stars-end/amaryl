@@ -979,14 +979,9 @@ def _share_clean_model(value: Any) -> str:
 
 
 _SHARE_CANONICAL_ROLE_RE = re.compile(r"^(astra|neon)-[a-z0-9][a-z0-9-]*$")
-_SHARE_V3_SLOT = "afforda" + "bot-v3"
-SHARE_PERMANENT_VOICES = (
-    "astra-prime",
-    "neon-prime",
-    f"astra-{_SHARE_V3_SLOT}",
-    f"neon-{_SHARE_V3_SLOT}",
-    "astra-asl",
-    "neon-asl",
+_SHARE_AGENTS = ("astra", "neon")
+_SHARE_CAPTURE_APPS = frozenset(
+    {"opencode-desktop", "opencode-server", "antigravity-app", "agy-cli"}
 )
 
 
@@ -1000,28 +995,327 @@ def _share_role_agent(value: Any) -> str:
     return "astra" if has_astra else "neon"
 
 
-def _share_is_canonical_role(value: Any) -> bool:
+def _share_project_tokens(projects: Any) -> list[tuple[str, str]]:
+    tokens: dict[tuple[str, str], None] = {}
+    for pid, label in projects or ():
+        for raw in (pid, label):
+            tok = _share_slot_token(raw)
+            if tok:
+                tokens[(tok, pid)] = None
+    return sorted(tokens.keys(), key=lambda item: (-len(item[0]), item[0], item[1]))
+
+
+def _share_project_slot_tokens(projects: Any) -> set[str]:
+    tokens: set[str] = set()
+    for pid, _label in projects or ():
+        tok = _share_slot_token(pid)
+        if tok:
+            tokens.add(tok)
+    return tokens
+
+
+def _share_is_canonical_role(
+    value: Any, project_tokens: Iterable[str] | None = None
+) -> bool:
     raw = str(value or "").strip().lower()
-    return bool(_SHARE_CANONICAL_ROLE_RE.match(raw))
+    if not _SHARE_CANONICAL_ROLE_RE.match(raw):
+        return False
+    if project_tokens is None:
+        return True
+    slot = raw.split("-", 1)[1]
+    return _share_slot_token(slot) in set(project_tokens)
 
 
-def _share_canonical_sender_role(project: Any, sender: Any) -> str:
-    raw = str(sender or "").strip().lower()
-    agent = _share_role_agent(raw)
-    slot = _share_slot_token(project)
-    if agent and slot:
-        candidate = f"{agent}-{slot}"
-        return candidate if _share_is_canonical_role(candidate) else ""
-    if _share_is_canonical_role(raw):
-        return raw
+def _share_role_slot(value: Any, project_tokens: Iterable[str] | None = None) -> str:
+    raw = str(value or "").strip().lower()
+    if not _share_is_canonical_role(raw, project_tokens):
+        return ""
+    return raw.split("-", 1)[1]
+
+
+def _share_match_client_slot(part: str, client_tokens: Mapping[str, set[str]]) -> str:
+    if not part:
+        return ""
+    exact = [cid for cid, toks in client_tokens.items() if part in toks]
+    if len(exact) == 1:
+        return exact[0]
+    if len(exact) > 1:
+        return ""
+    related: list[str] = []
+    for cid, toks in client_tokens.items():
+        if any(tok and (tok.startswith(part + "-") or part.startswith(tok + "-")) for tok in toks):
+            related.append(cid)
+    if len(related) == 1:
+        return related[0]
+    if len(related) > 1:
+        return ""
+    part_segments = {seg for seg in part.split("-") if seg}
+    if not part_segments:
+        return ""
+    segment_hits: list[str] = []
+    for cid, toks in client_tokens.items():
+        for tok in toks:
+            if part_segments & {seg for seg in tok.split("-") if seg}:
+                segment_hits.append(cid)
+                break
+    return segment_hits[0] if len(segment_hits) == 1 else ""
+
+
+def _share_split_recipient_project(
+    rec: str, project_tokens: list[tuple[str, str]]
+) -> tuple[str, str]:
+    for token, pid in project_tokens:
+        if not token or rec == token:
+            continue
+        if rec.endswith("-" + token):
+            return pid, rec[: -(len(token) + 1)]
+        if rec.startswith(token + "-"):
+            return pid, rec[len(token) + 1 :]
+    return "", ""
+
+
+def _share_client_slot_tokens(
+    cfg: Any,
+    clients: Iterable[Mapping[str, Any]],
+    projects: Iterable[tuple[str, str]],
+    *,
+    state: Mapping[str, Any] | None = None,
+) -> dict[str, set[str]]:
+    client_by_id = {
+        str(row.get("id") or ""): dict(row)
+        for row in clients
+        if str(row.get("id") or "")
+    }
+    client_ids = tuple(client_by_id)
+    project_ids = tuple(pid for pid, _ in projects)
+    tokens: dict[str, set[str]] = {cid: set() for cid in client_ids}
+    for cid in client_ids:
+        meta = client_by_id[cid]
+        for raw in (cid, meta.get("participant"), meta.get("display"), meta.get("app"), meta.get("label")):
+            tok = _share_slot_token(raw)
+            if tok:
+                tokens[cid].add(tok)
+    participants = getattr(cfg, "participants", None) if cfg is not None else None
+    if isinstance(participants, Mapping):
+        for key in sorted(participants):
+            p = participants[key]
+            if str(getattr(p, "kind", "") or "").strip().lower() != "strategy":
+                continue
+            ptoks = {
+                _share_slot_token(raw)
+                for raw in (
+                    getattr(p, "id", "") or key,
+                    getattr(p, "target", ""),
+                    getattr(p, "display", ""),
+                    *(getattr(p, "aliases", None) or []),
+                )
+            }
+            ptoks.discard("")
+            if not ptoks:
+                continue
+            ptok_segments: set[str] = set()
+            for tok in ptoks:
+                ptok_segments.update(part for part in tok.split("-") if part)
+            for cid in client_ids:
+                cid_tok = _share_slot_token(cid)
+                if (tokens[cid] & ptoks) or (cid_tok and cid_tok in ptok_segments):
+                    tokens[cid].update(ptoks)
+    if isinstance(state, Mapping):
+        projects_state = state.get("projects") if isinstance(state.get("projects"), Mapping) else {}
+        if isinstance(projects_state, Mapping):
+            for pid in project_ids:
+                row = projects_state.get(pid)
+                setups = row.get("setups") if isinstance(row, Mapping) else None
+                if not isinstance(setups, Mapping):
+                    continue
+                for cid in client_ids:
+                    setup = setups.get(cid)
+                    if not isinstance(setup, Mapping):
+                        continue
+                    for raw in (setup.get("participant"), setup.get("display"), setup.get("app")):
+                        tok = _share_slot_token(raw)
+                        if tok:
+                            tokens[cid].add(tok)
+    return tokens
+
+
+def _share_resolve_recipient_slot(
+    cfg: Any,
+    projects: Iterable[tuple[str, str]],
+    recipient: Any,
+    *,
+    default_project: str = "",
+    state: Mapping[str, Any] | None = None,
+) -> tuple[str, str] | None:
+    project_list = list(projects)
+    rec = _share_slot_token(recipient)
+    if not rec:
+        return None
+    project_tokens = _share_project_tokens(project_list)
+    client_tokens = _share_client_slot_tokens(
+        cfg, strategy_workspace_clients(cfg), project_list, state=state
+    )
+    project_ids = tuple(pid for pid, _ in project_list)
+    default_pid = str(default_project or "").strip()
+    participants = getattr(cfg, "participants", None) if cfg is not None else None
+    if isinstance(participants, Mapping):
+        for key in sorted(participants):
+            p = participants[key]
+            if str(getattr(p, "kind", "") or "").strip().lower() != "strategy":
+                continue
+            raw_tokens = [
+                getattr(p, "id", "") or key,
+                getattr(p, "target", ""),
+                getattr(p, "display", ""),
+                *(getattr(p, "aliases", None) or []),
+            ]
+            ptoks = {_share_slot_token(raw) for raw in raw_tokens}
+            ptoks.discard("")
+            if rec not in ptoks:
+                continue
+            project_token_set = {ptok for ptok, _ in project_tokens}
+            cid = ""
+            for raw in raw_tokens:
+                tok = _share_slot_token(raw)
+                if not tok or tok in project_token_set:
+                    continue
+                cid = _share_match_client_slot(tok, client_tokens)
+                if cid:
+                    break
+            if not cid:
+                hits = [c for c, toks in client_tokens.items() if toks & ptoks]
+                cid = hits[0] if len(hits) == 1 else ""
+            if not cid:
+                continue
+            pid = ""
+            for raw in (
+                getattr(p, "workspace", ""),
+                getattr(p, "target", ""),
+                getattr(p, "id", "") or key,
+            ):
+                tok = _share_slot_token(raw)
+                if not tok:
+                    continue
+                for ptok, project_id in project_tokens:
+                    if tok == ptok or tok.endswith("-" + ptok) or tok.startswith(ptok + "-"):
+                        pid = project_id
+                        break
+                if pid:
+                    break
+            if not pid:
+                pid, _rest = _share_split_recipient_project(rec, project_tokens)
+            if not pid and default_pid in project_ids:
+                pid = default_pid
+            if pid and cid:
+                return (pid, cid)
+    if default_pid in project_ids:
+        exact = [cid for cid, toks in client_tokens.items() if rec in toks]
+        if len(exact) == 1:
+            return (default_pid, exact[0])
+    pid, part = _share_split_recipient_project(rec, project_tokens)
+    if pid and part:
+        cid = _share_match_client_slot(part, client_tokens)
+        if cid:
+            return (pid, cid)
+    return None
+
+
+def _share_client_agent(cfg: Any, client: Any) -> str:
+    cid = str(client or "").strip()
+    if not cid:
+        return ""
+    rows = {str(row.get("id") or ""): row for row in strategy_workspace_clients(cfg)}
+    candidates: list[Any] = []
+    meta = rows.get(cid)
+    if isinstance(meta, Mapping):
+        candidates.extend([meta.get("participant"), meta.get("display"), meta.get("id")])
+    participants = getattr(cfg, "participants", None) if cfg is not None else None
+    if isinstance(participants, Mapping):
+        cid_tok = _share_slot_token(cid)
+        for key in sorted(participants):
+            p = participants[key]
+            if str(getattr(p, "kind", "") or "").strip().lower() != "strategy":
+                continue
+            raw_tokens = [
+                getattr(p, "id", "") or key,
+                getattr(p, "target", ""),
+                getattr(p, "display", ""),
+                *(getattr(p, "aliases", None) or []),
+            ]
+            toks = {_share_slot_token(raw) for raw in raw_tokens}
+            toks.discard("")
+            segments: set[str] = set()
+            for tok in toks:
+                segments.update(part for part in tok.split("-") if part)
+            if cid_tok and (cid_tok in toks or cid_tok in segments):
+                candidates.extend(raw_tokens)
+    for candidate in candidates:
+        agent = _share_role_agent(candidate)
+        if agent:
+            return agent
     return ""
 
 
-def _share_role_slot(value: Any) -> str:
-    raw = str(value or "").strip().lower()
-    if not _share_is_canonical_role(raw):
+def _share_canonicalize_recipient(
+    cfg: Any,
+    projects: Iterable[tuple[str, str]],
+    recipient: Any,
+    *,
+    default_project: str = "",
+) -> str:
+    raw = str(recipient or "").strip()
+    if not raw:
         return ""
-    return raw.split("-", 1)[1]
+    project_list = list(projects)
+    slot_tokens = _share_project_slot_tokens(project_list)
+    lower = raw.lower()
+    if _share_is_canonical_role(lower, slot_tokens):
+        return lower
+    resolved = _share_resolve_recipient_slot(
+        cfg, project_list, raw, default_project=default_project
+    )
+    if resolved is None:
+        return ""
+    project, client = resolved
+    agent_raw = _share_role_agent(raw)
+    agent_client = _share_client_agent(cfg, client)
+    if agent_raw and agent_client and agent_raw != agent_client:
+        return ""
+    agent = agent_raw or agent_client
+    slot = _share_slot_token(project)
+    if not agent or not slot:
+        return ""
+    candidate = f"{agent}-{slot}"
+    if not _share_is_canonical_role(candidate, slot_tokens):
+        return ""
+    return candidate
+
+
+def _share_canonical_sender_role(
+    cfg: Any,
+    projects: Iterable[tuple[str, str]],
+    project: Any,
+    sender: Any,
+    *,
+    client: Any = "",
+) -> str:
+    project_list = list(projects)
+    slot_tokens = _share_project_slot_tokens(project_list)
+    raw = str(sender or "").strip()
+    raw_agent = _share_role_agent(raw)
+    client_agent = _share_client_agent(cfg, client)
+    if raw_agent and client_agent and raw_agent != client_agent:
+        return ""
+    agent = raw_agent or client_agent
+    slot = _share_slot_token(project)
+    if agent and slot and slot in slot_tokens:
+        candidate = f"{agent}-{slot}"
+        if _share_is_canonical_role(candidate, slot_tokens):
+            return candidate
+    lower = raw.lower()
+    if _share_is_canonical_role(lower, slot_tokens):
+        return lower
+    return ""
 
 
 def _share_round_key_map(value: Any) -> dict[str, str]:
@@ -3322,103 +3616,18 @@ class StrategyWorkspaceService:
         return roles
 
     def _project_slot_tokens(self) -> list[tuple[str, str]]:
-        tokens: dict[tuple[str, str], None] = {}
-        for pid, label in self.projects:
-            for raw in (pid, label):
-                tok = _share_slot_token(raw)
-                if tok:
-                    tokens[(tok, pid)] = None
-        return sorted(tokens.keys(), key=lambda item: (-len(item[0]), item[0], item[1]))
+        return _share_project_tokens(self.projects)
 
     def _client_slot_tokens(self, state: Mapping[str, Any] | None = None) -> dict[str, set[str]]:
-        tokens: dict[str, set[str]] = {cid: set() for cid in self.client_ids}
-        for cid in self.client_ids:
-            meta = self.client_by_id[cid]
-            for raw in (cid, meta.get("participant"), meta.get("display"), meta.get("app"), meta.get("label")):
-                tok = _share_slot_token(raw)
-                if tok:
-                    tokens[cid].add(tok)
-        participants = getattr(self.cfg, "participants", None) if self.cfg is not None else None
-        if isinstance(participants, Mapping):
-            for key in sorted(participants):
-                p = participants[key]
-                if str(getattr(p, "kind", "") or "").strip().lower() != "strategy":
-                    continue
-                ptoks = {
-                    _share_slot_token(raw)
-                    for raw in (
-                        getattr(p, "id", "") or key,
-                        getattr(p, "target", ""),
-                        getattr(p, "display", ""),
-                        *(getattr(p, "aliases", None) or []),
-                    )
-                }
-                ptoks.discard("")
-                if not ptoks:
-                    continue
-                ptok_segments: set[str] = set()
-                for tok in ptoks:
-                    ptok_segments.update(part for part in tok.split("-") if part)
-                for cid in self.client_ids:
-                    cid_tok = _share_slot_token(cid)
-                    if (tokens[cid] & ptoks) or (cid_tok and cid_tok in ptok_segments):
-                        tokens[cid].update(ptoks)
-        if isinstance(state, Mapping):
-            projects = state.get("projects") if isinstance(state.get("projects"), Mapping) else {}
-            if isinstance(projects, Mapping):
-                for pid in self.project_ids:
-                    row = projects.get(pid)
-                    setups = row.get("setups") if isinstance(row, Mapping) else None
-                    if not isinstance(setups, Mapping):
-                        continue
-                    for cid in self.client_ids:
-                        setup = setups.get(cid)
-                        if not isinstance(setup, Mapping):
-                            continue
-                        for raw in (setup.get("participant"), setup.get("display"), setup.get("app")):
-                            tok = _share_slot_token(raw)
-                            if tok:
-                                tokens[cid].add(tok)
-        return tokens
+        return _share_client_slot_tokens(self.cfg, self.clients, self.projects, state=state)
 
     def _match_client_slot(self, part: str, client_tokens: Mapping[str, set[str]]) -> str:
-        if not part:
-            return ""
-        exact = [cid for cid, toks in client_tokens.items() if part in toks]
-        if len(exact) == 1:
-            return exact[0]
-        if len(exact) > 1:
-            return ""
-        related: list[str] = []
-        for cid, toks in client_tokens.items():
-            if any(tok and (tok.startswith(part + "-") or part.startswith(tok + "-")) for tok in toks):
-                related.append(cid)
-        if len(related) == 1:
-            return related[0]
-        if len(related) > 1:
-            return ""
-        part_segments = {seg for seg in part.split("-") if seg}
-        if not part_segments:
-            return ""
-        segment_hits: list[str] = []
-        for cid, toks in client_tokens.items():
-            for tok in toks:
-                if part_segments & {seg for seg in tok.split("-") if seg}:
-                    segment_hits.append(cid)
-                    break
-        return segment_hits[0] if len(segment_hits) == 1 else ""
+        return _share_match_client_slot(part, client_tokens)
 
     def _split_recipient_project(
         self, rec: str, project_tokens: list[tuple[str, str]]
     ) -> tuple[str, str]:
-        for token, pid in project_tokens:
-            if not token or rec == token:
-                continue
-            if rec.endswith("-" + token):
-                return pid, rec[: -(len(token) + 1)]
-            if rec.startswith(token + "-"):
-                return pid, rec[len(token) + 1 :]
-        return "", ""
+        return _share_split_recipient_project(rec, project_tokens)
 
     def _resolve_recipient_slot(
         self,
@@ -3427,73 +3636,13 @@ class StrategyWorkspaceService:
         default_project: str = "",
         state: Mapping[str, Any] | None = None,
     ) -> tuple[str, str] | None:
-        rec = _share_slot_token(recipient)
-        if not rec:
-            return None
-        project_tokens = self._project_slot_tokens()
-        client_tokens = self._client_slot_tokens(state)
-        default_pid = str(default_project or "").strip()
-        participants = getattr(self.cfg, "participants", None) if self.cfg is not None else None
-        if isinstance(participants, Mapping):
-            for key in sorted(participants):
-                p = participants[key]
-                if str(getattr(p, "kind", "") or "").strip().lower() != "strategy":
-                    continue
-                raw_tokens = [
-                    getattr(p, "id", "") or key,
-                    getattr(p, "target", ""),
-                    getattr(p, "display", ""),
-                    *(getattr(p, "aliases", None) or []),
-                ]
-                ptoks = {_share_slot_token(raw) for raw in raw_tokens}
-                ptoks.discard("")
-                if rec not in ptoks:
-                    continue
-                project_token_set = {ptok for ptok, _ in project_tokens}
-                cid = ""
-                for raw in raw_tokens:
-                    tok = _share_slot_token(raw)
-                    if not tok or tok in project_token_set:
-                        continue
-                    cid = self._match_client_slot(tok, client_tokens)
-                    if cid:
-                        break
-                if not cid:
-                    hits = [c for c, toks in client_tokens.items() if toks & ptoks]
-                    cid = hits[0] if len(hits) == 1 else ""
-                if not cid:
-                    continue
-                pid = ""
-                for raw in (
-                    getattr(p, "workspace", ""),
-                    getattr(p, "target", ""),
-                    getattr(p, "id", "") or key,
-                ):
-                    tok = _share_slot_token(raw)
-                    if not tok:
-                        continue
-                    for ptok, project_id in project_tokens:
-                        if tok == ptok or tok.endswith("-" + ptok) or tok.startswith(ptok + "-"):
-                            pid = project_id
-                            break
-                    if pid:
-                        break
-                if not pid:
-                    pid, _rest = self._split_recipient_project(rec, project_tokens)
-                if not pid and default_pid in self.project_ids:
-                    pid = default_pid
-                if pid and cid:
-                    return (pid, cid)
-        if default_pid in self.project_ids:
-            exact = [cid for cid, toks in client_tokens.items() if rec in toks]
-            if len(exact) == 1:
-                return (default_pid, exact[0])
-        pid, part = self._split_recipient_project(rec, project_tokens)
-        if pid and part:
-            cid = self._match_client_slot(part, client_tokens)
-            if cid:
-                return (pid, cid)
-        return None
+        return _share_resolve_recipient_slot(
+            self.cfg,
+            self.projects,
+            recipient,
+            default_project=default_project,
+            state=state,
+        )
 
     def _share_active_setup(
         self,
@@ -3522,12 +3671,18 @@ class StrategyWorkspaceService:
 
     def _share_canonical_sender(self, share: Mapping[str, Any]) -> str:
         sender = str(share.get("sender_role") or share.get("role") or "").strip()
+        cid = str(share.get("client") or "").strip()
         if not sender:
-            cid = str(share.get("client") or "").strip()
             meta = self.client_by_id.get(cid) if cid else None
             if meta:
                 sender = str(meta.get("participant") or cid).strip()
-        return _share_canonical_sender_role(share.get("project"), sender)
+        return _share_canonical_sender_role(
+            self.cfg,
+            self.projects,
+            share.get("project"),
+            sender,
+            client=cid,
+        )
 
     def _share_dispatch_prompt(
         self,

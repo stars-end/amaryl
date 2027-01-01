@@ -583,11 +583,13 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
       if (!text || out.includes(text)) return
       out.push(text)
     }
-    for (const client of clients) add(client.participant)
-    for (const entry of project?.authorship ?? []) add(entry.participant)
     for (const entry of overview?.participants ?? []) {
       const row = entry as unknown as Record<string, unknown>
-      add(row.participant ?? row.id ?? row.role ?? row.name)
+      add(row.role ?? row.participant ?? row.id ?? row.name)
+    }
+    if (!out.length) {
+      for (const client of clients) add(client.participant)
+      for (const entry of project?.authorship ?? []) add(entry.participant)
     }
     return out
   })()

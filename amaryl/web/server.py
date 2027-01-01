@@ -121,20 +121,23 @@ from ..async_utils import await_or_shutdown
 from .alerts import AlertStore, extract_closed_bead_ids, safe_alert_key, sync_degraded_source_alert
 from .poller import BoardPoller
 from .strategy_workspaces import (
-    SHARE_PERMANENT_VOICES,
     STRATEGY_SHARE_POSITIONS,
     StrategyWorkspaceError,
     StrategyWorkspaceService,
     WorkspaceStore,
+    _SHARE_CAPTURE_APPS,
     _StrategyEventLoopBridge,
     _share_canonical_sender_role,
+    _share_canonicalize_recipient,
     _share_clean_model,
     _share_is_canonical_role,
+    _share_project_slot_tokens,
     _share_role_slot,
     _share_slot_token,
     discover_agy_originals,
     discover_desktop_cli_originals,
     discover_opencode_sessions,
+    strategy_workspace_projects,
 )
 from .push import WebPushBridge
 from .session_events import SessionEventMonitor
@@ -932,6 +935,8 @@ def create_app(
         if not base:
             return _demo_share_deliverer if getattr(cfg, "demo", False) else None
         timeout = max(1, int(getattr(cfg, "strategy_timeout_seconds", 20) or 20))
+        projects = strategy_workspace_projects(cfg)
+        project_slot_tokens = _share_project_slot_tokens(projects)
 
         def _role_names(value: Any) -> list[str]:
             names: list[str] = []
@@ -965,25 +970,45 @@ def create_app(
             finding = str(share.get("finding") or "").strip()
             artifact_id = str(share.get("artifact_id") or "").strip()
             topic = str(share.get("topic_id") or "").strip()
-            recipients: list[str] = []
+            raw_recipients: list[str] = []
             for item in share.get("recipients") or []:
-                role = str(item or "").strip()
-                if role and role not in recipients:
-                    recipients.append(role)
+                text = str(item or "").strip()
+                if text and text not in raw_recipients:
+                    raw_recipients.append(text)
+            if not raw_recipients:
+                raise RuntimeError("share has no recipients")
+            recipients: list[str] = []
+            for raw in raw_recipients:
+                canonical = _share_canonicalize_recipient(
+                    cfg, projects, raw, default_project=project
+                )
+                if not canonical:
+                    raise RuntimeError(
+                        f"share recipient cannot be mapped to a canonical voice: {raw}"
+                    )
+                if canonical not in recipients:
+                    recipients.append(canonical)
             if not recipients:
                 raise RuntimeError("share has no recipients")
-            for recipient in recipients:
-                if not _share_is_canonical_role(recipient):
-                    raise RuntimeError(f"share recipient is not a canonical voice: {recipient}")
+            if len(recipients) > 6:
+                raise RuntimeError("share has too many recipients")
             safe_key = re.sub(r"[^A-Za-z0-9.:-]", "-", share_key)[:80] or "strategy-share"
             safe_project = re.sub(r"[^a-z0-9._-]", "-", project.lower()).strip("-") or "strategy"
             headline = (finding.splitlines()[0][:80] if finding else f"Strategy finding {project}")
             actor = str(share.get("principal") or os.environ.get("BEADS_ACTOR") or "").strip()
             role = str(share.get("sender_role") or share.get("role") or "").strip()
-            capture_role = _share_canonical_sender_role(project, role)
-            if capture_role and not _share_is_canonical_role(capture_role):
+            capture_role = _share_canonical_sender_role(
+                cfg,
+                projects,
+                project,
+                role,
+                client=share.get("client"),
+            )
+            if capture_role and not _share_is_canonical_role(capture_role, project_slot_tokens):
                 capture_role = ""
-            app = str(share.get("app") or "").strip()
+            app = str(share.get("app") or "").strip().lower()
+            if app not in _SHARE_CAPTURE_APPS:
+                app = ""
             model = _share_clean_model(share.get("model"))
             position = str(share.get("position") or "").strip().lower()
             if position not in STRATEGY_SHARE_POSITIONS:
@@ -1020,7 +1045,7 @@ def create_app(
                 if project_slot:
                     home_candidates.append(project_slot)
                 for recipient in recipients:
-                    slot = _share_role_slot(recipient)
+                    slot = _share_role_slot(recipient, project_slot_tokens)
                     if slot:
                         home_candidates.append(_share_slot_token(slot))
                 home_slots: list[str] = []
@@ -1061,8 +1086,8 @@ def create_app(
                 round_specs.append(("named", list(recipients), f"{safe_key}-round"))
             elif len(recipients) == 2:
                 round_specs.append(("pair", list(recipients), f"{safe_key}-round"))
-            elif len(recipients) == 6 and set(recipients) == set(SHARE_PERMANENT_VOICES):
-                round_specs.append(("six", list(SHARE_PERMANENT_VOICES), f"{safe_key}-round"))
+            elif len(recipients) == 6:
+                round_specs.append(("six", list(recipients), f"{safe_key}-round"))
             else:
                 for index, recipient in enumerate(recipients, start=1):
                     round_specs.append(("named", [recipient], f"{safe_key}-r{index}"))
@@ -1143,6 +1168,29 @@ def create_app(
                 raise RuntimeError("round returned no round key")
             capture_key = ""
             if position:
+                joined = False
+                if capture_role:
+                    join_argv = [
+                        *base,
+                        "join",
+                        topic_out,
+                        f"--role={capture_role}",
+                        f"--actor={actor}",
+                    ]
+                    if app:
+                        join_argv.append(f"--app={app}")
+                    join_argv.append("--json")
+                    try:
+                        jproc = subprocess.run(
+                            join_argv,
+                            capture_output=True,
+                            text=True,
+                            timeout=timeout,
+                            check=False,
+                        )
+                        joined = jproc.returncode == 0
+                    except Exception:
+                        joined = False
                 capture_argv = [
                     *base,
                     "capture",
@@ -1153,7 +1201,7 @@ def create_app(
                     f"--evidence={evidence}",
                     f"--key={safe_key}",
                 ]
-                if capture_role:
+                if capture_role and joined:
                     capture_argv.append(f"--role={capture_role}")
                 if actor:
                     capture_argv.append(f"--actor={actor}")
