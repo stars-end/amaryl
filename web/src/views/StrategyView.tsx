@@ -12,16 +12,28 @@ import {
 } from '../components/strategy/strategyReadCache'
 import {
   addStrategyShortcut,
+  cancelStrategyImport,
+  confirmStrategyImport,
+  confirmStrategyShare,
   getStrategyHandoffSnapshot,
   getStrategyOverview,
   getStrategyWorkspace,
   getStrategyWorkspaceSupport,
   isStrategySessionHandle,
+  listStrategyOriginals,
+  previewStrategyImport,
+  previewStrategyShare,
   removeStrategyShortcut,
+  replaceStrategySetup,
+  scanStrategyOriginals,
   selectStrategyProject,
   sendStrategyHandoffPrompt,
   subscribeStrategyWorkspaceSupport,
+  unlinkStrategySetup,
   type StrategyHandoffSnapshot,
+  type StrategyImportPreviewResponse,
+  type StrategyOriginal,
+  type StrategySharePreviewResponse,
   type StrategyWorkspaceSnapshot,
 } from '../api'
 import { StrategyCompanionRail } from '../components/strategy/StrategyCompanionRail'
@@ -455,6 +467,31 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
   const [shortcutNotice, setShortcutNotice] = useState('')
   const [shortcutError, setShortcutError] = useState('')
   const [focusTick, setFocusTick] = useState(0)
+  const [continueOpen, setContinueOpen] = useState(false)
+  const [continueFilter, setContinueFilter] = useState<'' | 'opencode' | 'agy'>('')
+  const [originals, setOriginals] = useState<StrategyOriginal[]>([])
+  const [originalsLoading, setOriginalsLoading] = useState(false)
+  const [originalsError, setOriginalsError] = useState('')
+  const [originalsNotice, setOriginalsNotice] = useState('')
+  const [originalsAvailable, setOriginalsAvailable] = useState(true)
+  const [originalsReason, setOriginalsReason] = useState('')
+  const [scanning, setScanning] = useState(false)
+  const [importPreview, setImportPreview] = useState<StrategyImportPreviewResponse | null>(null)
+  const [importPendingHandle, setImportPendingHandle] = useState('')
+  const [importBusy, setImportBusy] = useState(false)
+  const [importError, setImportError] = useState('')
+  const [importNotice, setImportNotice] = useState('')
+  const [originalShortcutBusy, setOriginalShortcutBusy] = useState('')
+  const [unlinkConfirm, setUnlinkConfirm] = useState('')
+  const [unlinkBusy, setUnlinkBusy] = useState(false)
+  const [replaceBusyHandle, setReplaceBusyHandle] = useState('')
+  const [shareClient, setShareClient] = useState('')
+  const [shareFinding, setShareFinding] = useState('')
+  const [shareRecipients, setShareRecipients] = useState<string[]>([])
+  const [sharePreview, setSharePreview] = useState<StrategySharePreviewResponse | null>(null)
+  const [shareBusy, setShareBusy] = useState(false)
+  const [shareError, setShareError] = useState('')
+  const [shareNotice, setShareNotice] = useState('')
 
   const agyTranscriptRef = useRef<HTMLDivElement | null>(null)
   const agyComposerRef = useRef<HTMLTextAreaElement | null>(null)
@@ -493,6 +530,24 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
   const project =
     projects.find((item) => item.id === selectedId) ?? projects.find((item) => item.selected) ?? projects[0]
   const clients = snapshot?.clients ?? []
+  const connectedClients = clients.filter((client) => Boolean(project?.setups?.[client.id]))
+  const defaultShareClient = connectedClients[0]?.id || clients[0]?.id || ''
+  const recipientOptions = (() => {
+    const out: string[] = []
+    const add = (value: unknown) => {
+      if (out.length >= 6) return
+      const text = typeof value === 'string' ? value.trim() : ''
+      if (!text || out.includes(text)) return
+      out.push(text)
+    }
+    for (const client of clients) add(client.participant)
+    for (const entry of project?.authorship ?? []) add(entry.participant)
+    for (const entry of overview?.participants ?? []) {
+      const row = entry as unknown as Record<string, unknown>
+      add(row.participant ?? row.id ?? row.role ?? row.name)
+    }
+    return out
+  })()
   const opencodeSetup = project?.setups?.['opencode']
   const agySetup = project?.setups?.['agy']
   const clientLabel = (id: string) => {
@@ -684,6 +739,32 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
     }
   }, [narrow, focusToken, focusTick])
 
+  useEffect(() => {
+    if (!continueOpen || !project?.id) return
+    let cancelled = false
+    setOriginalsLoading(true)
+    setOriginalsError('')
+    listStrategyOriginals(continueFilter, project.id)
+      .then((result) => {
+        if (cancelled) return
+        setOriginals(result.originals)
+        setOriginalsAvailable(result.available)
+        setOriginalsReason(result.reason)
+        setOriginalsNotice(result.message || '')
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return
+        setOriginals([])
+        setOriginalsError(strategyErrorMessage(err, 'Could not load existing conversations.'))
+      })
+      .finally(() => {
+        if (!cancelled) setOriginalsLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [continueOpen, continueFilter, project?.id])
+
   const switchProject = async (id: string) => {
     if (!snapshot || !id || id === project?.id) return
     setSwitching(true)
@@ -708,7 +789,261 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
   }
 
   const openExecution = () => onNavigate({ name: 'workspace', workspace: 'execution' })
-  const nextSliceNotice = (what: string) => setNotice(`${what} opens in the next slice.`)
+
+  const refreshWorkspace = async () => {
+    try {
+      const next = await getStrategyWorkspace()
+      if (!support.snapshot) setFallbackSnapshot(next)
+    } catch (err: unknown) {
+      setNotice(strategyErrorMessage(err, 'Could not refresh the strategy workspace.'))
+    }
+  }
+
+  const closeContinueModal = () => {
+    setContinueOpen(false)
+    setContinueFilter('')
+    setImportPreview(null)
+    setImportError('')
+    setUnlinkConfirm('')
+    setSharePreview(null)
+    setShareError('')
+  }
+
+  const openContinueModal = (filter: '' | 'opencode' | 'agy') => {
+    setContinueFilter(filter)
+    setOriginals([])
+    setOriginalsError('')
+    setOriginalsNotice('')
+    setOriginalsAvailable(true)
+    setOriginalsReason('')
+    setImportPreview(null)
+    setImportError('')
+    setImportNotice('')
+    setUnlinkConfirm('')
+    setSharePreview(null)
+    setShareError('')
+    setShareNotice('')
+    setContinueOpen(true)
+  }
+
+  useEffect(() => {
+    if (!continueOpen || typeof window === 'undefined') return
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        closeContinueModal()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [continueOpen])
+
+  const scanOriginals = async () => {
+    if (!project || scanning) return
+    setScanning(true)
+    setOriginalsError('')
+    setOriginalsNotice('')
+    try {
+      const result = await scanStrategyOriginals(project.id, continueFilter)
+      setOriginals(result.originals)
+      setOriginalsAvailable(result.available)
+      setOriginalsReason(result.reason)
+      setOriginalsNotice(result.message || `Found ${result.originals.length} conversation(s).`)
+      await refreshWorkspace()
+    } catch (err: unknown) {
+      setOriginalsError(strategyErrorMessage(err, 'Could not scan for existing conversations.'))
+    } finally {
+      setScanning(false)
+    }
+  }
+
+  const startImport = async (original: StrategyOriginal) => {
+    if (!snapshot || !project || importBusy) return
+    setImportBusy(true)
+    setImportPendingHandle(original.handle)
+    setImportError('')
+    setImportNotice('')
+    setImportPreview(null)
+    try {
+      const result = await previewStrategyImport({
+        original_handle: original.handle,
+        project: project.id,
+        client: original.client,
+        expected_revision: snapshot.revision,
+      })
+      if (result.mode === 'direct_resume' && result.requires_confirmation !== true) {
+        setImportNotice('Conversation connected.')
+        setNotice('Conversation connected.')
+        await refreshWorkspace()
+        setContinueOpen(false)
+        setContinueFilter('')
+      } else {
+        setImportPreview(result)
+      }
+    } catch (err: unknown) {
+      setImportError(strategyErrorMessage(err, 'Could not preview the import.'))
+    } finally {
+      setImportBusy(false)
+      setImportPendingHandle('')
+    }
+  }
+
+  const confirmImport = async () => {
+    const preview = importPreview
+    if (!snapshot || !preview || !preview.handoff_key || importBusy) return
+    setImportBusy(true)
+    setImportError('')
+    try {
+      await confirmStrategyImport({ handoff_key: preview.handoff_key, expected_revision: snapshot.revision })
+      setImportPreview(null)
+      setImportNotice('Import confirmed.')
+      setNotice('Conversation imported.')
+      await refreshWorkspace()
+    } catch (err: unknown) {
+      setImportError(strategyErrorMessage(err, 'Could not confirm the import.'))
+    } finally {
+      setImportBusy(false)
+    }
+  }
+
+  const cancelImport = async () => {
+    const preview = importPreview
+    if (!snapshot || !preview || !preview.handoff_key || importBusy) return
+    setImportBusy(true)
+    setImportError('')
+    try {
+      await cancelStrategyImport(preview.handoff_key, snapshot.revision)
+      setImportPreview(null)
+      setImportNotice('Import cancelled.')
+      await refreshWorkspace()
+    } catch (err: unknown) {
+      setImportError(strategyErrorMessage(err, 'Could not cancel the import.'))
+    } finally {
+      setImportBusy(false)
+    }
+  }
+
+  const saveOriginalShortcut = async (original: StrategyOriginal) => {
+    if (!snapshot || !project || originalShortcutBusy) return
+    setOriginalShortcutBusy(original.handle)
+    setImportError('')
+    setImportNotice('')
+    try {
+      await addStrategyShortcut({
+        project: project.id,
+        client: original.client,
+        original_handle: original.handle,
+        ...(original.title ? { title: original.title } : {}),
+        expected_revision: snapshot.revision,
+      })
+      setImportNotice('Private shortcut saved.')
+      await refreshWorkspace()
+    } catch (err: unknown) {
+      setImportError(strategyErrorMessage(err, 'Could not save the private shortcut.'))
+    } finally {
+      setOriginalShortcutBusy('')
+    }
+  }
+
+  const unlinkSetup = async (clientId: string) => {
+    if (!snapshot || !project || unlinkBusy) return
+    setUnlinkBusy(true)
+    setImportError('')
+    setImportNotice('')
+    try {
+      await unlinkStrategySetup(project.id, clientId, snapshot.revision)
+      setUnlinkConfirm('')
+      setImportNotice(`${clientLabel(clientId)} unlinked.`)
+      await refreshWorkspace()
+    } catch (err: unknown) {
+      setImportError(strategyErrorMessage(err, 'Could not unlink the conversation.'))
+    } finally {
+      setUnlinkBusy(false)
+    }
+  }
+
+  const replaceSetup = async (original: StrategyOriginal) => {
+    if (!snapshot || !project || replaceBusyHandle) return
+    const setup = project.setups?.[original.client]
+    if (!setup) return
+    setReplaceBusyHandle(original.handle)
+    setImportError('')
+    setImportNotice('')
+    try {
+      const previewHandle =
+        importPreview && importPreview.original_handle === original.handle ? importPreview.handoff_key : undefined
+      await replaceStrategySetup({
+        project: project.id,
+        client: original.client,
+        original_handle: original.handle,
+        ...(previewHandle ? { handoff_key: previewHandle } : {}),
+        confirm: true,
+        expected_revision: snapshot.revision,
+        ...(setup.session_handle ? { expected_session_handle: setup.session_handle } : {}),
+      })
+      setImportPreview(null)
+      setImportNotice('Conversation replaced.')
+      setNotice('Conversation replaced.')
+      await refreshWorkspace()
+    } catch (err: unknown) {
+      setImportError(strategyErrorMessage(err, 'Could not replace the conversation.'))
+    } finally {
+      setReplaceBusyHandle('')
+    }
+  }
+
+  const startSharePreview = async () => {
+    if (!snapshot || !project || shareBusy) return
+    const client = shareClient || defaultShareClient
+    const finding = shareFinding.trim()
+    if (!client) {
+      setShareError('Choose a conversation to share from.')
+      return
+    }
+    if (!finding) {
+      setShareError('Describe the finding to share.')
+      return
+    }
+    if (!shareRecipients.length) {
+      setShareError('Choose at least one recipient.')
+      return
+    }
+    setShareBusy(true)
+    setShareError('')
+    setShareNotice('')
+    setSharePreview(null)
+    try {
+      const result = await previewStrategyShare({
+        project: project.id,
+        client,
+        finding,
+        recipients: shareRecipients,
+        expected_revision: snapshot.revision,
+      })
+      setSharePreview(result)
+    } catch (err: unknown) {
+      setShareError(strategyErrorMessage(err, 'Could not preview the share.'))
+    } finally {
+      setShareBusy(false)
+    }
+  }
+
+  const confirmShare = async () => {
+    const preview = sharePreview
+    if (!snapshot || !preview || !preview.share_key || shareBusy) return
+    setShareBusy(true)
+    setShareError('')
+    try {
+      await confirmStrategyShare(preview.share_key, snapshot.revision)
+      setSharePreview(null)
+      setShareNotice('Finding shared once. No standing subscription was created.')
+      await refreshWorkspace()
+    } catch (err: unknown) {
+      setShareError(strategyErrorMessage(err, 'Could not confirm the share.'))
+    } finally {
+      setShareBusy(false)
+    }
+  }
 
   const persistFocus = (next: PairedFocusToken) => {
     setFocusToken(next)
@@ -877,7 +1212,12 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 p-4 text-center text-xs text-muted-foreground">
           <p className="text-sm font-medium text-foreground">No {opencodeLabel} conversation connected</p>
           <p>Connect or import {opencodeLabel} for this project to continue the paired strategy conversation.</p>
-          <button type="button" className={PAIRED_BUTTON} onClick={() => nextSliceNotice('Continue in Amaryl')}>
+          <button
+            type="button"
+            data-testid="strategy-continue-open"
+            className={PAIRED_BUTTON}
+            onClick={() => openContinueModal('')}
+          >
             Continue in Amaryl
           </button>
         </div>
@@ -1191,7 +1531,12 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
               </button>
             </div>
           ) : null}
-          <button type="button" className={PAIRED_BUTTON} onClick={() => nextSliceNotice('Import existing session')}>
+          <button
+            type="button"
+            data-testid="strategy-import-open"
+            className={PAIRED_BUTTON}
+            onClick={() => openContinueModal('')}
+          >
             Import existing session
           </button>
         </div>
@@ -1275,15 +1620,17 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
               <div className="flex flex-wrap gap-1 pt-1">
                 <button
                   type="button"
+                  data-testid="strategy-new-opencode"
                   className={PAIRED_BUTTON}
-                  onClick={() => nextSliceNotice(`+ New ${opencodeLabel}`)}
+                  onClick={() => openContinueModal('opencode')}
                 >
                   + New {opencodeLabel}
                 </button>
                 <button
                   type="button"
+                  data-testid="strategy-new-agy"
                   className={PAIRED_BUTTON}
-                  onClick={() => nextSliceNotice(`+ New ${agyLabel}`)}
+                  onClick={() => openContinueModal('agy')}
                 >
                   + New {agyLabel}
                 </button>
@@ -1378,6 +1725,417 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
           />
         </div>
       </div>
+
+      {continueOpen ? (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+          onClick={(event) => {
+            if (event.target === event.currentTarget) closeContinueModal()
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Continue in Amaryl"
+            data-testid="strategy-continue-modal"
+            className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-lg border border-border bg-card text-foreground shadow-lg"
+          >
+            <header className="flex shrink-0 items-center justify-between gap-2 border-b border-border px-4 py-2">
+              <h2 className="text-[13px] font-semibold tracking-tight text-foreground">Continue in Amaryl</h2>
+              <button
+                type="button"
+                data-testid="strategy-continue-close"
+                aria-label="Close"
+                className={PAIRED_BUTTON}
+                onClick={closeContinueModal}
+              >
+                Close
+              </button>
+            </header>
+            <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-[11px] text-muted-foreground">
+                  {continueFilter
+                    ? `Start a new conversation in ${clientLabel(continueFilter)}, then use Scan to find it here. Nothing is created for you.`
+                    : 'Choose an existing conversation to continue in Amaryl, or scan for conversations started in the native app.'}
+                </p>
+                <button
+                  type="button"
+                  data-testid="strategy-originals-scan"
+                  className={PAIRED_BUTTON}
+                  disabled={scanning || !project || !snapshot}
+                  onClick={() => void scanOriginals()}
+                >
+                  {scanning ? 'Scanning…' : 'Scan'}
+                </button>
+              </div>
+              {importError ? (
+                <div role="alert" data-testid="strategy-continue-error" className="text-[11px] text-foreground">
+                  {importError}
+                </div>
+              ) : null}
+              {importNotice ? (
+                <p role="status" data-testid="strategy-continue-notice" className="text-[11px] text-foreground">
+                  {importNotice}
+                </p>
+              ) : null}
+              {originalsLoading ? (
+                <p role="status" className="text-[11px] text-muted-foreground">
+                  Loading conversations…
+                </p>
+              ) : null}
+              {originalsError ? (
+                <div role="alert" data-testid="strategy-originals-error" className="text-[11px] text-foreground">
+                  {originalsError}
+                </div>
+              ) : null}
+              {originalsNotice ? (
+                <p role="status" className="text-[11px] text-muted-foreground">
+                  {originalsNotice}
+                </p>
+              ) : null}
+              {originalsAvailable === false ? (
+                <p role="status" className="text-[11px] text-muted-foreground">
+                  {originalsReason || 'Existing conversations are unavailable right now.'}
+                </p>
+              ) : null}
+              {!originalsLoading && originalsAvailable !== false && originals.length === 0 ? (
+                <p className="text-[11px] text-muted-foreground">No existing conversations found.</p>
+              ) : null}
+              {originals.length ? (
+                <ul className="flex flex-col gap-2">
+                  {originals.map((original) => {
+                    const setup = project?.setups?.[original.client]
+                    const canImport = original.verified && original.eligible
+                    const canShortcut = original.verified && original.client === 'agy' && !original.eligible
+                    const reason =
+                      original.reason ||
+                      (original.verified
+                        ? 'This conversation cannot be continued in Amaryl.'
+                        : 'This conversation could not be verified, so it cannot be continued in Amaryl.')
+                    return (
+                      <li
+                        key={original.handle}
+                        data-testid="strategy-original"
+                        data-original-handle={original.handle}
+                        className="flex flex-col gap-1 rounded-md border border-border bg-background p-2"
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-medium text-foreground">
+                            {original.title || 'Untitled conversation'}
+                          </span>
+                          <span className="text-[11px] text-muted-foreground">
+                            {clientLabel(original.client) || original.client}
+                          </span>
+                          <span className="text-[11px] text-muted-foreground">{original.app || 'unknown app'}</span>
+                          <span className="text-[11px] text-muted-foreground">{original.host || 'unknown host'}</span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+                          <span data-verified={original.verified ? 'true' : 'false'}>
+                            Verified: {original.verified ? 'yes' : 'no'}
+                          </span>
+                          <span data-eligible={original.eligible ? 'true' : 'false'}>
+                            Eligible: {original.eligible ? 'yes' : 'no'}
+                          </span>
+                          <span className="break-all">Handle: {original.handle}</span>
+                        </div>
+                        {!canImport ? (
+                          <p role="status" className="text-[11px] text-muted-foreground">
+                            {reason}
+                          </p>
+                        ) : null}
+                        {canImport || canShortcut ? (
+                          <div className="flex flex-wrap items-center gap-2">
+                            {canImport ? (
+                              <button
+                                type="button"
+                                data-testid="strategy-original-import"
+                                className={PAIRED_BUTTON}
+                                disabled={importBusy || !snapshot}
+                                onClick={() => void startImport(original)}
+                              >
+                                {importBusy && importPendingHandle === original.handle ? 'Loading…' : 'Import'}
+                              </button>
+                            ) : null}
+                            {canImport && setup ? (
+                              <button
+                                type="button"
+                                data-testid="strategy-original-replace"
+                                className={PAIRED_BUTTON}
+                                disabled={Boolean(replaceBusyHandle) || !snapshot}
+                                onClick={() => void replaceSetup(original)}
+                              >
+                                {replaceBusyHandle === original.handle ? 'Replacing…' : 'Replace conversation'}
+                              </button>
+                            ) : null}
+                            {canShortcut ? (
+                              <button
+                                type="button"
+                                data-testid="strategy-original-shortcut"
+                                className={PAIRED_BUTTON}
+                                disabled={Boolean(originalShortcutBusy) || !snapshot}
+                                onClick={() => void saveOriginalShortcut(original)}
+                              >
+                                {originalShortcutBusy === original.handle ? 'Saving…' : 'Save private shortcut'}
+                              </button>
+                            ) : null}
+                          </div>
+                        ) : null}
+                        {canShortcut ? (
+                          <p className="text-[11px] text-muted-foreground">
+                            Shortcut only: it opens the original conversation in the native app and does not import or
+                            migrate it.
+                          </p>
+                        ) : null}
+                      </li>
+                    )
+                  })}
+                </ul>
+              ) : null}
+
+              {importPreview ? (
+                <div
+                  data-testid="strategy-import-preview"
+                  className="flex flex-col gap-1 rounded-md border border-border bg-background p-2"
+                >
+                  <p className="font-medium text-foreground">Import preview</p>
+                  <p className="break-words text-[11px] text-muted-foreground">
+                    Source: {sourceSummary(importPreview.source ?? {}).join(' · ') || 'not reported'}
+                  </p>
+                  <p className="break-words text-[11px] text-muted-foreground">
+                    Coverage: {coverageSummary(importPreview.coverage ?? {}).join(' · ') || 'not reported'}
+                  </p>
+                  <div className="text-[11px] text-muted-foreground">
+                    <p>Omissions: {(importPreview.omissions ?? []).length ? '' : 'none'}</p>
+                    {(importPreview.omissions ?? []).length ? (
+                      <ul className="list-disc pl-4">
+                        {(importPreview.omissions ?? []).map((item, index) => (
+                          <li key={`preview-omission-${index}`} className="break-words">
+                            {item}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : null}
+                  </div>
+                  {importPreview.no_sync_notice ? (
+                    <p className="break-words text-[11px] text-muted-foreground">{importPreview.no_sync_notice}</p>
+                  ) : null}
+                  <p className="text-[11px] text-foreground">
+                    Nothing is saved until you confirm. Confirming imports this conversation once.
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      data-testid="strategy-import-confirm"
+                      className={PAIRED_BUTTON}
+                      disabled={importBusy || !snapshot || !importPreview.handoff_key}
+                      onClick={() => void confirmImport()}
+                    >
+                      {importBusy ? 'Confirming…' : 'Confirm import'}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="strategy-import-cancel"
+                      className={PAIRED_BUTTON}
+                      disabled={importBusy || !snapshot || !importPreview.handoff_key}
+                      onClick={() => void cancelImport()}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+
+              {connectedClients.length ? (
+                <section className="flex flex-col gap-1.5">
+                  <h3 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                    Connected conversations
+                  </h3>
+                  {connectedClients.map((client) => {
+                    const setup = project?.setups?.[client.id]
+                    if (!setup) return null
+                    const confirming = unlinkConfirm === client.id
+                    return (
+                      <div
+                        key={client.id}
+                        data-testid="strategy-connected-setup"
+                        data-client={client.id}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-background p-2"
+                      >
+                        <div className="min-w-0">
+                          <p className="truncate font-medium text-foreground">
+                            {setup.display || setup.title || client.label}
+                          </p>
+                          <p className="text-[11px] text-muted-foreground">
+                            {client.label || client.id} · {setup.mode || 'connected'}
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          {confirming ? (
+                            <>
+                              <span className="text-[11px] text-foreground">Unlink this conversation?</span>
+                              <button
+                                type="button"
+                                data-testid="strategy-unlink-confirm"
+                                className={PAIRED_BUTTON}
+                                disabled={unlinkBusy || !snapshot}
+                                onClick={() => void unlinkSetup(client.id)}
+                              >
+                                {unlinkBusy ? 'Unlinking…' : 'Confirm unlink'}
+                              </button>
+                              <button
+                                type="button"
+                                className={PAIRED_BUTTON}
+                                disabled={unlinkBusy}
+                                onClick={() => setUnlinkConfirm('')}
+                              >
+                                Cancel
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              data-testid="strategy-unlink"
+                              className={PAIRED_BUTTON}
+                              disabled={unlinkBusy || !snapshot}
+                              onClick={() => setUnlinkConfirm(client.id)}
+                            >
+                              Unlink
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )
+                  })}
+                </section>
+              ) : null}
+
+              {clients.length ? (
+                <section className="flex flex-col gap-1.5">
+                  <h3 className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+                    Share this finding
+                  </h3>
+                  {clients.length > 1 ? (
+                    <select
+                      aria-label="Share from"
+                      value={shareClient || defaultShareClient}
+                      onChange={(event) => {
+                        setShareClient(event.target.value)
+                        setSharePreview(null)
+                      }}
+                      className="min-h-8 w-fit cursor-pointer rounded-md border border-border bg-background px-2 text-[11px] text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                    >
+                      {clients.map((client) => (
+                        <option key={client.id} value={client.id}>
+                          {client.label || client.id}
+                        </option>
+                      ))}
+                    </select>
+                  ) : null}
+                  <textarea
+                    aria-label="Finding"
+                    data-testid="strategy-share-finding"
+                    rows={2}
+                    value={shareFinding}
+                    onChange={(event) => {
+                      setShareFinding(event.target.value)
+                      setSharePreview(null)
+                    }}
+                    placeholder="Describe the finding to share"
+                    className="min-h-16 w-full resize-y rounded-md border border-border bg-background px-2 py-1.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  />
+                  <div className="flex flex-wrap gap-2">
+                    {recipientOptions.map((role) => (
+                      <label key={role} className="flex items-center gap-1 text-[11px] text-foreground">
+                        <input
+                          type="checkbox"
+                          checked={shareRecipients.includes(role)}
+                          onChange={(event) => {
+                            setSharePreview(null)
+                            setShareRecipients((prev) =>
+                              event.target.checked
+                                ? prev.includes(role)
+                                  ? prev
+                                  : [...prev, role]
+                                : prev.filter((item) => item !== role),
+                            )
+                          }}
+                        />
+                        <span>{role}</span>
+                      </label>
+                    ))}
+                  </div>
+                  {recipientOptions.length === 0 ? (
+                    <p className="text-[11px] text-muted-foreground">No recipients are available for this project.</p>
+                  ) : null}
+                  {shareError ? (
+                    <div role="alert" data-testid="strategy-share-error" className="text-[11px] text-foreground">
+                      {shareError}
+                    </div>
+                  ) : null}
+                  {shareNotice ? (
+                    <p role="status" data-testid="strategy-share-notice" className="text-[11px] text-foreground">
+                      {shareNotice}
+                    </p>
+                  ) : null}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      data-testid="strategy-share-preview"
+                      className={PAIRED_BUTTON}
+                      disabled={shareBusy || !snapshot || !shareFinding.trim() || shareRecipients.length === 0}
+                      onClick={() => void startSharePreview()}
+                    >
+                      {shareBusy && !sharePreview ? 'Loading…' : 'Preview share'}
+                    </button>
+                  </div>
+                  {sharePreview ? (
+                    <div
+                      data-testid="strategy-share-consent"
+                      className="flex flex-col gap-1 rounded-md border border-border bg-background p-2 text-[11px]"
+                    >
+                      <p className="font-medium text-foreground">Share consent preview</p>
+                      <p className="break-words text-muted-foreground">
+                        Recipients: {(sharePreview.recipients ?? shareRecipients).join(', ') || 'none'}
+                      </p>
+                      <p className="break-words text-muted-foreground">
+                        Finding: {sharePreview.finding || shareFinding}
+                      </p>
+                      {sharePreview.message ? (
+                        <p className="break-words text-muted-foreground">{sharePreview.message}</p>
+                      ) : null}
+                      <p className="text-muted-foreground">
+                        Consent required: {sharePreview.consent_required === false ? 'no' : 'yes'}
+                      </p>
+                      <p className="text-muted-foreground">One-time share only; no standing subscription is created.</p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          data-testid="strategy-share-confirm"
+                          className={PAIRED_BUTTON}
+                          disabled={shareBusy || !snapshot || !sharePreview.share_key}
+                          onClick={() => void confirmShare()}
+                        >
+                          {shareBusy ? 'Sharing…' : 'Confirm share'}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="strategy-share-cancel"
+                          className={PAIRED_BUTTON}
+                          disabled={shareBusy}
+                          onClick={() => setSharePreview(null)}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
+                </section>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       <div hidden aria-hidden="true">
         {overviewState === 'error' ? (
