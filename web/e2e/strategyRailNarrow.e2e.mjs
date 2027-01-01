@@ -22,7 +22,9 @@
  *      with no Imported/Coverage/Source/omissions/no-sync metadata;
  *   7. desktop project pills replace the select and switch projects in one click;
  *   8. the phone header drops the duplicate brand prefix and stays compact;
- *   9. 1440x900 keeps the desktop rail visible, expanded and full height.
+ *   9. 1440x900 keeps the desktop rail visible, expanded and full height;
+ *   10. unsupported servers and workspace errors show an honest unavailable body
+ *      (no stuck loading placeholder) with Open Execution still reachable.
  */
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync } from 'node:fs'
@@ -357,11 +359,16 @@ async function newPage(width, height, tag, options = {}) {
         releaseStrategy = resolve
       })
     : null
-  await page.route(/\/api\/workspaces(\?.*)?$/, (route) =>
-    route.fulfill({
-      json: { ...WORKSPACES_PAYLOAD, strategy_sessions: options.holdStrategy ? null : snapshotFor(selectedId) },
-    }),
-  )
+  await page.route(/\/api\/workspaces(\?.*)?$/, (route) => {
+    const payload = { ...WORKSPACES_PAYLOAD }
+    if (options.unsupported) {
+      delete payload.strategy_sessions
+    } else {
+      payload.strategy_sessions =
+        options.holdStrategy || options.strategyError ? null : snapshotFor(selectedId)
+    }
+    route.fulfill({ json: payload })
+  })
   await page.route(/\/api\/strategy\/workspaces\/select(\?.*)?$/, async (route) => {
     let body = {}
     try {
@@ -376,6 +383,10 @@ async function newPage(width, height, tag, options = {}) {
   })
   await page.route(/\/api\/strategy\/workspaces(\?.*)?$/, async (route) => {
     if (strategyGate) await strategyGate
+    if (options.strategyError) {
+      await route.fulfill({ status: 500, json: { detail: 'Strategy workspace unavailable in fixture' } })
+      return
+    }
     await route.fulfill({ json: snapshotFor(selectedId) })
   })
   await page.route(/\/api\/auth\/challenge(\?.*)?$/, (route) =>
@@ -738,6 +749,97 @@ try {
   )
   if (loading.errors.length) fail('loading: browser errors:\n  ' + loading.errors.slice(0, 8).join('\n  '))
   else log('loading: zero browser console or page errors')
+
+  // 5b. Unsupported server: honest unavailable body, no stuck loading placeholder.
+  const unsupported = await newPage(390, 844, 'unsupported', { unsupported: true })
+  await unsupported.page.goto(baseUrl + '/?e2e=rail-' + ++loads + '#/w/strategy')
+  const unsupportedVisible = await unsupported.page
+    .locator('[data-testid="strategy-view"]')
+    .waitFor({ state: 'visible', timeout: 15000 })
+    .then(() => true)
+    .catch(() => false)
+  if (!unsupportedVisible) fail('unsupported: paired strategy view did not render')
+  await unsupported.page
+    .locator('[data-testid="strategy-workspace-unavailable"]')
+    .waitFor({ state: 'visible', timeout: 10000 })
+    .catch(() => {})
+  await settle(unsupported.page)
+  const unsupportedFacts = await unsupported.page.evaluate(() => {
+    const body = document.querySelector('[data-testid="strategy-workspace-unavailable"]')
+    const openExecution = [...document.querySelectorAll('button')].find(
+      (b) => (b.textContent || '').trim() === 'Open Execution',
+    )
+    return {
+      loading: Boolean(document.querySelector('[data-testid="strategy-workspace-loading"]')),
+      loadingBanner: (document.body.innerText || '').includes('Loading strategy workspace'),
+      unavailable: Boolean(body && body.getClientRects().length > 0),
+      role: body ? body.getAttribute('role') : null,
+      copy: (body?.innerText || '').replace(/\s+/g, ' ').trim(),
+      openExecution: Boolean(openExecution && !openExecution.disabled),
+      allText: (document.querySelector('[data-testid="strategy-view"]')?.innerText || '').replace(/\s+/g, ' ').trim(),
+    }
+  })
+  check(
+    'unsupported: no stuck loading placeholder or loading banner',
+    !unsupportedFacts.loading && !unsupportedFacts.loadingBanner,
+    JSON.stringify(unsupportedFacts),
+  )
+  check(
+    'unsupported: honest unavailable body with Open Execution reachable',
+    unsupportedFacts.unavailable &&
+      unsupportedFacts.role === 'status' &&
+      /unavailable/i.test(unsupportedFacts.copy) &&
+      !/will appear once the workspace loads/.test(unsupportedFacts.allText) &&
+      unsupportedFacts.openExecution,
+    JSON.stringify(unsupportedFacts),
+  )
+  if (unsupported.errors.length) fail('unsupported: browser errors:\n  ' + unsupported.errors.slice(0, 8).join('\n  '))
+  else log('unsupported: zero browser console or page errors')
+
+  // 5c. Workspace request failure: honest error body, no stuck loading placeholder.
+  const errored = await newPage(390, 844, 'workspace-error', { strategyError: true })
+  await errored.page.goto(baseUrl + '/?e2e=rail-' + ++loads + '#/w/strategy')
+  const erroredVisible = await errored.page
+    .locator('[data-testid="strategy-view"]')
+    .waitFor({ state: 'visible', timeout: 15000 })
+    .then(() => true)
+    .catch(() => false)
+  if (!erroredVisible) fail('workspace-error: paired strategy view did not render')
+  await errored.page
+    .locator('[data-testid="strategy-workspace-unavailable"]')
+    .waitFor({ state: 'visible', timeout: 10000 })
+    .catch(() => {})
+  await settle(errored.page)
+  const erroredFacts = await errored.page.evaluate(() => {
+    const body = document.querySelector('[data-testid="strategy-workspace-unavailable"]')
+    const openExecution = [...document.querySelectorAll('button')].find(
+      (b) => (b.textContent || '').trim() === 'Open Execution',
+    )
+    return {
+      loading: Boolean(document.querySelector('[data-testid="strategy-workspace-loading"]')),
+      loadingBanner: (document.body.innerText || '').includes('Loading strategy workspace'),
+      unavailable: Boolean(body && body.getClientRects().length > 0),
+      role: body ? body.getAttribute('role') : null,
+      copy: (body?.innerText || '').replace(/\s+/g, ' ').trim(),
+      openExecution: Boolean(openExecution && !openExecution.disabled),
+      allText: (document.querySelector('[data-testid="strategy-view"]')?.innerText || '').replace(/\s+/g, ' ').trim(),
+    }
+  })
+  check(
+    'workspace-error: no stuck loading placeholder or loading banner',
+    !erroredFacts.loading && !erroredFacts.loadingBanner,
+    JSON.stringify(erroredFacts),
+  )
+  check(
+    'workspace-error: honest error body with Open Execution reachable',
+    erroredFacts.unavailable &&
+      erroredFacts.role === 'alert' &&
+      /could not be loaded/i.test(erroredFacts.copy) &&
+      !/will appear once the workspace loads/.test(erroredFacts.allText) &&
+      erroredFacts.openExecution,
+    JSON.stringify(erroredFacts),
+  )
+  log('workspace-error: rendered honest error state (expected fixture 500)')
 
   // 6. Empty clients list: fallback labels, never raw ids.
   const emptyClients = await newPage(1440, 900, 'empty-clients', { snapshot: strategySnapshot(PROJECT_ONE, []) })

@@ -451,6 +451,7 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
         : 'loading'
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const workspaceLoading = !error && (!support.checked || (support.supported && !snapshot))
   const [switching, setSwitching] = useState(false)
   const [viewportWidth, setViewportWidth] = useState(initialViewportWidth)
   const narrow = viewportWidth < 1024
@@ -1266,7 +1267,7 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
             type="button"
             data-testid="strategy-continue-open"
             className={PAIRED_BUTTON}
-            onClick={() => openContinueModal('')}
+            onClick={() => openContinueModal('opencode')}
           >
             Continue in Amaryl
           </button>
@@ -1690,7 +1691,7 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
           <p className="text-muted-foreground">This server does not provide paired strategy workspaces.</p>
         </div>
       ) : null}
-      {!support.checked || (support.supported && !snapshot && !error) ? (
+      {workspaceLoading ? (
         <div role="status" className="shrink-0 border-b border-border bg-card px-4 py-2 text-[11px] text-muted-foreground">
           Loading strategy workspace…
         </div>
@@ -1833,7 +1834,7 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
           </div>
         ) : null}
       </div>
-      ) : (
+      ) : workspaceLoading ? (
         <div
           data-testid="strategy-workspace-loading"
           role="status"
@@ -1841,6 +1842,29 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
         >
           <p className="text-sm font-medium text-foreground">Preparing the strategy workspace…</p>
           <p>Projects and paired conversations will appear once the workspace loads.</p>
+        </div>
+      ) : (
+        <div
+          data-testid="strategy-workspace-unavailable"
+          role={error ? 'alert' : 'status'}
+          className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-xs text-muted-foreground"
+        >
+          <p className="text-sm font-medium text-foreground">
+            {error ? 'The strategy workspace could not be loaded.' : 'Strategy workspaces are unavailable.'}
+          </p>
+          <p>
+            {error
+              ? 'The server did not return the paired workspace. Open Execution to keep working, or reload to try again.'
+              : 'This server does not provide paired strategy workspaces. Open Execution to keep working.'}
+          </p>
+          <button
+            type="button"
+            data-testid="strategy-unavailable-open-execution"
+            className={PAIRED_BUTTON}
+            onClick={openExecution}
+          >
+            Open Execution
+          </button>
         </div>
       )}
 
