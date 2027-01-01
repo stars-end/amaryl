@@ -859,7 +859,7 @@ async function scenarioNativeOnlyShortcut({ context, state }) {
   await page.waitForSelector('[data-testid="strategy-agy-fallback"]', { state: "visible", timeout: 15000 });
   const fallback = await textOf(page, "strategy-agy-fallback");
   assert(
-    fallback.includes("This conversation can only be opened in Companion Client."),
+    fallback.includes("This conversation can only be opened in Analyst Two · Companion Client."),
     "native-only heading: " + fallback
   );
   assert(fallback.includes("Native-only conversation"), "native-only reason: " + fallback);
@@ -1047,7 +1047,7 @@ async function scenarioAdHocThread({ context, state }) {
   if (narrow) await selectPane(page, "opencode");
   const opencodePaneText = await textOf(page, "strategy-opencode-pane");
   assert(
-    opencodePaneText.includes("No Desktop Client conversation connected"),
+    opencodePaneText.includes("No Analyst One · Desktop Client conversation connected"),
     "unlinked pane shows connect prompt: " + opencodePaneText
   );
   assert(!opencodePaneText.includes("Outline the Alpha architecture."), "unlinked pane drops old transcript");
