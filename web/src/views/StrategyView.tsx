@@ -340,6 +340,15 @@ const PAIRED_BUTTON =
   'min-h-8 cursor-pointer rounded-md border border-border bg-background px-2.5 text-[11px] font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50'
 const PAIRED_BUTTON_ACTIVE =
   'min-h-8 cursor-pointer rounded-md border border-border bg-accent px-2.5 text-[11px] font-medium text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring'
+const PAIRED_BUTTON_COMPACT =
+  'min-h-7 cursor-pointer rounded-md border border-border bg-background px-2 text-[11px] font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50'
+const PAIRED_BUTTON_COMPACT_ACTIVE =
+  'min-h-7 cursor-pointer rounded-md border border-border bg-accent px-2 text-[11px] font-medium text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50'
+const PAIRED_PILL =
+  'min-h-8 shrink-0 cursor-pointer rounded-full border border-border bg-background px-3 text-[11px] font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50'
+const PAIRED_PILL_ACTIVE =
+  'min-h-8 shrink-0 cursor-pointer rounded-full border border-border bg-accent px-3 text-[11px] font-medium text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50'
+const CLIENT_LABEL_FALLBACK: Record<string, string> = { opencode: 'OpenCode', agy: 'Antigravity' }
 
 const PAIRED_FOCUS_TOKENS = ['pair', 'opencode', 'agy', 'shared'] as const
 type PairedFocusToken = (typeof PAIRED_FOCUS_TOKENS)[number]
@@ -563,10 +572,21 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
   const agySetup = project?.setups?.['agy']
   const clientLabel = (id: string) => {
     const client = clients.find((item) => item.id === id)
-    return client?.label || client?.display || client?.participant || id
+    const label = (client?.label || '').trim()
+    const display = (client?.display || '').trim()
+    return label || display || CLIENT_LABEL_FALLBACK[id] || id
+  }
+  const clientIdentity = (id: string) => {
+    const client = clients.find((item) => item.id === id)
+    const label = (client?.label || '').trim()
+    const display = (client?.display || '').trim()
+    if (display && label && display !== label) return `${display} · ${label}`
+    return display || label || CLIENT_LABEL_FALLBACK[id] || id
   }
   const agyLabel = clientLabel('agy')
   const opencodeLabel = clientLabel('opencode')
+  const agyIdentity = clientIdentity('agy')
+  const opencodeIdentity = clientIdentity('opencode')
   const agyHandoffKey = agySetup?.handoff_key ?? ''
   const agyNativeOnly = Boolean(agySetup && (agySetup.native_only || agySetup.mode === 'native_only'))
   const agyHasFallback = !agySetup || agyNativeOnly || !agyHandoffKey
@@ -1216,18 +1236,32 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
       data-testid="strategy-opencode-pane"
       className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-lg border border-border focus-visible:outline-none"
     >
+      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-card px-3 py-2">
+        <div className="min-w-0">
+          <h2 className="truncate text-[12px] font-semibold tracking-tight text-foreground">{opencodeIdentity}</h2>
+          {opencodeSetup?.title ? (
+            <p className="truncate text-[11px] text-muted-foreground">{opencodeSetup.title}</p>
+          ) : null}
+        </div>
+        {opencodeSetup?.mode ? (
+          <span className="shrink-0 text-[11px] text-muted-foreground">Mode: {opencodeSetup.mode}</span>
+        ) : null}
+      </header>
       {opencodeReady ? (
         <OpenCodeSessionPane
           sessionId={opencodeHandle}
           server=""
-          label={opencodeSetup?.title || clientLabel('opencode')}
-          targetName={opencodeSetup?.title || clientLabel('opencode')}
+          label={opencodeSetup?.title || opencodeIdentity}
+          targetName={opencodeSetup?.title || opencodeIdentity}
           active={true}
         />
       ) : (
-        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 p-4 text-center text-xs text-muted-foreground">
-          <p className="text-sm font-medium text-foreground">No {opencodeLabel} conversation connected</p>
-          <p>Connect or import {opencodeLabel} for this project to continue the paired strategy conversation.</p>
+        <div
+          data-testid="strategy-opencode-empty"
+          className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 p-4 text-center text-xs text-muted-foreground"
+        >
+          <p className="text-sm font-medium text-foreground">No {opencodeIdentity} conversation connected</p>
+          <p>Connect or import {opencodeIdentity} for this project to continue the paired strategy conversation.</p>
           <button
             type="button"
             data-testid="strategy-continue-open"
@@ -1254,6 +1288,10 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
       ? activeAgySnapshot.omissions
       : agySetup?.omissions ?? []
   const agyNoSyncNotice = activeAgySnapshot?.no_sync_notice || agySetup?.no_sync_notice || ''
+  const agySetupConnected = Boolean(
+    agySetup && (agySetup.mode || agySetup.handoff_key || agySetup.imported || agySetup.session_handle),
+  )
+  const agyShowMetadata = Boolean(activeAgySnapshot || agySetupConnected)
   const agySourceParts = sourceSummary(agyAttributionSource)
   const agyCoverageParts = coverageSummary(agyAttributionCoverage)
   const agyImported = activeAgySnapshot ? activeAgySnapshot.imported : Boolean(agySetup?.imported)
@@ -1277,9 +1315,9 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
     >
       <header className="flex shrink-0 items-center justify-between gap-2 border-b border-border bg-card px-3 py-2">
         <div className="min-w-0">
-          <h2 className="truncate text-[12px] font-semibold tracking-tight text-foreground">{agyLabel}</h2>
-          {agySetup?.display || agySetup?.title ? (
-            <p className="truncate text-[11px] text-muted-foreground">{agySetup?.display || agySetup?.title}</p>
+          <h2 className="truncate text-[12px] font-semibold tracking-tight text-foreground">{agyIdentity}</h2>
+          {agySetup?.title ? (
+            <p className="truncate text-[11px] text-muted-foreground">{agySetup.title}</p>
           ) : null}
         </div>
         {agySetup?.mode ? (
@@ -1287,71 +1325,84 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
         ) : null}
       </header>
       {agyHasFallback ? (
-        <div data-testid="strategy-agy-fallback" className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-3 text-xs">
-          {agySetup && agyOriginalHandle ? (
-            <>
-              <p className="font-medium text-foreground">This conversation can only be opened in {agyLabel}.</p>
-              {agySetup.reason ? <p className="text-[11px] text-muted-foreground">{agySetup.reason}</p> : null}
-              <p className="text-[11px] text-muted-foreground">
-                Save a private shortcut to reopen the original conversation in {agyLabel} without importing or faking a
-                resume here.
-              </p>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  data-testid="strategy-agy-save-shortcut"
-                  className={PAIRED_BUTTON}
-                  disabled={shortcutSaving || !snapshot}
-                  onClick={() => void saveAgyShortcut()}
-                >
-                  {shortcutSaving ? 'Saving…' : 'Save private shortcut'}
-                </button>
-                {shortcutNotice ? (
-                  <span role="status" className="text-[11px] text-foreground">
-                    {shortcutNotice}
-                  </span>
+        agySetup && (agyOriginalHandle || agyNativeOnly) ? (
+          <div data-testid="strategy-agy-fallback" className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-3 text-xs">
+            {agyOriginalHandle ? (
+              <>
+                <p className="font-medium text-foreground">This conversation can only be opened in {agyIdentity}.</p>
+                {agySetup.reason ? <p className="text-[11px] text-muted-foreground">{agySetup.reason}</p> : null}
+                <p className="text-[11px] text-muted-foreground">
+                  Save a private shortcut to reopen the original conversation in {agyIdentity} without importing or faking a
+                  resume here.
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="strategy-agy-save-shortcut"
+                    className={PAIRED_BUTTON}
+                    disabled={shortcutSaving || !snapshot}
+                    onClick={() => void saveAgyShortcut()}
+                  >
+                    {shortcutSaving ? 'Saving…' : 'Save private shortcut'}
+                  </button>
+                  {shortcutNotice ? (
+                    <span role="status" className="text-[11px] text-foreground">
+                      {shortcutNotice}
+                    </span>
+                  ) : null}
+                  {shortcutError ? (
+                    <span role="alert" className="text-[11px] text-foreground">
+                      {shortcutError}
+                    </span>
+                  ) : null}
+                </div>
+              </>
+            ) : (
+              <>
+                <p className="font-medium text-foreground">This conversation can only be opened in {agyIdentity}.</p>
+                {agySetup?.reason ? <p className="text-[11px] text-muted-foreground">{agySetup.reason}</p> : null}
+                <p className="text-[11px] text-muted-foreground">
+                  Native-only conversations cannot be resumed or messaged from this workspace.
+                </p>
+              </>
+            )}
+            {agyShowMetadata ? (
+              <div className="flex flex-col gap-0.5 text-[11px] text-muted-foreground">
+                <p>Imported: {agySetup?.imported ? 'Yes' : 'No'}</p>
+                {agySourceParts.length ? <p className="break-words">Source: {agySourceParts.join(' · ')}</p> : null}
+                <p className="break-words">
+                  Coverage: {agyCoverageParts.length ? agyCoverageParts.join(' · ') : 'not reported'}
+                </p>
+                {agyAttributionOmissions.length ? (
+                  <ul className="list-disc pl-4">
+                    {agyAttributionOmissions.map((item, index) => (
+                      <li key={`fallback-omission-${index}`} className="break-words">
+                        {item}
+                      </li>
+                    ))}
+                  </ul>
                 ) : null}
-                {shortcutError ? (
-                  <span role="alert" className="text-[11px] text-foreground">
-                    {shortcutError}
-                  </span>
-                ) : null}
+                {agyNoSyncNotice ? <p className="text-[11px] text-muted-foreground">{agyNoSyncNotice}</p> : null}
               </div>
-            </>
-          ) : agyNativeOnly ? (
-            <>
-              <p className="font-medium text-foreground">This conversation can only be opened in {agyLabel}.</p>
-              {agySetup?.reason ? <p className="text-[11px] text-muted-foreground">{agySetup.reason}</p> : null}
-              <p className="text-[11px] text-muted-foreground">
-                Native-only conversations cannot be resumed or messaged from this workspace.
-              </p>
-            </>
-          ) : (
-            <>
-              <p className="font-medium text-foreground">No {agyLabel} conversation connected</p>
-              <p className="text-[11px] text-muted-foreground">
-                Connect or import an {agyLabel} conversation for this project to continue it in the paired workspace.
-              </p>
-            </>
-          )}
-          <div className="flex flex-col gap-0.5 text-[11px] text-muted-foreground">
-            <p>Imported: {agySetup?.imported ? 'Yes' : 'No'}</p>
-            {agySourceParts.length ? <p className="break-words">Source: {agySourceParts.join(' · ')}</p> : null}
-            <p className="break-words">
-              Coverage: {agyCoverageParts.length ? agyCoverageParts.join(' · ') : 'not reported'}
-            </p>
-            {agyAttributionOmissions.length ? (
-              <ul className="list-disc pl-4">
-                {agyAttributionOmissions.map((item, index) => (
-                  <li key={`fallback-omission-${index}`} className="break-words">
-                    {item}
-                  </li>
-                ))}
-              </ul>
             ) : null}
           </div>
-          {agyNoSyncNotice ? <p className="text-[11px] text-muted-foreground">{agyNoSyncNotice}</p> : null}
-        </div>
+        ) : (
+          <div
+            data-testid="strategy-agy-empty"
+            className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 p-4 text-center text-xs text-muted-foreground"
+          >
+            <p className="text-sm font-medium text-foreground">No {agyIdentity} conversation connected</p>
+            <p>Connect or import {agyIdentity} for this project to continue the paired strategy conversation.</p>
+            <button
+              type="button"
+              data-testid="strategy-continue-open"
+              className={PAIRED_BUTTON}
+              onClick={() => openContinueModal('agy')}
+            >
+              Continue in Amaryl
+            </button>
+          </div>
+        )
       ) : (
         <>
           <div
@@ -1505,87 +1556,127 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
       ? 'flex min-h-0 min-w-0 flex-1 flex-col'
       : 'flex min-h-0 min-w-0 flex-col'
 
+  const projectGroup = (
+    <div
+      role="group"
+      aria-label="Project"
+      className={
+        narrow
+          ? 'flex min-w-0 flex-1 items-center gap-1 overflow-x-auto'
+          : 'flex min-w-0 flex-1 flex-wrap items-center justify-center gap-1'
+      }
+    >
+      {projects.map((item) => {
+        const active = item.id === project?.id
+        return (
+          <button
+            key={item.id}
+            type="button"
+            data-testid={`strategy-project-${item.id}`}
+            aria-pressed={active}
+            disabled={switching || !snapshot || !support.supported}
+            className={active ? PAIRED_PILL_ACTIVE : PAIRED_PILL}
+            onClick={() => void switchProject(item.id)}
+          >
+            {item.label}
+          </button>
+        )
+      })}
+    </div>
+  )
+
   return (
     <div data-testid="strategy-view" className="flex h-full min-h-0 min-w-0 flex-col bg-background text-foreground">
-      <header className="flex shrink-0 flex-wrap items-center gap-3 border-b border-border bg-card px-4 py-2">
-        <span className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Amaryl</span>
-        <span aria-hidden="true" className="text-muted-foreground">
-          |
-        </span>
-        <h1 className="text-[14px] font-semibold tracking-tight text-foreground">Strategy</h1>
-        <div className="ml-auto flex flex-wrap items-center gap-2">
-          <select
-            aria-label="Project"
-            value={project?.id ?? ''}
-            onChange={(event) => void switchProject(event.target.value)}
-            disabled={switching || !snapshot || !support.supported}
-            className="min-h-8 cursor-pointer rounded-md border border-border bg-background px-2 text-[11px] text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {projects.map((item) => (
-              <option key={item.id} value={item.id}>
-                {item.label}
-              </option>
-            ))}
-          </select>
-          {!narrow ? (
-            <div role="group" aria-label="Layout" className="flex gap-1">
+      <header
+        aria-label="Strategy workspace"
+        className={
+          narrow
+            ? 'flex shrink-0 flex-col gap-1.5 border-b border-border bg-card px-2 py-1.5'
+            : 'flex shrink-0 flex-wrap items-center gap-3 border-b border-border bg-card px-4 py-2'
+        }
+      >
+        {narrow ? (
+          <>
+            <div className="flex min-w-0 items-center gap-2">
+              {projectGroup}
               <button
                 type="button"
-                aria-pressed={focusToken === 'pair'}
-                className={focusToken === 'pair' ? PAIRED_BUTTON_ACTIVE : PAIRED_BUTTON}
-                onClick={() => toggleLayout('pair')}
+                data-testid="strategy-import-open"
+                className={`${PAIRED_BUTTON_COMPACT} shrink-0`}
+                onClick={() => openContinueModal('')}
               >
-                Pair
-              </button>
-              <button
-                type="button"
-                aria-pressed={focusToken !== 'pair'}
-                className={focusToken !== 'pair' ? PAIRED_BUTTON_ACTIVE : PAIRED_BUTTON}
-                onClick={() => toggleLayout('focus')}
-              >
-                Focus
+                Import existing session
               </button>
             </div>
-          ) : null}
-          <button
-            type="button"
-            data-testid="strategy-import-open"
-            className={PAIRED_BUTTON}
-            onClick={() => openContinueModal('')}
-          >
-            Import existing session
-          </button>
-        </div>
-        {narrow ? (
-          <div
-            data-testid="strategy-pane-switcher"
-            role="group"
-            aria-label="Strategy panes"
-            className="flex w-full flex-wrap gap-1"
-          >
-            {PAIRED_PANE_IDS.map((id) => (
-              <button
-                key={id}
-                type="button"
-                data-testid={`strategy-pane-${id}`}
-                aria-pressed={narrowPane === id}
-                className={narrowPane === id ? PAIRED_BUTTON_ACTIVE : PAIRED_BUTTON}
-                onClick={() => selectNarrowPane(id)}
-              >
-                {clientLabel(id)}
-              </button>
-            ))}
-            <button
-              type="button"
-              data-testid="strategy-pane-shared"
-              aria-pressed={narrowPane === 'shared'}
-              className={narrowPane === 'shared' ? PAIRED_BUTTON_ACTIVE : PAIRED_BUTTON}
-              onClick={() => selectNarrowPane('shared')}
+            <div
+              data-testid="strategy-pane-switcher"
+              role="group"
+              aria-label="Strategy panes"
+              className="flex min-w-0 flex-wrap gap-1"
             >
-              Shared
-            </button>
-          </div>
-        ) : null}
+              {PAIRED_PANE_IDS.map((id) => (
+                <button
+                  key={id}
+                  type="button"
+                  data-testid={`strategy-pane-${id}`}
+                  aria-pressed={narrowPane === id}
+                  className={narrowPane === id ? PAIRED_BUTTON_COMPACT_ACTIVE : PAIRED_BUTTON_COMPACT}
+                  onClick={() => selectNarrowPane(id)}
+                >
+                  {clientIdentity(id)}
+                </button>
+              ))}
+              <button
+                type="button"
+                data-testid="strategy-pane-shared"
+                aria-pressed={narrowPane === 'shared'}
+                className={narrowPane === 'shared' ? PAIRED_BUTTON_COMPACT_ACTIVE : PAIRED_BUTTON_COMPACT}
+                onClick={() => selectNarrowPane('shared')}
+              >
+                Shared
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="flex shrink-0 items-center gap-2">
+              <span className="text-[11px] font-medium uppercase tracking-wide text-muted-foreground">Amaryl</span>
+              <span aria-hidden="true" className="text-muted-foreground">
+                |
+              </span>
+              <h1 className="text-[14px] font-semibold tracking-tight text-foreground">Strategy</h1>
+            </div>
+            {projectGroup}
+            <div className="flex shrink-0 items-center gap-2">
+              <div role="group" aria-label="Layout" className="flex gap-1">
+                <button
+                  type="button"
+                  aria-pressed={focusToken === 'pair'}
+                  className={focusToken === 'pair' ? PAIRED_BUTTON_ACTIVE : PAIRED_BUTTON}
+                  onClick={() => toggleLayout('pair')}
+                >
+                  Pair
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={focusToken !== 'pair'}
+                  className={focusToken !== 'pair' ? PAIRED_BUTTON_ACTIVE : PAIRED_BUTTON}
+                  onClick={() => toggleLayout('focus')}
+                >
+                  Focus
+                </button>
+              </div>
+              <button
+                type="button"
+                data-testid="strategy-import-open"
+                className={PAIRED_BUTTON}
+                onClick={() => openContinueModal('')}
+              >
+                Import existing session
+              </button>
+            </div>
+          </>
+        )}
       </header>
 
       {error ? (
@@ -1617,6 +1708,7 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
         </div>
       ) : null}
 
+      {snapshot ? (
       <div className="flex min-h-0 flex-1">
         {!narrow ? (
           <aside className="flex w-56 shrink-0 flex-col gap-3 overflow-y-auto border-r border-border p-3 text-xs">
@@ -1626,10 +1718,10 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
                 const setup = project?.setups?.[client.id]
                 return (
                   <div key={client.id} className="flex min-w-0 flex-col gap-0.5">
-                    <span className="truncate font-medium text-foreground">
-                      {setup?.display || setup?.title || client.label}
+                    <span className="truncate font-medium text-foreground">{clientIdentity(client.id)}</span>
+                    <span className="text-[11px] text-muted-foreground">
+                      {setup?.title ? `${setup.title} · ${setup.mode || 'Not connected'}` : setup?.mode || 'Not connected'}
                     </span>
-                    <span className="text-[11px] text-muted-foreground">{setup?.mode || 'Not connected'}</span>
                   </div>
                 )
               })}
@@ -1693,7 +1785,7 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
               ) : null}
             </section>
 
-            <button type="button" className={PAIRED_BUTTON} onClick={openExecution}>
+            <button type="button" className={`${PAIRED_BUTTON} mt-auto`} onClick={openExecution}>
               Open Execution
             </button>
           </aside>
@@ -1722,7 +1814,7 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
             className={
               narrow
                 ? 'flex min-h-0 min-w-0 flex-1 flex-col p-2 focus-visible:outline-none'
-                : 'flex min-h-0 min-w-0 shrink-0 flex-col py-2 pr-2'
+                : 'flex min-h-0 min-w-0 shrink-0 flex-col self-stretch py-2 pr-2'
             }
           >
             <StrategyCompanionRail
@@ -1741,6 +1833,16 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
           </div>
         ) : null}
       </div>
+      ) : (
+        <div
+          data-testid="strategy-workspace-loading"
+          role="status"
+          className="flex min-h-0 flex-1 flex-col items-center justify-center gap-1 p-6 text-center text-xs text-muted-foreground"
+        >
+          <p className="text-sm font-medium text-foreground">Preparing the strategy workspace…</p>
+          <p>Projects and paired conversations will appear once the workspace loads.</p>
+        </div>
+      )}
 
       {continueOpen ? (
         <div

@@ -1,18 +1,28 @@
 /**
- * Behavioural gate for the paired Strategy companion rail on narrow screens (#/w/strategy).
+ * Behavioural gate for the paired Strategy workspace chrome (#/w/strategy):
+ * readable client identity labels, symmetric panes, unconnected empty states,
+ * full-height companion rail, project pills, compact phone header, and the
+ * narrow companion-rail visibility rules.
  *
  *   node web/e2e/strategyRailNarrow.e2e.mjs   (env: FIXTURE_URL)
  *
  * Runs against synthetic fixtures only (web/e2e/fixture-server.mjs for the
- * static bundle and shell endpoints, with /api/workspaces, /api/strategy/workspaces
- * and /api/strategy/overview route-stubbed with made-up domains and labels).
- * Gates:
+ * static bundle and shell endpoints, with /api/workspaces, /api/strategy/workspaces,
+ * /api/strategy/workspaces/select and /api/strategy/overview route-stubbed with
+ * made-up domains and labels). Gates:
  *   1. 390x844 with the OpenCode pane active: no companion rail renders beside
  *      the conversation (no collapsed strip duplicating the Shared pane switcher);
  *   2. clicking Shared shows the rail expanded (data-collapsed="false") and keeps
  *      focus on the shared pane;
  *   3. switching back to OpenCode hides the rail again;
- *   4. 1440x900 keeps the desktop rail visible and expanded.
+ *   4. readable identity labels (display · label; OpenCode / Antigravity fallbacks,
+ *      never raw ids) in the left rail, both pane headers and the narrow pane switcher;
+ *   5. no raw client ids while clients are empty or the snapshot is still loading;
+ *   6. both panes have headers and a Continue in Amaryl empty state when unconnected,
+ *      with no Imported/Coverage/Source/omissions/no-sync metadata;
+ *   7. desktop project pills replace the select and switch projects in one click;
+ *   8. the phone header drops the duplicate brand prefix and stays compact;
+ *   9. 1440x900 keeps the desktop rail visible, expanded and full height.
  */
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync } from 'node:fs'
@@ -105,49 +115,87 @@ async function waitForHealth(baseUrl, timeoutMs = 20000) {
 ensureBundle()
 
 // Synthetic paired-strategy snapshot: made-up project, clients, domain and labels only.
-const PROJECT_ID = 'rail-project-one'
+const PROJECT_ONE = 'rail-project-one'
+const PROJECT_TWO = 'rail-project-two'
 const STRATEGY_REVISION = 'rail-strategy-rev-1'
 const CLIENTS = [
   {
     id: 'opencode',
-    label: 'Rail Coder',
+    label: 'OpenCode',
     participant: 'rail-coder',
-    display: 'Rail Coder',
+    display: 'Aster',
     app: 'rail-app',
     capability: 'paired',
     reason: '',
   },
   {
     id: 'agy',
-    label: 'Rail Buddy',
+    label: 'Antigravity',
     participant: 'rail-buddy',
-    display: 'Rail Buddy',
+    display: 'Nova',
     app: 'rail-app',
     capability: 'paired',
     reason: '',
   },
 ]
-const STRATEGY_SNAPSHOT = {
-  ok: true,
-  revision: STRATEGY_REVISION,
-  selected_project: PROJECT_ID,
-  available: true,
+const OPENCODE_IDENTITY = 'Aster · OpenCode'
+const AGY_IDENTITY = 'Nova · Antigravity'
+// An unconnected setup: the server still sends import/coverage/no-sync metadata.
+const UNCONNECTED_AGY_SETUP = {
+  client: 'agy',
+  project: PROJECT_ONE,
+  destination: '',
+  participant: 'rail-buddy',
+  display: 'Nova',
+  app: 'rail-app',
+  mode: '',
+  session_handle: '',
+  handoff_key: '',
+  title: '',
+  imported: false,
+  native_only: false,
   reason: '',
-  no_sync_notice: '',
-  omissions: [],
-  projects: [
-    {
-      id: PROJECT_ID,
-      label: 'Rail Project',
-      selected: true,
-      setups: {},
-      preferred: {},
-      shortcuts: [],
-      authorship: [],
-    },
-  ],
-  clients: CLIENTS,
+  source: { app: 'rail-app', host: 'rail-host' },
+  coverage: { turns: 0 },
+  omissions: ['Synthetic omission'],
+  no_sync_notice: 'Sync is paused until a conversation is connected.',
+  updated_at: OBSERVED_AT,
+  preferred: false,
 }
+
+function strategySnapshot(selectedId = PROJECT_ONE, clients = CLIENTS) {
+  return {
+    ok: true,
+    revision: STRATEGY_REVISION,
+    selected_project: selectedId,
+    available: true,
+    reason: '',
+    no_sync_notice: '',
+    omissions: [],
+    projects: [
+      {
+        id: PROJECT_ONE,
+        label: 'Rail Project',
+        selected: selectedId === PROJECT_ONE,
+        setups: { agy: UNCONNECTED_AGY_SETUP },
+        preferred: {},
+        shortcuts: [],
+        authorship: [],
+      },
+      {
+        id: PROJECT_TWO,
+        label: 'Rail Project Two',
+        selected: selectedId === PROJECT_TWO,
+        setups: {},
+        preferred: {},
+        shortcuts: [],
+        authorship: [],
+      },
+    ],
+    clients,
+  }
+}
+
 const STRATEGY_OVERVIEW = {
   available: true,
   observed_at: OBSERVED_AT,
@@ -235,7 +283,7 @@ const WORKSPACES_PAYLOAD = {
   history_depth: 0,
   last_reload_ms: 0,
   last_reload_at: '',
-  strategy_sessions: STRATEGY_SNAPSHOT,
+  strategy_sessions: strategySnapshot(),
 }
 
 const settle = async (page) => {
@@ -284,7 +332,7 @@ if (!baseUrl) {
 let loads = 0
 const contexts = []
 
-async function newPage(width, height, tag) {
+async function newPage(width, height, tag, options = {}) {
   const ctx = await browser.newContext({ viewport: { width, height }, deviceScaleFactor: 1 })
   contexts.push(ctx)
   const page = await ctx.newPage()
@@ -293,10 +341,48 @@ async function newPage(width, height, tag) {
   page.on('console', (m) => {
     if (m.type() === 'error') errors.push('console: ' + m.text())
   })
-  await page.route(/\/api\/workspaces(\?.*)?$/, (route) => route.fulfill({ json: WORKSPACES_PAYLOAD }))
-  await page.route(/\/api\/strategy\/workspaces(\?.*)?$/, (route) => route.fulfill({ json: STRATEGY_SNAPSHOT }))
+  const baseSnapshot = options.snapshot === undefined ? strategySnapshot() : options.snapshot
+  let selectedId = baseSnapshot?.selected_project || PROJECT_ONE
+  const snapshotFor = (id) => {
+    const base = baseSnapshot || strategySnapshot(id)
+    return {
+      ...base,
+      selected_project: id,
+      projects: (base.projects || []).map((project) => ({ ...project, selected: project.id === id })),
+    }
+  }
+  let releaseStrategy = null
+  const strategyGate = options.holdStrategy
+    ? new Promise((resolve) => {
+        releaseStrategy = resolve
+      })
+    : null
+  await page.route(/\/api\/workspaces(\?.*)?$/, (route) =>
+    route.fulfill({
+      json: { ...WORKSPACES_PAYLOAD, strategy_sessions: options.holdStrategy ? null : snapshotFor(selectedId) },
+    }),
+  )
+  await page.route(/\/api\/strategy\/workspaces\/select(\?.*)?$/, async (route) => {
+    let body = {}
+    try {
+      body = route.request().postDataJSON() || {}
+    } catch {
+      body = {}
+    }
+    if (body.project) selectedId = String(body.project)
+    await route.fulfill({
+      json: { ok: true, revision: STRATEGY_REVISION + '-selected', strategy_sessions: snapshotFor(selectedId) },
+    })
+  })
+  await page.route(/\/api\/strategy\/workspaces(\?.*)?$/, async (route) => {
+    if (strategyGate) await strategyGate
+    await route.fulfill({ json: snapshotFor(selectedId) })
+  })
+  await page.route(/\/api\/auth\/challenge(\?.*)?$/, (route) =>
+    route.fulfill({ json: { challenge_id: 'e2e-challenge', demo_bypass: true } }),
+  )
   await page.route(/\/api\/strategy\/overview(\?.*)?$/, (route) => route.fulfill({ json: STRATEGY_OVERVIEW }))
-  return { ctx, page, errors, tag }
+  return { ctx, page, errors, tag, releaseStrategy: () => releaseStrategy?.(), selectedId: () => selectedId }
 }
 
 async function openStrategy(page, tag) {
@@ -310,8 +396,8 @@ async function openStrategy(page, tag) {
   const ready = await page
     .waitForFunction(
       () => {
-        const select = document.querySelector('select[aria-label="Project"]')
-        return Boolean(select && !select.disabled && select.options.length > 0)
+        const pill = document.querySelector('[data-testid="strategy-project-rail-project-one"]')
+        return Boolean(pill && !pill.disabled && pill.getAttribute('aria-pressed') === 'true')
       },
       null,
       { timeout: 10000 },
@@ -322,9 +408,17 @@ async function openStrategy(page, tag) {
   await settle(page)
 }
 
+const viewText = (page) =>
+  page.evaluate(() => (document.querySelector('[data-testid="strategy-view"]')?.innerText || '').replace(/\s+/g, ' ').trim())
+
+// Raw ids are lowercase wire tokens; the readable labels are OpenCode / Antigravity.
+const rawClientIdLeak = (text) => /\bopencode\b/.test(text) || /\bagy\b/.test(text)
+
 const railFacts = (page) =>
   page.evaluate(() => {
     const rail = document.querySelector('[data-testid="strategy-companion-rail"]')
+    const view = document.querySelector('[data-testid="strategy-view"]')
+    const panel = rail?.querySelector('[role="tabpanel"]')
     return {
       count: document.querySelectorAll('[data-testid="strategy-companion-rail"]').length,
       visible: Boolean(rail && rail.getClientRects().length > 0),
@@ -335,6 +429,67 @@ const railFacts = (page) =>
         const pane = document.querySelector('[data-testid="strategy-opencode-pane"]')
         return Boolean(pane && pane.getClientRects().length > 0)
       })(),
+      railHeight: rail ? Math.round(rail.getBoundingClientRect().height) : 0,
+      viewHeight: view ? Math.round(view.getBoundingClientRect().height) : 0,
+      panelOverflowY: panel ? getComputedStyle(panel).overflowY : '',
+    }
+  })
+
+const headerFacts = (page) =>
+  page.evaluate(() => {
+    const header = document.querySelector('[data-testid="strategy-view"] > header')
+    const rect = header?.getBoundingClientRect()
+    const text = (header?.innerText || '').replace(/\s+/g, ' ').trim()
+    const group = header?.querySelector('[role="group"][aria-label="Project"]')
+    const groupRect = group?.getBoundingClientRect()
+    return {
+      text,
+      height: rect ? Math.round(rect.height) : 0,
+      hasBrand: /amaryl/i.test(text),
+      hasBrandPipe: /amaryl\s*\|\s*strategy/i.test(text),
+      projectGroup: Boolean(group),
+      projectCenter: groupRect ? Math.round(groupRect.left + groupRect.width / 2) : 0,
+    }
+  })
+
+const paneFacts = (page) =>
+  page.evaluate(() => {
+    const read = (testid) => {
+      const el = document.querySelector('[data-testid="' + testid + '"]')
+      if (!el) return null
+      const header = el.querySelector('header')
+      const cta = el.querySelector('[data-testid="strategy-continue-open"]')
+      return {
+        hasHeader: Boolean(header),
+        headerText: (header?.textContent || '').replace(/\s+/g, ' ').trim(),
+        continueText: (cta?.textContent || '').replace(/\s+/g, ' ').trim(),
+        hasComposer: Boolean(el.querySelector('[data-testid="strategy-agy-composer"]')),
+        text: (el.textContent || '').replace(/\s+/g, ' ').trim(),
+      }
+    }
+    return { opencode: read('strategy-opencode-pane'), agy: read('strategy-agy-pane') }
+  })
+
+const hasUnconnectedMetadata = (text) =>
+  /Imported:/.test(text) ||
+  /Coverage:/.test(text) ||
+  /Source:/.test(text) ||
+  /Omissions:/.test(text) ||
+  /Sync is paused/.test(text) ||
+  /Synthetic omission/.test(text)
+
+const leftRailFacts = (page) =>
+  page.evaluate(() => {
+    const aside = document.querySelector('[data-testid="strategy-view"] aside')
+    if (!aside) return null
+    const asideRect = aside.getBoundingClientRect()
+    const buttons = [...aside.querySelectorAll('button')]
+    const openExecution = buttons.find((b) => (b.textContent || '').trim() === 'Open Execution')
+    const openRect = openExecution?.getBoundingClientRect()
+    return {
+      text: (aside.innerText || '').replace(/\s+/g, ' ').trim(),
+      openExecution: Boolean(openExecution),
+      openExecutionGapBottom: openRect ? Math.round(asideRect.bottom - openRect.bottom) : -1,
     }
   })
 
@@ -342,6 +497,49 @@ try {
   // 1-3. Narrow phone: no collapsed rail strip beside the OpenCode conversation.
   const narrow = await newPage(390, 844, 'narrow')
   await openStrategy(narrow.page, 'narrow')
+  const narrowHeader = await headerFacts(narrow.page)
+  const narrowPanes = await paneFacts(narrow.page)
+  const narrowText = await viewText(narrow.page)
+  check(
+    'narrow: phone header drops the duplicate AMARYL | Strategy brand prefix',
+    !narrowHeader.hasBrand && !narrowHeader.hasBrandPipe && narrowHeader.text.length > 0,
+    JSON.stringify(narrowHeader),
+  )
+  check('narrow: phone header is compact instead of four stacked rows', narrowHeader.height <= 100, JSON.stringify(narrowHeader))
+  check('narrow: no raw client ids in buttons or empty copy', !rawClientIdLeak(narrowText), narrowText.slice(0, 240))
+  const narrowTabs = await narrow.page.evaluate(() => ({
+    opencode: (document.querySelector('[data-testid="strategy-pane-opencode"]')?.textContent || '').trim(),
+    agy: (document.querySelector('[data-testid="strategy-pane-agy"]')?.textContent || '').trim(),
+    shared: (document.querySelector('[data-testid="strategy-pane-shared"]')?.textContent || '').trim(),
+  }))
+  check(
+    'narrow: pane switcher tabs use readable identity labels',
+    narrowTabs.opencode.includes(OPENCODE_IDENTITY) &&
+      narrowTabs.agy.includes(AGY_IDENTITY) &&
+      narrowTabs.shared === 'Shared',
+    JSON.stringify(narrowTabs),
+  )
+  check(
+    'narrow: both panes have headers with readable identity labels',
+    Boolean(narrowPanes.opencode?.hasHeader) &&
+      narrowPanes.opencode.headerText.includes(OPENCODE_IDENTITY) &&
+      Boolean(narrowPanes.agy?.hasHeader) &&
+      narrowPanes.agy.headerText.includes(AGY_IDENTITY),
+    JSON.stringify(narrowPanes),
+  )
+  check(
+    'narrow: both panes offer Continue in Amaryl when unconnected',
+    narrowPanes.opencode?.continueText === 'Continue in Amaryl' &&
+      narrowPanes.agy?.continueText === 'Continue in Amaryl' &&
+      !narrowPanes.opencode.hasComposer &&
+      !narrowPanes.agy.hasComposer,
+    JSON.stringify(narrowPanes),
+  )
+  check(
+    'narrow: unconnected panes hide import/coverage/no-sync metadata',
+    !hasUnconnectedMetadata(narrowPanes.opencode?.text || '') && !hasUnconnectedMetadata(narrowPanes.agy?.text || ''),
+    JSON.stringify({ opencode: narrowPanes.opencode?.text, agy: narrowPanes.agy?.text }),
+  )
   const narrowInitial = await railFacts(narrow.page)
   check(
     'narrow: OpenCode pane active hides the companion rail',
@@ -382,7 +580,7 @@ try {
   if (narrow.errors.length) fail('narrow: browser errors:\n  ' + narrow.errors.slice(0, 8).join('\n  '))
   else log('narrow: zero browser console or page errors')
 
-  // 4. Desktop keeps the companion rail visible and expanded.
+  // 4-8. Desktop: full-height rail, symmetric panes, identity labels, project pills.
   const desktop = await newPage(1440, 900, 'desktop')
   await openStrategy(desktop.page, 'desktop')
   const desktopFacts = await railFacts(desktop.page)
@@ -391,8 +589,185 @@ try {
     desktopFacts.count === 1 && desktopFacts.visible && desktopFacts.collapsed === 'false',
     JSON.stringify(desktopFacts),
   )
+  check(
+    'desktop: companion rail fills the pane column height and scrolls inside',
+    desktopFacts.viewHeight > 0 &&
+      desktopFacts.railHeight >= desktopFacts.viewHeight * 0.8 &&
+      ['auto', 'scroll'].includes(desktopFacts.panelOverflowY),
+    JSON.stringify(desktopFacts),
+  )
+  const desktopHeader = await headerFacts(desktop.page)
+  check(
+    'desktop: header keeps the Strategy brand and a centered project pill group',
+    desktopHeader.hasBrand &&
+      desktopHeader.projectGroup &&
+      desktopHeader.projectCenter > 1440 * 0.3 &&
+      desktopHeader.projectCenter < 1440 * 0.7,
+    JSON.stringify(desktopHeader),
+  )
+  const desktopRail = await leftRailFacts(desktop.page)
+  check(
+    'desktop: left SESSIONS rail uses readable identity labels',
+    Boolean(desktopRail) && desktopRail.text.includes(OPENCODE_IDENTITY) && desktopRail.text.includes(AGY_IDENTITY),
+    JSON.stringify(desktopRail),
+  )
+  check(
+    'desktop: Open Execution is pinned to the bottom of the left rail',
+    Boolean(desktopRail?.openExecution) && desktopRail.openExecutionGapBottom >= 0 && desktopRail.openExecutionGapBottom <= 24,
+    JSON.stringify(desktopRail),
+  )
+  const desktopPanes = await paneFacts(desktop.page)
+  check(
+    'desktop: both panes have headers with readable identity labels',
+    Boolean(desktopPanes.opencode?.hasHeader) &&
+      desktopPanes.opencode.headerText.includes(OPENCODE_IDENTITY) &&
+      Boolean(desktopPanes.agy?.hasHeader) &&
+      desktopPanes.agy.headerText.includes(AGY_IDENTITY),
+    JSON.stringify(desktopPanes),
+  )
+  check(
+    'desktop: both panes offer Continue in Amaryl when unconnected',
+    desktopPanes.opencode?.continueText === 'Continue in Amaryl' &&
+      desktopPanes.agy?.continueText === 'Continue in Amaryl',
+    JSON.stringify(desktopPanes),
+  )
+  check(
+    'desktop: unconnected panes hide import/coverage/no-sync metadata',
+    !hasUnconnectedMetadata(desktopPanes.opencode?.text || '') && !hasUnconnectedMetadata(desktopPanes.agy?.text || ''),
+    JSON.stringify({ opencode: desktopPanes.opencode?.text, agy: desktopPanes.agy?.text }),
+  )
+  const desktopText = await viewText(desktop.page)
+  check('desktop: no raw client ids in buttons or empty copy', !rawClientIdLeak(desktopText), desktopText.slice(0, 240))
+
+  const pillFacts = await desktop.page.evaluate(() => {
+    const group = document.querySelector('[role="group"][aria-label="Project"]')
+    return {
+      hasSelect: Boolean(document.querySelector('select[aria-label="Project"]')),
+      exists: Boolean(group),
+      buttons: group
+        ? [...group.querySelectorAll('button')].map((b) => ({
+            testid: b.getAttribute('data-testid'),
+            label: (b.textContent || '').trim(),
+            pressed: b.getAttribute('aria-pressed'),
+            disabled: b.disabled,
+          }))
+        : [],
+    }
+  })
+  check(
+    'desktop: project pills replace the select with one-click pressed state',
+    !pillFacts.hasSelect &&
+      pillFacts.exists &&
+      pillFacts.buttons.length === 2 &&
+      pillFacts.buttons[0].testid === 'strategy-project-rail-project-one' &&
+      pillFacts.buttons[0].label === 'Rail Project' &&
+      pillFacts.buttons[0].pressed === 'true' &&
+      pillFacts.buttons[0].disabled === false &&
+      pillFacts.buttons[1].testid === 'strategy-project-rail-project-two' &&
+      pillFacts.buttons[1].label === 'Rail Project Two' &&
+      pillFacts.buttons[1].pressed === 'false',
+    JSON.stringify(pillFacts),
+  )
+  await desktop.page.locator('[data-testid="strategy-project-rail-project-two"]').click({ timeout: 5000 })
+  const switched = await desktop.page
+    .waitForFunction(
+      () => {
+        const one = document.querySelector('[data-testid="strategy-project-rail-project-one"]')
+        const two = document.querySelector('[data-testid="strategy-project-rail-project-two"]')
+        return Boolean(one && two && two.getAttribute('aria-pressed') === 'true' && one.getAttribute('aria-pressed') === 'false')
+      },
+      null,
+      { timeout: 5000 },
+    )
+    .then(() => true)
+    .catch(() => false)
+  check('desktop: project pills switch projects on one click', switched, 'pressed state did not move to Rail Project Two')
   if (desktop.errors.length) fail('desktop: browser errors:\n  ' + desktop.errors.slice(0, 8).join('\n  '))
   else log('desktop: zero browser console or page errors')
+
+  // 5. Loading: neutral placeholder, no raw ids, banner clears when the snapshot resolves.
+  const loading = await newPage(390, 844, 'loading', { holdStrategy: true })
+  await loading.page.goto(baseUrl + '/?e2e=rail-' + ++loads + '#/w/strategy')
+  const loadingVisible = await loading.page
+    .locator('[data-testid="strategy-view"]')
+    .waitFor({ state: 'visible', timeout: 15000 })
+    .then(() => true)
+    .catch(() => false)
+  if (!loadingVisible) fail('loading: paired strategy view did not render')
+  await loading.page
+    .waitForFunction(() => /Loading strategy workspace/.test(document.body.innerText || ''), null, { timeout: 5000 })
+    .catch(() => {})
+  const loadingText = await viewText(loading.page)
+  const loadingFacts = await loading.page.evaluate(() => ({
+    banner: (document.body.innerText || '').includes('Loading strategy workspace'),
+    placeholder: Boolean(document.querySelector('[data-testid="strategy-workspace-loading"]')),
+    tabs: [...document.querySelectorAll('[data-testid="strategy-pane-switcher"] button')].map((b) => (b.textContent || '').trim()),
+  }))
+  check(
+    'loading: neutral loading placeholder without raw client ids',
+    loadingFacts.banner && loadingFacts.placeholder && !rawClientIdLeak(loadingText),
+    JSON.stringify({ ...loadingFacts, text: loadingText.slice(0, 200) }),
+  )
+  check(
+    'loading: narrow switcher uses fallback labels while clients are empty',
+    loadingFacts.tabs.includes('OpenCode') && loadingFacts.tabs.includes('Antigravity'),
+    JSON.stringify(loadingFacts.tabs),
+  )
+  loading.releaseStrategy()
+  const loaded = await loading.page
+    .waitForFunction(
+      () => {
+        const pill = document.querySelector('[data-testid="strategy-project-rail-project-one"]')
+        return Boolean(pill && !pill.disabled) && !document.querySelector('[data-testid="strategy-workspace-loading"]')
+      },
+      null,
+      { timeout: 10000 },
+    )
+    .then(() => true)
+    .catch(() => false)
+  await settle(loading.page)
+  const loadedFacts = await loading.page.evaluate(() => ({
+    banner: (document.body.innerText || '').includes('Loading strategy workspace'),
+    placeholder: Boolean(document.querySelector('[data-testid="strategy-workspace-loading"]')),
+    pills: Boolean(document.querySelector('[data-testid="strategy-project-rail-project-one"]')),
+  }))
+  check(
+    'loading: banner clears once the snapshot resolves',
+    loaded && !loadedFacts.banner && !loadedFacts.placeholder && loadedFacts.pills,
+    JSON.stringify(loadedFacts),
+  )
+  if (loading.errors.length) fail('loading: browser errors:\n  ' + loading.errors.slice(0, 8).join('\n  '))
+  else log('loading: zero browser console or page errors')
+
+  // 6. Empty clients list: fallback labels, never raw ids.
+  const emptyClients = await newPage(1440, 900, 'empty-clients', { snapshot: strategySnapshot(PROJECT_ONE, []) })
+  await openStrategy(emptyClients.page, 'empty-clients')
+  const emptyText = await viewText(emptyClients.page)
+  const emptyFacts = await emptyClients.page.evaluate(() => {
+    const aside = document.querySelector('[data-testid="strategy-view"] aside')
+    const headers = [
+      ...document.querySelectorAll('[data-testid="strategy-opencode-pane"] header, [data-testid="strategy-agy-pane"] header'),
+    ].map((h) => (h.textContent || '').replace(/\s+/g, ' ').trim())
+    const buttons = [...document.querySelectorAll('[data-testid="strategy-view"] button')].map((b) => (b.textContent || '').trim())
+    return { rail: (aside?.innerText || '').replace(/\s+/g, ' ').trim(), headers, buttons }
+  })
+  check(
+    'empty clients: no raw client ids in buttons or empty copy',
+    !rawClientIdLeak(emptyText),
+    emptyText.slice(0, 240),
+  )
+  check(
+    'empty clients: OpenCode and Antigravity fallback labels render in rail, buttons and headers',
+    emptyFacts.rail.includes('OpenCode') &&
+      emptyFacts.rail.includes('Antigravity') &&
+      emptyFacts.headers.some((text) => text.includes('OpenCode')) &&
+      emptyFacts.headers.some((text) => text.includes('Antigravity')) &&
+      emptyFacts.buttons.some((text) => text.includes('OpenCode')) &&
+      emptyFacts.buttons.some((text) => text.includes('Antigravity')),
+    JSON.stringify(emptyFacts),
+  )
+  if (emptyClients.errors.length) fail('empty-clients: browser errors:\n  ' + emptyClients.errors.slice(0, 8).join('\n  '))
+  else log('empty-clients: zero browser console or page errors')
 } catch (err) {
   fail('unexpected error: ' + (err && err.stack ? err.stack : String(err)))
 } finally {

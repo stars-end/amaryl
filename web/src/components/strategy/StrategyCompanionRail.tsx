@@ -569,11 +569,11 @@ export function StrategyCompanionRailView({
       aria-label="Strategy companion rail"
       className={
         collapsed
-          ? 'flex w-11 min-w-0 shrink-0 flex-col gap-2 rounded-lg border border-border bg-background p-1.5 transition-[width]'
-          : 'flex w-full max-w-[360px] min-w-0 shrink-0 flex-col gap-2 rounded-lg border border-border bg-background p-2.5 transition-[width] sm:w-[340px]'
+          ? 'flex h-full min-h-0 w-11 min-w-0 shrink-0 self-stretch flex-col gap-2 rounded-lg border border-border bg-background p-1.5 transition-[width]'
+          : 'flex h-full min-h-0 w-full max-w-[360px] min-w-0 shrink-0 self-stretch flex-col gap-2 rounded-lg border border-border bg-background p-2.5 transition-[width] sm:w-[340px]'
       }
     >
-      <header className="flex min-w-0 items-center justify-between gap-2">
+      <header className="flex min-w-0 shrink-0 items-center justify-between gap-2">
         {!collapsed ? (
           <h2 className="min-w-0 truncate text-[12px] font-semibold tracking-tight text-foreground">Companion</h2>
         ) : null}
@@ -592,7 +592,11 @@ export function StrategyCompanionRailView({
         role="tablist"
         aria-label="Companion sections"
         data-testid="strategy-companion-tabs"
-        className={collapsed ? 'flex flex-col gap-1' : 'flex min-w-0 flex-wrap gap-1 rounded-md border border-border bg-muted p-0.5'}
+        className={
+          collapsed
+            ? 'flex shrink-0 flex-col gap-1'
+            : 'flex min-w-0 shrink-0 flex-wrap gap-1 rounded-md border border-border bg-muted p-0.5'
+        }
       >
         {STRATEGY_COMPANION_TABS.map((tab) => {
           const active = tab.id === activeTab
@@ -627,7 +631,12 @@ export function StrategyCompanionRailView({
           Companion rail collapsed. Expand to view {activeTab}.
         </p>
       ) : (
-        <div id="strategy-companion-panel" role="tabpanel" aria-labelledby={`strategy-companion-tab-${activeTab}`} className="min-w-0">
+        <div
+          id="strategy-companion-panel"
+          role="tabpanel"
+          aria-labelledby={`strategy-companion-tab-${activeTab}`}
+          className="min-h-0 min-w-0 flex-1 overflow-y-auto"
+        >
           <CompanionSectionBoundary section={activeTab} resetKey={activeTab}>
             {activeTab === 'discussions' ? <CompanionDiscussionsPanel state={discussions} /> : null}
             {activeTab === 'artifacts' ? <CompanionArtifactsPanel state={artifacts} /> : null}
