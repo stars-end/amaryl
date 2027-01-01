@@ -86,6 +86,8 @@ from ..session_identity import (
     resolve_target_kind,
 )
 from ..shipping_speed import ApiLatencyStats, ShippingSpeedReader, WINDOWS as SPEED_WINDOWS, load_demo_snapshot
+from ..strategy_agy_handoff import StrategyAgyHandoff
+from ..strategy_handles import StrategyHandleError
 from ..opencode_native import (
     ASSET_TYPES,
     DEFAULT_MESSAGE_LIMIT as OC_DEFAULT_MESSAGE_LIMIT,
@@ -95,6 +97,7 @@ from ..opencode_native import (
     OpenCodeEventHub,
     OpenCodeNotFoundError,
     OpenCodeSecurityError,
+    OpenCodeStrategyAdapter,
     OpenCodeTarget,
     OpenCodeUnavailableError,
     OpenCodeUpstreamError,
@@ -116,7 +119,7 @@ from ..usage import UsageTracker
 from ..async_utils import await_or_shutdown
 from .alerts import AlertStore, extract_closed_bead_ids, safe_alert_key, sync_degraded_source_alert
 from .poller import BoardPoller
-from .strategy_workspaces import WorkspaceStore
+from .strategy_workspaces import StrategyWorkspaceError, StrategyWorkspaceService, WorkspaceStore
 from .push import WebPushBridge
 from .session_events import SessionEventMonitor
 from .strategy import (
@@ -873,6 +876,17 @@ def create_app(
     app.state.artifact_store = artifact_store
     workspace_store = WorkspaceStore(cfg)
     app.state.workspace_store = workspace_store
+    strategy_workspace_service = StrategyWorkspaceService(
+        cfg,
+        opencode_adapter=OpenCodeStrategyAdapter(
+            oc_client,
+            cfg,
+            event_hub=oc_event_hub,
+            stream_client=oc_stream_client,
+        ),
+        agy_factory=(lambda: StrategyAgyHandoff(cfg)) if getattr(cfg, "agy_enabled", False) else None,
+    )
+    app.state.strategy_workspace = strategy_workspace_service
 
     def require_caller(request: Request) -> CallerIdentity:
         caller = tailscale_auth.verify_request(request)
@@ -1174,6 +1188,8 @@ def create_app(
     @app.get("/api/workspaces")
     async def api_workspaces(_: CallerIdentity = Depends(require_caller)) -> JSONResponse:
         payload = await asyncio.to_thread(workspace_store.snapshot)
+        strategy_sessions = await asyncio.to_thread(strategy_workspace_service.snapshot)
+        payload = {**payload, "strategy_sessions": strategy_sessions}
         return JSONResponse(payload, headers={"Cache-Control": "private, no-store"})
 
     @app.post("/api/workspaces/reload")
@@ -1199,6 +1215,421 @@ def create_app(
         if not applied:
             return _workspace_stale_response(expected, payload)
         return JSONResponse(payload, headers={"Cache-Control": "private, no-store"})
+
+    # -- Paired Strategy workspace (opaque handles only) -------------------
+
+    def _strategy_error_response(exc: Exception) -> JSONResponse:
+        if isinstance(exc, StrategyWorkspaceError):
+            return JSONResponse(
+                status_code=exc.status_code,
+                content=exc.to_public(),
+                headers={"Cache-Control": "private, no-store"},
+            )
+        if isinstance(exc, StrategyHandleError):
+            return JSONResponse(
+                status_code=int(getattr(exc, "status_code", 400) or 400),
+                content=exc.to_public(),
+                headers={"Cache-Control": "private, no-store"},
+            )
+        raise exc
+
+    async def _strategy_workspace_call(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> JSONResponse:
+        try:
+            payload = await asyncio.to_thread(fn, *args, **kwargs)
+        except (StrategyWorkspaceError, StrategyHandleError) as exc:
+            return _strategy_error_response(exc)
+        return JSONResponse(payload, headers={"Cache-Control": "private, no-store"})
+
+    @app.get("/api/strategy/workspaces")
+    async def api_strategy_workspaces(_: CallerIdentity = Depends(require_caller)) -> JSONResponse:
+        return await _strategy_workspace_call(strategy_workspace_service.snapshot)
+
+    @app.post("/api/strategy/workspaces/select")
+    async def api_strategy_workspaces_select(
+        request: Request,
+        caller: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        body = await _optional_json_body(request)
+        return await _strategy_workspace_call(
+            strategy_workspace_service.select_project,
+            str(body.get("project") or ""),
+            expected_revision=str(body.get("expected_revision") or ""),
+            principal=_caller_principal(caller),
+        )
+
+    @app.post("/api/strategy/workspaces/shortcuts")
+    async def api_strategy_workspaces_add_shortcut(
+        request: Request,
+        caller: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        body = await _optional_json_body(request)
+        return await _strategy_workspace_call(
+            strategy_workspace_service.add_shortcut,
+            str(body.get("project") or ""),
+            str(body.get("client") or ""),
+            str(body.get("original_handle") or ""),
+            expected_revision=str(body.get("expected_revision") or ""),
+            principal=_caller_principal(caller),
+            title=str(body.get("title") or ""),
+        )
+
+    @app.delete("/api/strategy/workspaces/shortcuts/{shortcut_id}")
+    async def api_strategy_workspaces_remove_shortcut(
+        shortcut_id: str,
+        request: Request,
+        project: str = "",
+        expected_revision: str = "",
+        caller: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        body = await _optional_json_body(request)
+        return await _strategy_workspace_call(
+            strategy_workspace_service.remove_shortcut,
+            str(body.get("project") or project or ""),
+            shortcut_id,
+            expected_revision=str(body.get("expected_revision") or expected_revision or ""),
+            principal=_caller_principal(caller),
+        )
+
+    @app.post("/api/strategy/workspaces/preferred")
+    async def api_strategy_workspaces_preferred(
+        request: Request,
+        caller: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        body = await _optional_json_body(request)
+        return await _strategy_workspace_call(
+            strategy_workspace_service.set_preferred,
+            str(body.get("project") or ""),
+            str(body.get("client") or ""),
+            str(body.get("session_handle") or ""),
+            expected_revision=str(body.get("expected_revision") or ""),
+            principal=_caller_principal(caller),
+        )
+
+    @app.post("/api/strategy/workspaces/originals")
+    async def api_strategy_workspaces_register_original(
+        request: Request,
+        caller: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        body = await _optional_json_body(request)
+        source_thread = body.get("source_thread")
+        return await _strategy_workspace_call(
+            strategy_workspace_service.register_original,
+            client=str(body.get("client") or ""),
+            app=str(body.get("app") or ""),
+            raw_session_id=str(body.get("raw_session_id") or ""),
+            title=str(body.get("title") or ""),
+            directory=str(body.get("directory") or ""),
+            target_name=str(body.get("target_name") or ""),
+            upstream_ref=str(body.get("upstream_ref") or ""),
+            host=str(body.get("host") or ""),
+            source_thread=source_thread if isinstance(source_thread, dict) else None,
+            project=str(body.get("project") or ""),
+            verified=bool(body.get("verified", True)),
+            eligible=bool(body.get("eligible", True)),
+            reason=str(body.get("reason") or ""),
+        )
+
+    @app.get("/api/strategy/workspaces/originals")
+    async def api_strategy_workspaces_originals(
+        client: str = "",
+        project: str = "",
+        _: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        return await _strategy_workspace_call(
+            strategy_workspace_service.list_originals, client=client, project=project
+        )
+
+    @app.post("/api/strategy/workspaces/originals/scan")
+    async def api_strategy_workspaces_scan_originals(
+        request: Request,
+        _: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        body = await _optional_json_body(request)
+        return await _strategy_workspace_call(
+            strategy_workspace_service.scan_originals,
+            client=str(body.get("client") or ""),
+            project=str(body.get("project") or ""),
+        )
+
+    @app.post("/api/strategy/workspaces/import/preview")
+    async def api_strategy_workspaces_import_preview(
+        request: Request,
+        caller: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        body = await _optional_json_body(request)
+        return await _strategy_workspace_call(
+            strategy_workspace_service.preview_import,
+            str(body.get("original_handle") or ""),
+            project=str(body.get("project") or ""),
+            client=str(body.get("client") or ""),
+            expected_revision=str(body.get("expected_revision") or ""),
+            principal=_caller_principal(caller),
+            replace=bool(body.get("replace")),
+        )
+
+    @app.post("/api/strategy/workspaces/import/confirm")
+    async def api_strategy_workspaces_import_confirm(
+        request: Request,
+        caller: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        body = await _optional_json_body(request)
+        replace = body.get("replace")
+        return await _strategy_workspace_call(
+            strategy_workspace_service.confirm_import,
+            str(body.get("handoff_key") or ""),
+            expected_revision=str(body.get("expected_revision") or ""),
+            principal=_caller_principal(caller),
+            target_name=str(body.get("target_name") or ""),
+            native_session_id=str(body.get("native_session_id") or ""),
+            replace=bool(replace) if replace is not None else None,
+        )
+
+    @app.post("/api/strategy/workspaces/import/cancel")
+    async def api_strategy_workspaces_import_cancel(
+        request: Request,
+        caller: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        body = await _optional_json_body(request)
+        return await _strategy_workspace_call(
+            strategy_workspace_service.cancel_import,
+            str(body.get("handoff_key") or ""),
+            expected_revision=str(body.get("expected_revision") or ""),
+            principal=_caller_principal(caller),
+        )
+
+    @app.post("/api/strategy/workspaces/unlink")
+    async def api_strategy_workspaces_unlink(
+        request: Request,
+        caller: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        body = await _optional_json_body(request)
+        return await _strategy_workspace_call(
+            strategy_workspace_service.unlink,
+            str(body.get("project") or ""),
+            str(body.get("client") or ""),
+            expected_revision=str(body.get("expected_revision") or ""),
+            principal=_caller_principal(caller),
+        )
+
+    @app.post("/api/strategy/workspaces/replace")
+    async def api_strategy_workspaces_replace(
+        request: Request,
+        caller: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        body = await _optional_json_body(request)
+        return await _strategy_workspace_call(
+            strategy_workspace_service.replace_setup,
+            str(body.get("project") or ""),
+            str(body.get("client") or ""),
+            original_handle=str(body.get("original_handle") or ""),
+            handoff_key=str(body.get("handoff_key") or ""),
+            confirm=bool(body.get("confirm")),
+            expected_revision=str(body.get("expected_revision") or ""),
+            expected_session_handle=str(body.get("expected_session_handle") or ""),
+            principal=_caller_principal(caller),
+            target_name=str(body.get("target_name") or ""),
+            native_session_id=str(body.get("native_session_id") or ""),
+        )
+
+    @app.post("/api/strategy/workspaces/share/preview")
+    async def api_strategy_workspaces_share_preview(
+        request: Request,
+        caller: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        body = await _optional_json_body(request)
+        recipients = body.get("recipients")
+        return await _strategy_workspace_call(
+            strategy_workspace_service.preview_share,
+            project=str(body.get("project") or ""),
+            client=str(body.get("client") or ""),
+            finding=str(body.get("finding") or ""),
+            recipients=[str(x) for x in recipients] if isinstance(recipients, list) else [],
+            artifact_id=str(body.get("artifact_id") or ""),
+            topic_id=str(body.get("topic_id") or ""),
+            expected_revision=str(body.get("expected_revision") or ""),
+            principal=_caller_principal(caller),
+        )
+
+    @app.post("/api/strategy/workspaces/share/confirm")
+    async def api_strategy_workspaces_share_confirm(
+        request: Request,
+        caller: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        body = await _optional_json_body(request)
+        return await _strategy_workspace_call(
+            strategy_workspace_service.confirm_share,
+            str(body.get("share_key") or ""),
+            consent=body.get("consent") is True,
+            expected_revision=str(body.get("expected_revision") or ""),
+            principal=_caller_principal(caller),
+        )
+
+    @app.get("/api/strategy/sessions/{handle}/messages")
+    async def api_strategy_session_messages(
+        handle: str,
+        limit: int = OC_DEFAULT_MESSAGE_LIMIT,
+        cursor: str = "",
+        caller: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        return await _strategy_workspace_call(
+            strategy_workspace_service.read_session,
+            handle,
+            principal=_caller_principal(caller),
+            limit=limit,
+            cursor=cursor,
+        )
+
+    @app.post("/api/strategy/sessions/{handle}/prompt")
+    async def api_strategy_session_prompt(
+        handle: str,
+        request: Request,
+        caller: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        body = await _optional_json_body(request)
+        return await _strategy_workspace_call(
+            strategy_workspace_service.send_prompt,
+            handle,
+            str(body.get("text") or ""),
+            principal=_caller_principal(caller),
+            idempotency_key=str(body.get("idempotency_key") or ""),
+            delivery=str(body.get("delivery") or "steer"),
+        )
+
+    @app.post("/api/strategy/sessions/{handle}/cancel")
+    async def api_strategy_session_cancel(
+        handle: str,
+        caller: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        return await _strategy_workspace_call(
+            strategy_workspace_service.cancel_session,
+            handle,
+            principal=_caller_principal(caller),
+        )
+
+    @app.post("/api/strategy/sessions/{handle}/abort")
+    async def api_strategy_session_abort(
+        handle: str,
+        caller: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        return await _strategy_workspace_call(
+            strategy_workspace_service.cancel_session,
+            handle,
+            principal=_caller_principal(caller),
+        )
+
+    @app.get("/api/strategy/sessions/{handle}/assets")
+    async def api_strategy_session_assets(
+        handle: str,
+        type: list[str] = Query(default=[]),
+        order: str = "desc",
+        limit: int = 60,
+        cursor: str = "",
+        counts: bool = False,
+        caller: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        eff_types = tuple(sorted({t for t in type if t in ASSET_TYPES}))
+        return await _strategy_workspace_call(
+            strategy_workspace_service.read_assets,
+            handle,
+            principal=_caller_principal(caller),
+            types=eff_types,
+            order=order if order in ("asc", "desc") else "desc",
+            limit=limit,
+            cursor=cursor,
+            counts=counts,
+        )
+
+    @app.get("/api/strategy/sessions/{handle}/assets/{blob_handle}/content")
+    async def api_strategy_session_asset_content(
+        handle: str,
+        blob_handle: str,
+        caller: CallerIdentity = Depends(require_caller),
+    ) -> Response:
+        try:
+            asset = await asyncio.to_thread(
+                strategy_workspace_service.fetch_asset,
+                handle,
+                blob_handle,
+                principal=_caller_principal(caller),
+            )
+        except (StrategyWorkspaceError, StrategyHandleError) as exc:
+            return _strategy_error_response(exc)
+        return Response(
+            asset.get("content") or b"",
+            media_type=str(asset.get("mime") or "application/octet-stream"),
+            headers={
+                "Cache-Control": "private, max-age=3600",
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "sandbox; default-src 'none'",
+            },
+        )
+
+    @app.post("/api/strategy/sessions/{handle}/permission/{permission_handle}")
+    async def api_strategy_session_permission(
+        handle: str,
+        permission_handle: str,
+        request: Request,
+        caller: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        body = await _optional_json_body(request)
+        return await _strategy_workspace_call(
+            strategy_workspace_service.reply_permission,
+            handle,
+            permission_handle,
+            decision=str(body.get("decision") or ""),
+            message=str(body.get("message") or ""),
+            principal=_caller_principal(caller),
+        )
+
+    @app.get("/api/strategy/sessions/{handle}/events")
+    async def api_strategy_session_events(
+        handle: str,
+        request: Request,
+        caller: CallerIdentity = Depends(require_caller),
+    ) -> Response:
+        principal = _caller_principal(caller)
+        try:
+            await asyncio.to_thread(strategy_workspace_service._handle_context, handle, principal)
+            await asyncio.to_thread(strategy_workspace_service._require_session_service)
+        except (StrategyWorkspaceError, StrategyHandleError) as exc:
+            return _strategy_error_response(exc)
+        gen = strategy_workspace_service.stream_events(
+            handle,
+            principal=principal,
+            is_disconnected=request.is_disconnected,
+            shutdown_event=shutdown_event,
+        )
+        return StreamingResponse(
+            gen,
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    @app.get("/api/strategy/handoffs/{handoff_key}/snapshot")
+    async def api_strategy_handoff_snapshot(
+        handoff_key: str,
+        caller: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        return await _strategy_workspace_call(
+            strategy_workspace_service.agy_snapshot,
+            handoff_key,
+            principal=_caller_principal(caller),
+        )
+
+    @app.post("/api/strategy/handoffs/{handoff_key}/prompt")
+    async def api_strategy_handoff_prompt(
+        handoff_key: str,
+        request: Request,
+        caller: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        body = await _optional_json_body(request)
+        return await _strategy_workspace_call(
+            strategy_workspace_service.agy_prompt,
+            handoff_key,
+            str(body.get("text") or ""),
+            principal=_caller_principal(caller),
+            idempotency_key=str(body.get("idempotency_key") or ""),
+        )
 
     @app.post("/api/refresh")
     async def api_refresh(_: CallerIdentity = Depends(require_caller)) -> dict[str, Any]:
