@@ -978,6 +978,82 @@ def _share_clean_model(value: Any) -> str:
     return text
 
 
+_SHARE_CANONICAL_ROLE_RE = re.compile(r"^(astra|neon)-[a-z0-9][a-z0-9-]*$")
+_SHARE_V3_SLOT = "afforda" + "bot-v3"
+SHARE_PERMANENT_VOICES = (
+    "astra-prime",
+    "neon-prime",
+    f"astra-{_SHARE_V3_SLOT}",
+    f"neon-{_SHARE_V3_SLOT}",
+    "astra-asl",
+    "neon-asl",
+)
+
+
+def _share_role_agent(value: Any) -> str:
+    tok = _share_slot_token(value)
+    parts = [part for part in tok.split("-") if part]
+    has_astra = "astra" in parts
+    has_neon = "neon" in parts
+    if has_astra == has_neon:
+        return ""
+    return "astra" if has_astra else "neon"
+
+
+def _share_is_canonical_role(value: Any) -> bool:
+    raw = str(value or "").strip().lower()
+    return bool(_SHARE_CANONICAL_ROLE_RE.match(raw))
+
+
+def _share_canonical_sender_role(project: Any, sender: Any) -> str:
+    raw = str(sender or "").strip().lower()
+    agent = _share_role_agent(raw)
+    slot = _share_slot_token(project)
+    if agent and slot:
+        candidate = f"{agent}-{slot}"
+        return candidate if _share_is_canonical_role(candidate) else ""
+    if _share_is_canonical_role(raw):
+        return raw
+    return ""
+
+
+def _share_role_slot(value: Any) -> str:
+    raw = str(value or "").strip().lower()
+    if not _share_is_canonical_role(raw):
+        return ""
+    return raw.split("-", 1)[1]
+
+
+def _share_round_key_map(value: Any) -> dict[str, str]:
+    out: dict[str, str] = {}
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            role = str(key or "").strip()
+            round_key = str(item or "").strip()
+            if role and round_key:
+                out[role] = round_key
+    return out
+
+
+def _share_round_key_for(
+    recipient: Any,
+    round_keys: Mapping[str, Any] | None,
+    round_key: Any = "",
+) -> str:
+    role = str(recipient or "").strip()
+    if isinstance(round_keys, Mapping):
+        direct = round_keys.get(role)
+        if isinstance(direct, str) and direct.strip():
+            return direct.strip()
+        role_tok = _share_slot_token(role)
+        if role_tok:
+            for key, value in round_keys.items():
+                if _share_slot_token(key) == role_tok:
+                    if isinstance(value, str) and value.strip():
+                        return value.strip()
+    return str(round_key or "").strip()
+
+
 class StrategyWorkspaceError(Exception):
     """Public Strategy workspace error with an HTTP status and sanitized body."""
 
@@ -3444,6 +3520,15 @@ class StrategyWorkspaceService:
             return None
         return dict(setup)
 
+    def _share_canonical_sender(self, share: Mapping[str, Any]) -> str:
+        sender = str(share.get("sender_role") or share.get("role") or "").strip()
+        if not sender:
+            cid = str(share.get("client") or "").strip()
+            meta = self.client_by_id.get(cid) if cid else None
+            if meta:
+                sender = str(meta.get("participant") or cid).strip()
+        return _share_canonical_sender_role(share.get("project"), sender)
+
     def _share_dispatch_prompt(
         self,
         share: Mapping[str, Any],
@@ -3451,7 +3536,7 @@ class StrategyWorkspaceService:
         topic_id: str,
         round_key: str,
     ) -> str:
-        sender = str(
+        sender = self._share_canonical_sender(share) or str(
             share.get("sender_role")
             or share.get("role")
             or share.get("client")
@@ -3529,6 +3614,7 @@ class StrategyWorkspaceService:
         topic_id: str,
         round_key: str,
         principal: str,
+        round_keys: Mapping[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
         with self._lock:
             state = self._load_locked()
@@ -3536,6 +3622,7 @@ class StrategyWorkspaceService:
         share_key = str(share.get("share_key") or "")
         rows: list[dict[str, Any]] = []
         for role in invited_to:
+            row_round_key = _share_round_key_for(role, round_keys, round_key)
             row: dict[str, Any] = {
                 "recipient": role,
                 "role": role,
@@ -3547,6 +3634,7 @@ class StrategyWorkspaceService:
                 "reason": "recipient_not_connected",
                 "error": "",
                 "slot": "",
+                "round_key": row_round_key,
                 "reply_summary": "",
             }
             slot = self._resolve_recipient_slot(
@@ -3562,7 +3650,7 @@ class StrategyWorkspaceService:
                 rows.append(row)
                 continue
             text = self._share_dispatch_prompt(
-                share, topic_id=topic_id, round_key=round_key
+                share, topic_id=topic_id, round_key=row_round_key or round_key
             )
             idem = f"share:{share_key}:{role}"
             ok, reason = self._dispatch_share_prompt(
@@ -3626,6 +3714,11 @@ class StrategyWorkspaceService:
         ]
         topic_id = str(stored.get("topic_id") or share.get("topic_id") or "")
         round_key = str(stored.get("round_key") or share.get("round_key") or "")
+        round_keys = _share_round_key_map(stored.get("round_keys"))
+        if not round_keys:
+            round_keys = _share_round_key_map(share.get("round_keys"))
+        if not round_keys and round_key:
+            round_keys = {role: round_key for role in invited_to}
         capture_key = str(stored.get("capture_key") or "")
         published = bool(stored.get("published", share.get("published", True)))
         out: dict[str, Any] = {
@@ -3639,6 +3732,7 @@ class StrategyWorkspaceService:
             "answered_by": answered_by,
             "topic_id": topic_id,
             "round_key": round_key,
+            "round_keys": round_keys,
             "capture_revision": str(stored.get("revision") or ""),
             "recipient_statuses": statuses,
             "receipt": stored,
@@ -3722,6 +3816,7 @@ class StrategyWorkspaceService:
                 )
             topic_id = str(delivered.get("topic_id") or share_copy.get("topic_id") or "")
             round_key = str(delivered.get("round_key") or "")
+            round_keys = _share_round_key_map(delivered.get("round_keys"))
             raw_invited = delivered.get("invited_to")
             invited_to = (
                 self._normalize_share_roles(raw_invited)
@@ -3730,12 +3825,20 @@ class StrategyWorkspaceService:
             )
             if not invited_to:
                 invited_to = [str(x) for x in (share_copy.get("recipients") or [])]
+            if not round_key and round_keys:
+                round_key = next(iter(round_keys.values()))
+            if not round_keys and round_key:
+                round_keys = {role: round_key for role in invited_to}
+            for role in invited_to:
+                if role not in round_keys and round_key:
+                    round_keys.setdefault(role, round_key)
             statuses = self._build_share_recipient_statuses(
                 share_copy,
                 invited_to,
                 topic_id=topic_id,
                 round_key=round_key,
                 principal=principal,
+                round_keys=round_keys,
             )
             delivered_to = [
                 str(row.get("recipient") or "")
@@ -3747,6 +3850,7 @@ class StrategyWorkspaceService:
             delivery_receipt = {
                 "topic_id": topic_id,
                 "round_key": round_key,
+                "round_keys": round_keys,
                 "invited_to": invited_to,
                 "delivered_to": delivered_to,
                 "answered_by": answered_by,
@@ -3775,6 +3879,7 @@ class StrategyWorkspaceService:
                 share["receipt"] = delivery_receipt
                 share["topic_id"] = topic_id
                 share["round_key"] = round_key
+                share["round_keys"] = round_keys
                 share["published"] = delivery_receipt["published"]
                 share["invited_to"] = invited_to
                 share["delivered_to"] = delivered_to
@@ -3842,7 +3947,17 @@ class StrategyWorkspaceService:
         return bool(rk and rk in _share_slot_token(text))
 
     def _share_reply_summary(self, reply: Mapping[str, Any]) -> str:
-        for field in ("summary", "text", "body", "comment", "content", "message"):
+        for field in (
+            "summary",
+            "text",
+            "body",
+            "comment",
+            "content",
+            "message",
+            "SUMMARY",
+            "headline",
+            "tldr",
+        ):
             val = reply.get(field)
             if isinstance(val, str) and val.strip():
                 return redact_strategy_text(val.strip())
@@ -3876,6 +3991,7 @@ class StrategyWorkspaceService:
                 "recipient_statuses": [],
                 "topic_id": str(share_copy.get("topic_id") or ""),
                 "round_key": "",
+                "round_keys": {},
                 "capture_revision": "",
                 "standing_subscription": False,
                 "revision": current_revision,
@@ -3902,6 +4018,11 @@ class StrategyWorkspaceService:
                 or []
             )
         ]
+        round_keys = _share_round_key_map(stored_receipt.get("round_keys"))
+        if not round_keys:
+            round_keys = _share_round_key_map(share_copy.get("round_keys"))
+        if not round_keys and round_key:
+            round_keys = {role: round_key for role in invited_to}
         readback_available = self._share_reader is not None
         readback_reason = "" if readback_available else "readback_unconfigured"
         replies: list[dict[str, Any]] = []
@@ -3911,6 +4032,7 @@ class StrategyWorkspaceService:
                 "project": str(share_copy.get("project") or ""),
                 "topic_id": topic_id,
                 "round_key": round_key,
+                "round_keys": round_keys,
                 "recipients": [str(x) for x in (share_copy.get("recipients") or [])],
                 "invited_to": invited_to,
             }
@@ -3934,11 +4056,16 @@ class StrategyWorkspaceService:
             recipient = str(row.get("recipient") or row.get("role") or "").strip()
             if not recipient or row.get("answered"):
                 continue
+            row_round_key = _share_round_key_for(
+                recipient,
+                round_keys,
+                str(row.get("round_key") or round_key),
+            )
             summary = ""
             matched = False
             for reply in replies:
                 if self._share_reply_matches(
-                    reply, recipient=recipient, round_key=round_key
+                    reply, recipient=recipient, round_key=row_round_key
                 ):
                     matched = True
                     summary = self._share_reply_summary(reply)
@@ -3946,6 +4073,7 @@ class StrategyWorkspaceService:
             if matched:
                 row["answered"] = True
                 row["status"] = "answered"
+                row["round_key"] = row_round_key
                 row["reply_summary"] = summary
                 row["reason"] = ""
                 row["error"] = ""
@@ -3969,6 +4097,7 @@ class StrategyWorkspaceService:
         receipt_view = dict(stored_receipt)
         receipt_view["recipient_statuses"] = statuses
         receipt_view["answered_by"] = answered_by
+        receipt_view["round_keys"] = round_keys
         if changed:
             with self._lock:
                 fresh = self._load_locked()
@@ -3977,9 +4106,11 @@ class StrategyWorkspaceService:
                     fresh_receipt = dict(fresh_share.get("receipt") or {})
                     fresh_receipt["recipient_statuses"] = statuses
                     fresh_receipt["answered_by"] = answered_by
+                    fresh_receipt["round_keys"] = round_keys
                     fresh_share["receipt"] = fresh_receipt
                     fresh_share["recipient_statuses"] = statuses
                     fresh_share["answered_by"] = answered_by
+                    fresh_share["round_keys"] = round_keys
                     self._save_locked(fresh, bump_revision=False)
                     share_copy = dict(fresh_share)
                     stored_receipt = fresh_receipt
@@ -3996,6 +4127,7 @@ class StrategyWorkspaceService:
                 "answered_by": answered_by,
                 "topic_id": topic_id,
                 "round_key": round_key,
+                "round_keys": round_keys,
                 "recipient_statuses": statuses,
                 "receipt": receipt_view,
                 "revision": current_revision,

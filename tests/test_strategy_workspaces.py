@@ -3970,6 +3970,13 @@ def test_confirm_share_delivers_connected_sessions_and_reports_truthful_statuses
     dispatch_calls: list[dict[str, Any]] = []
     reader_contexts: list[dict[str, Any]] = []
     reader_replies: list[dict[str, Any]] = []
+    share_round_keys = {
+        "astra-asl": "round-share-1",
+        "neon-asl": "round-share-2",
+        "astra-prime": "round-share-3",
+        _SHARE_V3_ASTRA: "round-share-4",
+        "prime-reviewer": "round-share-5",
+    }
 
     def deliver(share: Any) -> dict[str, Any]:
         deliver_calls.append(dict(share))
@@ -3977,6 +3984,7 @@ def test_confirm_share_delivers_connected_sessions_and_reports_truthful_statuses
             "ok": True,
             "topic_id": "topic-share-1",
             "round_key": "round-share-1",
+            "round_keys": dict(share_round_keys),
             "invited_to": [
                 "astra-asl",
                 "neon-asl",
@@ -4072,6 +4080,7 @@ def test_confirm_share_delivers_connected_sessions_and_reports_truthful_statuses
     assert out["published"] is True
     assert out["topic_id"] == "topic-share-1"
     assert out["round_key"] == "round-share-1"
+    assert out["round_keys"] == share_round_keys
     assert out["capture_key"] == "cap-share-1"
     assert out["capture_revision"] == "7"
     assert out["delivered"] == 2
@@ -4088,6 +4097,9 @@ def test_confirm_share_delivers_connected_sessions_and_reports_truthful_statuses
     statuses = {row["recipient"]: row for row in out["recipient_statuses"]}
     assert statuses["astra-asl"]["status"] == "delivered"
     assert statuses["astra-asl"]["slot"] == "asl:opencode"
+    assert statuses["astra-asl"]["round_key"] == "round-share-1"
+    assert statuses["neon-asl"]["round_key"] == "round-share-2"
+    assert statuses["prime-reviewer"]["round_key"] == "round-share-5"
     assert statuses["astra-asl"]["published"] is True
     assert statuses["astra-asl"]["invited"] is True
     assert statuses["astra-asl"]["delivered"] is True
@@ -4113,10 +4125,13 @@ def test_confirm_share_delivers_connected_sessions_and_reports_truthful_statuses
     assert dispatch_calls[0]["idempotency_key"] == f"share:{key}:astra-asl"
     assert dispatch_calls[1]["idempotency_key"] == f"share:{key}:neon-asl"
     assert dispatch_calls[2]["idempotency_key"] == f"share:{key}:prime-reviewer"
-    for call in dispatch_calls[:2]:
-        assert "Alpha finding" in call["text"]
-        assert "topic-share-1" in call["text"]
-        assert "round-share-1" in call["text"]
+    assert "Strategy share from astra-asl" in dispatch_calls[0]["text"]
+    assert "Strategy share from astra-asl" in dispatch_calls[1]["text"]
+    assert "Alpha finding" in dispatch_calls[0]["text"]
+    assert "topic-share-1" in dispatch_calls[0]["text"]
+    assert "round-share-1" in dispatch_calls[0]["text"]
+    assert "round-share-2" in dispatch_calls[1]["text"]
+    assert "round-share-5" in dispatch_calls[2]["text"]
     raw = json.dumps({key_: val for key_, val in out.items() if key_ != "strategy_sessions"})
     for secret in (sh_alpha, hk_alpha, sh_beta, hk_prime):
         assert secret not in raw
@@ -4128,6 +4143,7 @@ def test_confirm_share_delivers_connected_sessions_and_reports_truthful_statuses
     assert replay["revision"] == out["revision"]
     assert replay["topic_id"] == out["topic_id"]
     assert replay["round_key"] == out["round_key"]
+    assert replay["round_keys"] == out["round_keys"]
     assert replay["capture_key"] == out["capture_key"]
     assert replay["published"] == out["published"]
     assert replay["invited_to"] == out["invited_to"]
@@ -4140,7 +4156,7 @@ def test_confirm_share_delivers_connected_sessions_and_reports_truthful_statuses
         {
             "role": "astra-asl",
             "round_key": "round-share-1",
-            "summary": "Astra independent take",
+            "SUMMARY": "Astra independent take",
             "provenance": "direct",
         },
         {
@@ -4151,14 +4167,15 @@ def test_confirm_share_delivers_connected_sessions_and_reports_truthful_statuses
         },
         {
             "role": "astra-prime",
-            "round_key": "round-share-1",
+            "round_key": "round-share-3",
             "summary": "Relayed take",
             "provenance": "relayed",
             "relayed_from": "astra-asl",
         },
         {
             "role": "neon-asl",
-            "body": "Neon independent reply on round-share-1",
+            "round_key": "round-share-2",
+            "summary": "Neon independent take",
             "provenance": "direct",
         },
     ]
@@ -4166,6 +4183,7 @@ def test_confirm_share_delivers_connected_sessions_and_reports_truthful_statuses
     assert read["published"] is True
     assert read["topic_id"] == "topic-share-1"
     assert read["round_key"] == "round-share-1"
+    assert read["round_keys"] == share_round_keys
     assert read["invited_to"] == out["invited_to"]
     assert read["delivered_to"] == out["delivered_to"]
     assert read["answered_by"] == ["astra-asl", "neon-asl"]
@@ -4173,14 +4191,17 @@ def test_confirm_share_delivers_connected_sessions_and_reports_truthful_statuses
     assert read["readback_reason"] == ""
     assert reader_contexts[-1]["topic_id"] == "topic-share-1"
     assert reader_contexts[-1]["round_key"] == "round-share-1"
+    assert reader_contexts[-1]["round_keys"] == share_round_keys
     assert reader_contexts[-1]["share_key"] == key
     assert reader_contexts[-1]["project"] == "asl"
     read_statuses = {row["recipient"]: row for row in read["recipient_statuses"]}
     assert read_statuses["astra-asl"]["status"] == "answered"
     assert read_statuses["astra-asl"]["answered"] is True
     assert read_statuses["astra-asl"]["reply_summary"] == "Astra independent take"
+    assert read_statuses["astra-asl"]["round_key"] == "round-share-1"
     assert read_statuses["neon-asl"]["status"] == "answered"
-    assert read_statuses["neon-asl"]["reply_summary"] == "Neon independent reply on round-share-1"
+    assert read_statuses["neon-asl"]["round_key"] == "round-share-2"
+    assert read_statuses["neon-asl"]["reply_summary"] == "Neon independent take"
     assert read_statuses["astra-prime"]["status"] == "invited"
     assert read_statuses["astra-prime"]["answered"] is False
     assert read_statuses["prime-reviewer"]["status"] == "failed"
@@ -4220,5 +4241,66 @@ def test_read_share_returns_unconfirmed_preview_state_and_unconfigured_readback(
     assert pending["recipient_statuses"] == []
     assert pending["delivered_to"] == []
     assert pending["answered_by"] == []
+    assert pending["round_keys"] == {}
     assert pending["readback_available"] is False
     assert pending["readback_reason"] == "share_not_confirmed"
+
+
+def test_read_share_falls_back_to_shared_round_key_and_helper_capture_fields(
+    tmp_path: Path,
+) -> None:
+    reader_replies: list[dict[str, Any]] = []
+
+    def deliver(share: Any) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "topic_id": "topic-shared-1",
+            "round_key": "round-shared-1",
+            "invited_to": ["astra-asl", "neon-asl"],
+            "revision": "3",
+        }
+
+    def reader(context: Any) -> list[dict[str, Any]]:
+        return list(reader_replies)
+
+    service = _share_role_service(
+        tmp_path, share_deliverer=deliver, share_reader=reader
+    )
+    preview = service.preview_share(
+        project="asl",
+        client="opencode",
+        finding="Shared finding",
+        recipients=["astra-asl", "neon-asl"],
+        principal="alpha",
+    )
+    key = preview["share_key"]
+    out = service.confirm_share(key, consent=True, principal="alpha")
+    assert out["round_key"] == "round-shared-1"
+    assert out["round_keys"] == {
+        "astra-asl": "round-shared-1",
+        "neon-asl": "round-shared-1",
+    }
+    reader_replies[:] = [
+        {
+            "role": "astra-asl",
+            "round_key": "round-shared-1",
+            "SUMMARY": "Astra uppercase summary",
+            "headline": "Astra headline",
+            "provenance": "direct",
+        },
+        {
+            "role": "neon-asl",
+            "round_key": "round-shared-1",
+            "headline": "Neon headline",
+            "tldr": "Neon tldr",
+            "provenance": "direct",
+        },
+    ]
+    read = service.read_share(key, principal="alpha")
+    assert read["round_keys"] == out["round_keys"]
+    statuses = {row["recipient"]: row for row in read["recipient_statuses"]}
+    assert statuses["astra-asl"]["status"] == "answered"
+    assert statuses["astra-asl"]["reply_summary"] == "Astra uppercase summary"
+    assert statuses["neon-asl"]["status"] == "answered"
+    assert statuses["neon-asl"]["reply_summary"] == "Neon headline"
+    assert service._share_reply_summary({"tldr": "Only tldr"}) == "Only tldr"

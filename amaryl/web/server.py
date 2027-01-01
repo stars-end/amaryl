@@ -121,12 +121,17 @@ from ..async_utils import await_or_shutdown
 from .alerts import AlertStore, extract_closed_bead_ids, safe_alert_key, sync_degraded_source_alert
 from .poller import BoardPoller
 from .strategy_workspaces import (
+    SHARE_PERMANENT_VOICES,
     STRATEGY_SHARE_POSITIONS,
     StrategyWorkspaceError,
     StrategyWorkspaceService,
     WorkspaceStore,
     _StrategyEventLoopBridge,
+    _share_canonical_sender_role,
     _share_clean_model,
+    _share_is_canonical_role,
+    _share_role_slot,
+    _share_slot_token,
     discover_agy_originals,
     discover_desktop_cli_originals,
     discover_opencode_sessions,
@@ -913,6 +918,7 @@ def create_app(
             "ok": True,
             "topic_id": f"demo-topic-{share.get('project') or 'strategy'}",
             "round_key": round_key,
+            "round_keys": {role: round_key for role in recipients},
             "invited_to": recipients,
             "revision": "demo-1",
         }
@@ -959,12 +965,24 @@ def create_app(
             finding = str(share.get("finding") or "").strip()
             artifact_id = str(share.get("artifact_id") or "").strip()
             topic = str(share.get("topic_id") or "").strip()
-            recipients = [str(x) for x in (share.get("recipients") or []) if str(x).strip()]
+            recipients: list[str] = []
+            for item in share.get("recipients") or []:
+                role = str(item or "").strip()
+                if role and role not in recipients:
+                    recipients.append(role)
+            if not recipients:
+                raise RuntimeError("share has no recipients")
+            for recipient in recipients:
+                if not _share_is_canonical_role(recipient):
+                    raise RuntimeError(f"share recipient is not a canonical voice: {recipient}")
             safe_key = re.sub(r"[^A-Za-z0-9.:-]", "-", share_key)[:80] or "strategy-share"
             safe_project = re.sub(r"[^a-z0-9._-]", "-", project.lower()).strip("-") or "strategy"
             headline = (finding.splitlines()[0][:80] if finding else f"Strategy finding {project}")
             actor = str(share.get("principal") or os.environ.get("BEADS_ACTOR") or "").strip()
             role = str(share.get("sender_role") or share.get("role") or "").strip()
+            capture_role = _share_canonical_sender_role(project, role)
+            if capture_role and not _share_is_canonical_role(capture_role):
+                capture_role = ""
             app = str(share.get("app") or "").strip()
             model = _share_clean_model(share.get("model"))
             position = str(share.get("position") or "").strip().lower()
@@ -973,7 +991,7 @@ def create_app(
             if not topic:
                 digest = hashlib.sha256(safe_key.encode("utf-8")).hexdigest()[:8]
                 alias = f"strategy-{safe_project[:20]}-{digest}"[:41].strip("-")
-                home_slot = ""
+                homes_by_slot: dict[str, str] = {}
                 try:
                     lproc = subprocess.run(
                         [*base, "list", "--json"],
@@ -984,19 +1002,36 @@ def create_app(
                     )
                     if lproc.returncode == 0:
                         ldata = json.loads(lproc.stdout or "{}")
-                        homes = ldata.get("homes") if isinstance(ldata, dict) else None
+                        homes = ldata.get("homes") if isinstance(ldata, Mapping) else None
                         if isinstance(homes, list):
                             for hrow in homes:
-                                slot = (
-                                    str((hrow or {}).get("slot") or "").strip().lower()
+                                raw_slot = (
+                                    str((hrow or {}).get("slot") or "").strip()
                                     if isinstance(hrow, Mapping)
-                                    else ""
+                                    else str(hrow or "").strip()
                                 )
-                                if slot and slot == safe_project:
-                                    home_slot = slot
-                                    break
+                                slot_tok = _share_slot_token(raw_slot)
+                                if slot_tok and slot_tok not in homes_by_slot:
+                                    homes_by_slot[slot_tok] = raw_slot
                 except Exception:
-                    home_slot = ""
+                    homes_by_slot = {}
+                home_candidates: list[str] = []
+                project_slot = _share_slot_token(project)
+                if project_slot:
+                    home_candidates.append(project_slot)
+                for recipient in recipients:
+                    slot = _share_role_slot(recipient)
+                    if slot:
+                        home_candidates.append(_share_slot_token(slot))
+                home_slots: list[str] = []
+                seen_slots: set[str] = set()
+                for slot_tok in home_candidates:
+                    if not slot_tok or slot_tok in seen_slots:
+                        continue
+                    seen_slots.add(slot_tok)
+                    provisioned = homes_by_slot.get(slot_tok)
+                    if provisioned:
+                        home_slots.append(provisioned)
                 argv = [
                     *base,
                     "topic",
@@ -1007,8 +1042,8 @@ def create_app(
                     "--key",
                     f"{safe_key}-topic",
                 ]
-                if home_slot:
-                    argv.extend(["--home", home_slot])
+                for slot in home_slots:
+                    argv.extend(["--home", slot])
                 if actor:
                     argv.extend(["--actor", actor])
                 argv.extend(["--json", "--", headline])
@@ -1021,57 +1056,91 @@ def create_app(
                     raise RuntimeError("topic create returned no topic")
 
             evidence = artifact_id or f"strategy-share:{safe_key}"
-            round_key = f"{safe_key}-round"
-            round_argv = [
-                *base,
-                "round",
-                "--mode",
-                "named",
-                "--participants",
-                ",".join(recipients),
-                "--question",
-                finding,
-                "--summary",
-                finding,
-                "--evidence",
-                evidence,
-                "--key",
-                round_key,
-                "--actor",
-                actor,
-            ]
-            if model:
-                round_argv.extend(["--model", model])
-            round_argv.extend(["--json", "--", topic])
-            rproc = subprocess.run(
-                round_argv, capture_output=True, text=True, timeout=timeout, check=False
-            )
-            if rproc.returncode != 0:
-                raise RuntimeError(f"round failed ({rproc.returncode})")
-            try:
-                rdata = json.loads(rproc.stdout or "{}")
-            except ValueError as exc:
-                raise RuntimeError("round returned invalid json") from exc
-            if not isinstance(rdata, Mapping):
-                rdata = {}
-            round_key_out = str(
-                rdata.get("round_key") or rdata.get("key") or round_key
-            )
-            invited_raw = None
-            for key in ("invited_to", "invited", "participants", "roles"):
-                if key in rdata:
-                    invited_raw = rdata.get(key)
-                    break
-            invited_to = _role_names(invited_raw) or list(recipients)
-            topic_out = str(
-                rdata.get("topic_id") or rdata.get("target") or rdata.get("topic") or topic
-            )
-            revision = str(
-                rdata.get("revision")
-                or rdata.get("comment_count")
-                or rdata.get("comment_revision")
-                or ""
-            )
+            round_specs: list[tuple[str, list[str], str]] = []
+            if len(recipients) == 1:
+                round_specs.append(("named", list(recipients), f"{safe_key}-round"))
+            elif len(recipients) == 2:
+                round_specs.append(("pair", list(recipients), f"{safe_key}-round"))
+            elif len(recipients) == 6 and set(recipients) == set(SHARE_PERMANENT_VOICES):
+                round_specs.append(("six", list(SHARE_PERMANENT_VOICES), f"{safe_key}-round"))
+            else:
+                for index, recipient in enumerate(recipients, start=1):
+                    round_specs.append(("named", [recipient], f"{safe_key}-r{index}"))
+            invited_to: list[str] = []
+            round_keys_out: dict[str, str] = {}
+            round_key_out = ""
+            topic_out = topic
+            revision = ""
+            for mode, participants, spec_key in round_specs:
+                round_argv = [
+                    *base,
+                    "round",
+                    "--mode",
+                    mode,
+                    "--participants",
+                    ",".join(participants),
+                    "--question",
+                    finding,
+                    "--summary",
+                    finding,
+                    "--evidence",
+                    evidence,
+                    "--key",
+                    spec_key,
+                    "--actor",
+                    actor,
+                ]
+                if model:
+                    round_argv.extend(["--model", model])
+                round_argv.extend(["--json", "--", topic_out])
+                rproc = subprocess.run(
+                    round_argv, capture_output=True, text=True, timeout=timeout, check=False
+                )
+                if rproc.returncode != 0:
+                    raise RuntimeError(f"round failed ({rproc.returncode})")
+                try:
+                    rdata = json.loads(rproc.stdout or "{}")
+                except ValueError as exc:
+                    raise RuntimeError("round returned invalid json") from exc
+                if not isinstance(rdata, Mapping):
+                    raise RuntimeError("round returned invalid json")
+                response_key = str(
+                    rdata.get("round_key") or rdata.get("key") or spec_key
+                )
+                if not round_key_out:
+                    round_key_out = response_key
+                round_payload = rdata.get("round")
+                participants_raw = (
+                    round_payload.get("participants")
+                    if isinstance(round_payload, Mapping)
+                    else None
+                )
+                round_invited = _role_names(participants_raw)
+                if not round_invited:
+                    raise RuntimeError("round returned no participants")
+                for participant in participants:
+                    round_keys_out[participant] = response_key
+                for invited_role in round_invited:
+                    if invited_role not in invited_to:
+                        invited_to.append(invited_role)
+                    round_keys_out[invited_role] = response_key
+                raw_topic = rdata.get("topic_id") or rdata.get("target") or rdata.get("topic")
+                if isinstance(raw_topic, Mapping):
+                    raw_topic = (
+                        raw_topic.get("topic_id")
+                        or raw_topic.get("id")
+                        or raw_topic.get("alias")
+                        or ""
+                    )
+                if str(raw_topic or "").strip():
+                    topic_out = str(raw_topic).strip()
+                rev_val = rdata.get("revision")
+                if rev_val is None:
+                    rev_val = rdata.get("comment_count") or rdata.get("comment_revision")
+                if rev_val not in (None, ""):
+                    revision = str(rev_val)
+            if not round_key_out:
+                raise RuntimeError("round returned no round key")
             capture_key = ""
             if position:
                 capture_argv = [
@@ -1084,8 +1153,8 @@ def create_app(
                     f"--evidence={evidence}",
                     f"--key={safe_key}",
                 ]
-                if role:
-                    capture_argv.append(f"--role={role}")
+                if capture_role:
+                    capture_argv.append(f"--role={capture_role}")
                 if actor:
                     capture_argv.append(f"--actor={actor}")
                 if app:
@@ -1103,26 +1172,33 @@ def create_app(
                 except ValueError as exc:
                     raise RuntimeError("capture returned invalid json") from exc
                 if not isinstance(cdata, Mapping):
-                    cdata = {}
+                    raise RuntimeError("capture returned invalid json")
                 capture_key = str(
                     cdata.get("capture_key")
                     or cdata.get("key")
                     or cdata.get("comment_id")
                     or safe_key
                 )
-                revision = str(
-                    cdata.get("revision")
-                    or cdata.get("comment_count")
-                    or cdata.get("comment_revision")
-                    or revision
-                )
-                topic_out = str(
-                    cdata.get("topic_id") or cdata.get("target") or cdata.get("topic") or topic_out
-                )
+                rev_val = cdata.get("revision")
+                if rev_val is None:
+                    rev_val = cdata.get("comment_count") or cdata.get("comment_revision")
+                if rev_val not in (None, ""):
+                    revision = str(rev_val)
+                raw_topic = cdata.get("topic_id") or cdata.get("target") or cdata.get("topic")
+                if isinstance(raw_topic, Mapping):
+                    raw_topic = (
+                        raw_topic.get("topic_id")
+                        or raw_topic.get("id")
+                        or raw_topic.get("alias")
+                        or ""
+                    )
+                if str(raw_topic or "").strip():
+                    topic_out = str(raw_topic).strip()
             out: dict[str, Any] = {
                 "ok": True,
                 "topic_id": topic_out,
                 "round_key": round_key_out,
+                "round_keys": round_keys_out,
                 "invited_to": invited_to,
                 "revision": revision,
             }
