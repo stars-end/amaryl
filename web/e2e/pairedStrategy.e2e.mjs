@@ -386,6 +386,7 @@ async function scenarioReturnToActiveSetup({ context, state }) {
   });
   assert(scrollPlan.max > 80, "alpha transcript not scrollable: " + JSON.stringify(scrollPlan));
   await page.waitForTimeout(350);
+  if (narrow) await selectPane(page, "shared");
   await page.locator('[data-testid="strategy-companion-tab-decisions"]').click();
   if (narrow) {
     await page.locator('[data-testid="strategy-pane-agy"]').click();
@@ -425,9 +426,11 @@ async function scenarioReturnToActiveSetup({ context, state }) {
   assertEqual(state.promptCalls.length, promptsAfterSend, "project switches sent no prompt");
   const draftValue = await composer.evaluate((el) => el.value);
   assertEqual(draftValue, "Alpha draft kept across switches", "draft restored");
-  const rail = page.locator('[data-testid="strategy-companion-rail"]');
-  assertEqual(await rail.getAttribute("data-active-tab"), "decisions", "rail tab restored");
-  assertEqual(await rail.getAttribute("data-collapsed"), "true", "rail collapsed restored");
+  if (!narrow) {
+    const rail = page.locator('[data-testid="strategy-companion-rail"]');
+    assertEqual(await rail.getAttribute("data-active-tab"), "decisions", "rail tab restored");
+    assertEqual(await rail.getAttribute("data-collapsed"), "true", "rail collapsed restored");
+  }
   if (narrow) {
     const opencodeVisible = await page.locator('[data-testid="strategy-opencode-pane"]').isVisible();
     const agyVisible = await page.locator('[data-testid="strategy-agy-pane"]').isVisible();
@@ -444,6 +447,11 @@ async function scenarioReturnToActiveSetup({ context, state }) {
     Math.abs(restoredScroll - scrollPlan.target) <= 2,
     "scroll restored: expected " + scrollPlan.target + ", got " + restoredScroll
   );
+  if (narrow) {
+    await selectPane(page, "shared");
+    const rail = page.locator('[data-testid="strategy-companion-rail"]');
+    assertEqual(await rail.getAttribute("data-active-tab"), "decisions", "rail tab restored on narrow");
+  }
   assertEqual(execution.url(), execUrlBefore, "execution URL unchanged");
   assertEqual(await execRoot.getAttribute("data-route"), execRouteBefore, "execution route unchanged");
   assertEqual(await execRoot.getAttribute("data-workspace"), execWsBefore, "execution workspace unchanged");
@@ -482,6 +490,10 @@ async function scenarioArtifactBesidePair({ context, state }) {
     const agyVisible = await page.locator('[data-testid="strategy-agy-pane"]').isVisible();
     assert(opencodeVisible && !agyVisible, "phone pane switch hides pair and shared panes");
     await selectPane(page, "shared");
+    const narrowRail = page.locator('[data-testid="strategy-companion-rail"]');
+    assertEqual(await narrowRail.getAttribute("data-active-tab"), "artifacts", "phone returns to artifacts tab");
+    await page.waitForSelector('[data-testid="strategy-companion-artifact-list"]', { timeout: 15000 });
+    await page.locator('[data-testid="strategy-companion-artifact-open"]').first().click();
     await page.waitForSelector('[data-testid="artifact-side-pane"]', { state: "visible", timeout: 15000 });
     await waitForPaneText(page, "artifact-viewer-text", "Shared strategy artifact for review.");
   } else {
