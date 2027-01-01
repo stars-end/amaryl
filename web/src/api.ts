@@ -21,6 +21,7 @@ import type {
   FleetActivityResponse,
   HealthResponse,
   HostStatusResponse,
+  OpenCodeMessage,
   OpenCodeSessionAsset,
   OpenCodeSessionAssetPage,
   OpenCodeSessionSnapshot,
