@@ -64,6 +64,13 @@ export function WorkerStats({ model, pool, tall, leadRow, leads, onOpenUsage }: 
   const capacityText = hasCapacity ? capacityLine(capacity) : ''
   const detail = [model.slotsText, capacityText, model.capacitySummaryText, ...model.perRepo.map((r) => `${r.repo} ${r.running}`)].filter(Boolean).join(' · ')
   const compact = [model.slotsText, reposRunning ? `${reposRunning} ${reposRunning === 1 ? 'repo' : 'repos'}` : ''].filter(Boolean).join(' · ') || 'Stats'
+  const hostValue = pool.host.available
+    ? [
+        pool.host.label,
+        pool.host.memoryPct !== null ? `RAM ${pool.host.memoryText}` : '',
+        pool.host.cpuPct !== null ? `CPU ${pool.host.cpuText}` : '',
+      ].filter(Boolean).join(' · ')
+    : ''
   return (
     <RailSectionShell
       section="stats"
@@ -82,7 +89,7 @@ export function WorkerStats({ model, pool, tall, leadRow, leads, onOpenUsage }: 
       className="border-y border-sidebar-border py-0"
     >
       {model.slotsText && (
-        <div className={ROW} data-stat="slots-row" title="Remote worker slots in use (from /api/usage)">
+        <div className={ROW} data-stat="slots-row" title={model.slotsTitle}>
           <span className={KEY}>Slots</span>
           <span className={cn(VALUE, 'ml-auto')} data-stat="slots">
             {model.slotsText}
@@ -156,12 +163,10 @@ export function WorkerStats({ model, pool, tall, leadRow, leads, onOpenUsage }: 
         </div>
       ))}
       {pool.host.available && (pool.host.memoryPct !== null || pool.host.cpuPct !== null) && (
-        <div className={ROW} title={pool.host.label}>
+        <div className={ROW} title={hostValue}>
           <span className={KEY}>Host</span>
-          <span className={cn(VALUE, 'ml-auto min-w-0 truncate')} data-stat="host">
-            {pool.host.label}
-            {pool.host.memoryPct !== null ? ` · RAM ${pool.host.memoryText}` : ''}
-            {pool.host.cpuPct !== null ? ` · CPU ${pool.host.cpuText}` : ''}
+          <span className={cn(VALUE, 'ml-auto min-w-0 shrink truncate')} data-stat="host">
+            {hostValue}
           </span>
         </div>
       )}

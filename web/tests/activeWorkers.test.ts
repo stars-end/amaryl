@@ -311,6 +311,42 @@ test('worker stats: lead capacity rows are omitted when the board carries no lea
   assert.doesNotMatch(render([{ slug: 'idle', lead: 'idle-lane', coding_workers: 0, pr_pending: 0, deferred_holds: 0 }]), /data-stat="lead-row"/)
 })
 
+test('worker stats: host row exposes full text in title and truncates instead of hard-clipping', async () => {
+  const { WorkerStats } = (await loadTsx('src/shell/WorkerStats.tsx')) as { WorkerStats: (p: never) => unknown }
+  const usage = {
+    compute: {
+      host: {
+        available: true,
+        label: 'lab-1',
+        memory: { available: true, used_gb: 10, free_gb: 14, total_gb: 24, used_pct: 54 },
+        cpu: { available: true, load_1m: 1, load_5m: 1, load_15m: 1, cores: 8, used_pct: 12 },
+      },
+      colab: { available: true, remote_active_workers: 0, remote_capacity: 0, max_capacity: 16 },
+    },
+  } as never
+  const built = buildActiveWorkers(model(), usage)
+  const html = String(
+    renderToStaticMarkup(
+      createElement(WorkerStats as never, {
+        model: built,
+        pool: buildQuotaPoolMetrics(usage),
+        tall: true,
+        onOpenUsage: () => {},
+      } as never),
+    ),
+  )
+  const hostRow = /<div\b[^>]*title="([^"]*)"[^>]*>\s*<span[^>]*>Host<\/span>[\s\S]*?data-stat="host">([\s\S]*?)<\/span>/.exec(html)
+  assert.ok(hostRow, 'the host row renders')
+  assert.match(hostRow[1], /lab-1 · RAM 54% · 14G free · CPU 12% · 8 cores/)
+  assert.equal(hostRow[2].trim(), hostRow[1])
+  const hostSpan = /<span\b[^>]*data-stat="host"[^>]*>/.exec(html)?.[0] ?? ''
+  assert.match(hostSpan, /min-w-0/)
+  assert.match(hostSpan, /truncate/)
+  assert.doesNotMatch(hostSpan, /shrink-0/)
+  assert.match(html, /data-stat="slots-row"[^>]*title="[^"]*0 warm \/ 16 max"/)
+  assert.match(html, /data-stat="slots">\s*0 \/ 16 slots \(idle\)\s*</)
+})
+
 test('active workers: label is the bead title when the board knows it, else the bead id; host and elapsed from the payload', () => {
   const out = buildActiveWorkers(model({ issueTitle: (id) => (id === 'fx-c' ? 'Fixture permission gate' : undefined) }))
   assert.equal(out.running[0].label, 'Fixture permission gate')
@@ -366,6 +402,19 @@ test('active workers: stats count only what the payload carries', () => {
   assert.equal(none.slotsText, '')
   const unavailable = buildActiveWorkers(model(), { ...usage, compute: { colab: { available: false } } } as unknown as UsageResponse)
   assert.equal(unavailable.slotsText, '')
+  // Spun-down pool: the configured ceiling stays the denominator, flagged idle.
+  const idleUsage = { ...usage, compute: { ...usage.compute, colab: { available: true, remote_active_workers: 0, remote_capacity: 0, max_capacity: 16 } } } as UsageResponse
+  const idle = buildActiveWorkers(model(), idleUsage)
+  assert.equal(idle.slotsText, '0 / 16 slots (idle)')
+  assert.match(idle.slotsTitle, /0 warm \/ 16 max/)
+  // Partially warm pool: still the configured ceiling, warm count in the tooltip.
+  const warmUsage = { ...usage, compute: { ...usage.compute, colab: { available: true, remote_active_workers: 2, remote_capacity: 8, max_capacity: 16 } } } as UsageResponse
+  const warm = buildActiveWorkers(model(), warmUsage)
+  assert.equal(warm.slotsText, '2 / 16 slots')
+  assert.match(warm.slotsTitle, /8 warm \/ 16 max/)
+  // No configured capacity at all: omitted, never `0 / 0 slots`.
+  const zeroUsage = { ...usage, compute: { ...usage.compute, colab: { available: true, remote_active_workers: 0, remote_capacity: 0, max_capacity: 0 } } } as UsageResponse
+  assert.equal(buildActiveWorkers(model(), zeroUsage).slotsText, '')
 })
 
 test('active workers: remote pool workers join their own repo by their worker repo', () => {

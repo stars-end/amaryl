@@ -188,6 +188,8 @@ export interface ActiveWorkersModel {
   recent: ActiveWorkerRow[]
   /** `3 / 8 slots` from `/api/usage`; '' when no payload carries a capacity. */
   slotsText: string
+  /** SLOTS row tooltip with warm/max capacity (`8 warm / 16 max`). */
+  slotsTitle: string
   /** Running count per repo in group order; repos with none are left out. */
   perRepo: Array<{ repo: string; running: number }>
   needsYouCount: number
@@ -347,6 +349,7 @@ export function buildActiveWorkers(
     running,
     recent: recent.slice(0, RECENT_LIMIT),
     slotsText: slotsText(usage),
+    slotsTitle: slotsTitle(usage),
     perRepo: perRepo(running, orderOfRepo),
     needsYouCount: running.filter((r) => r.needsYou).length,
     workerCount: running.length,
@@ -393,13 +396,32 @@ function workerHostText(w: WorkerSession): string {
   return w.remote ? 'remote' : ''
 }
 
-/** `3 / 8 slots` only when a payload carries both a running count and a capacity. */
+function colabSlotNumbers(colab: { remote_capacity?: number; max_capacity?: number } | null | undefined) {
+  const warm = typeof colab?.remote_capacity === 'number' && Number.isFinite(colab.remote_capacity) ? colab.remote_capacity : null
+  const configured = typeof colab?.max_capacity === 'number' && Number.isFinite(colab.max_capacity) ? colab.max_capacity : null
+  const max = Math.max(warm ?? 0, configured ?? 0)
+  const idle = warm === 0 && (configured ?? 0) > 0
+  return { warm, configured, max, idle }
+}
+
+/** `3 / 8 slots`; `0 / 16 slots (idle)` when configured capacity exists but no VM is warm; '' when no capacity is configured. */
 export function slotsText(usage: UsageResponse | null | undefined): string {
   const colab = usage?.compute?.colab
   if (!colab?.available) return ''
   if (typeof colab.remote_active_workers !== 'number') return ''
-  const max = typeof colab.remote_capacity === 'number' ? colab.remote_capacity : typeof colab.max_capacity === 'number' ? colab.max_capacity : null
-  return max == null ? '' : `${colab.remote_active_workers} / ${max} slots`
+  const { max, idle } = colabSlotNumbers(colab)
+  if (max <= 0) return ''
+  return idle ? `${colab.remote_active_workers} / ${max} slots (idle)` : `${colab.remote_active_workers} / ${max} slots`
+}
+
+/** SLOTS row tooltip: static wording plus `8 warm / 16 max` when the payload carries a capacity. */
+export function slotsTitle(usage: UsageResponse | null | undefined): string {
+  const base = 'Remote worker slots in use (from /api/usage)'
+  const colab = usage?.compute?.colab
+  if (!colab?.available) return base
+  const { warm, configured, max } = colabSlotNumbers(colab)
+  if (warm === null && configured === null) return base
+  return `${base} · ${warm === null ? `${max} max` : `${warm} warm / ${max} max`}`
 }
 
 function perRepo(running: ActiveWorkerRow[], orderOfRepo: Map<string, number>): Array<{ repo: string; running: number }> {

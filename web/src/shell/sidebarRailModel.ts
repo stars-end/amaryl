@@ -867,10 +867,16 @@ export function buildQuotaPoolMetrics(usage: UsageResponse | null | undefined): 
       : colabTone(cuBalance, colab?.cu_floor, true)
   const cuPct = colabAvailable && cuBalance !== null ? colabBarPct(cuBalance, colab?.cu_floor) : 0
   const slotsActive = colabAvailable && typeof colab?.remote_active_workers === 'number' ? colab.remote_active_workers : 0
-  const slotsMax =
-    colabAvailable && typeof (colab?.remote_capacity || colab?.max_capacity) === 'number'
-      ? Number(colab?.remote_capacity || colab?.max_capacity)
-      : 0
+  const slotsWarm =
+    colabAvailable && typeof colab?.remote_capacity === 'number' && Number.isFinite(colab.remote_capacity)
+      ? colab.remote_capacity
+      : null
+  const slotsConfigured =
+    colabAvailable && typeof colab?.max_capacity === 'number' && Number.isFinite(colab.max_capacity)
+      ? colab.max_capacity
+      : null
+  const slotsMax = Math.max(slotsWarm ?? 0, slotsConfigured ?? 0)
+  const slotsIdle = slotsWarm === 0 && (slotsConfigured ?? 0) > 0
   const slotsPct = slotsMax > 0 ? Math.max(4, Math.min(100, Math.round((slotsActive / slotsMax) * 100))) : 0
   const slotsTone: SidebarGaugeTone = !colabAvailable || slotsMax <= 0
     ? 'muted'
@@ -879,7 +885,7 @@ export function buildQuotaPoolMetrics(usage: UsageResponse | null | undefined): 
       : slotsActive / slotsMax >= 0.8
         ? 'attn'
         : 'live'
-  const slotsText = colabAvailable ? `${slotsActive} / ${slotsMax} slots` : 'n/a'
+  const slotsText = !colabAvailable || slotsMax <= 0 ? 'n/a' : `${slotsActive} / ${slotsMax} slots${slotsIdle ? ' (idle)' : ''}`
 
   return {
     host: {

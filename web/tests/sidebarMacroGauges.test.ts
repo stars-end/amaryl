@@ -352,9 +352,9 @@ describe('Quota & pool model', () => {
     assert.equal(m.host.cpuPct, 15)
     assert.equal(m.host.memoryText, '33% · 22G free')
     assert.equal(m.colab.cuText, '1600 CU')
-    assert.equal(m.colab.slotsText, '2 / 4 slots')
+    assert.equal(m.colab.slotsText, '2 / 12 slots')
     assert.equal(m.colab.slotsActive, 2)
-    assert.equal(m.colab.slotsMax, 4)
+    assert.equal(m.colab.slotsMax, 12)
     assert.equal(m.colab.slotsTone, 'live')
 
     const empty = buildQuotaPoolMetrics(null)
@@ -363,6 +363,23 @@ describe('Quota & pool model', () => {
     assert.equal(empty.host.memoryText, 'n/a')
     assert.equal(empty.colab.cuText, 'Not set')
     assert.equal(empty.colab.slotsText, 'n/a')
+  })
+
+  it('uses the configured ceiling when the pool is idle and reports n/a for a zero ceiling', () => {
+    const base = usageFixture()
+    const idle = { ...base, compute: { ...base.compute, colab: { ...base.compute.colab, remote_active_workers: 0, remote_capacity: 0, max_capacity: 16 } } }
+    const m = buildQuotaPoolMetrics(idle as never)
+    assert.equal(m.colab.slotsMax, 16)
+    assert.equal(m.colab.slotsText, '0 / 16 slots (idle)')
+    const warm = { ...base, compute: { ...base.compute, colab: { ...base.compute.colab, remote_active_workers: 2, remote_capacity: 8, max_capacity: 16 } } }
+    const w = buildQuotaPoolMetrics(warm as never)
+    assert.equal(w.colab.slotsMax, 16)
+    assert.equal(w.colab.slotsText, '2 / 16 slots')
+    const zero = { ...base, compute: { ...base.compute, colab: { ...base.compute.colab, remote_active_workers: 0, remote_capacity: 0, max_capacity: 0 } } }
+    const z = buildQuotaPoolMetrics(zero as never)
+    assert.equal(z.colab.slotsMax, 0)
+    assert.equal(z.colab.slotsText, 'n/a')
+    assert.equal(z.colab.slotsTone, 'muted')
   })
 
   it('reads active quota lockouts from gateway.limit_notices and skips gracefully when absent', () => {
