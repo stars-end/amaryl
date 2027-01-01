@@ -27,6 +27,20 @@ import {
   withProfile,
   type LayoutTier,
   type ProfilesDoc,
+  STRATEGY_SETUPS_KEY,
+  STRATEGY_SETUPS_VERSION,
+  STRATEGY_PROJECTS,
+  STRATEGY_PROJECT_IDS,
+  defaultStrategySetups,
+  cleanStrategySetups,
+  isStrategySetupKey,
+  strategySetupKey,
+  readStrategySetups,
+  serializeStrategySetups,
+  withStrategySetup,
+  removeStrategySetup,
+  persistStrategySetups,
+  type StrategySetupsDoc,
 } from '../src/sessions/layoutProfiles.ts'
 import { applyLayoutChoice, cleanLayout, defaultLayout, isModelUrl, makeSlot, SLOTS_KEY, type SlotsLayout } from '../src/sessions/paneSlots.ts'
 import { initialSlotState, slots, slotOfSession, isVisible, type SlotState } from '../src/sessions/slotReducer.ts'
@@ -429,3 +443,157 @@ describe('layoutProfiles: which saved URLs the session list may clear', () => {
     )
   })
 })
+
+describe('layoutProfiles: paired strategy setups', () => {
+  const handle = 'sh1_' + 'a'.repeat(32)
+  const handoff = 'hk1_' + 'b'.repeat(32)
+  const key = strategySetupKey('affordabot-v3', 'opencode', handle)
+  const railKey = strategySetupKey('prime', 'opencode', 'prime:opencode')
+
+  it('keys a private setup by project, client and opaque destination, never pane position', () => {
+    assert.equal(STRATEGY_SETUPS_KEY, 'amaryl.strategy.setups.v1')
+    assert.equal(STRATEGY_SETUPS_VERSION, 1)
+    assert.deepEqual(
+      STRATEGY_PROJECTS.map((p) => p.id),
+      ['affordabot-v3', 'prime', 'asl'],
+    )
+    assert.deepEqual(STRATEGY_PROJECT_IDS, ['affordabot-v3', 'prime', 'asl'])
+    assert.equal(key, 'affordabot-v3:opencode:' + handle)
+    assert.equal(strategySetupKey('asl', 'agy', handoff), 'asl:agy:' + handoff)
+    assert.equal(railKey, 'prime:opencode:prime:opencode')
+    assert.equal(isStrategySetupKey(key), true)
+    assert.equal(isStrategySetupKey(railKey), true)
+    // Unsafe or mismatched references never become a key.
+    assert.equal(strategySetupKey('affordabot-v3', 'opencode', ''), '')
+    assert.equal(strategySetupKey('affordabot-v3', 'opencode', 'ses_abc123'), '')
+    assert.equal(strategySetupKey('affordabot-v3', 'opencode', 'sh1_' + 'A'.repeat(32)), '')
+    assert.equal(strategySetupKey('affordabot-v3', 'opencode', 'sh1_short'), '')
+    assert.equal(strategySetupKey('affordabot-v3', 'opencode', 'prime:opencode'), '')
+    assert.equal(strategySetupKey('affordabot-v3', 'opencode', 'affordabot-v3:agy'), '')
+    assert.equal(strategySetupKey('../etc', 'opencode', handle), '')
+    assert.equal(strategySetupKey('affordabot-v3', 'other', handle), '')
+    assert.equal(strategySetupKey('affordabot-v3', 'opencode', 'affordabot-v3:opencode:extra'), '')
+    assert.equal(isStrategySetupKey('not a key'), false)
+    assert.equal(isStrategySetupKey(''), false)
+    assert.equal(isStrategySetupKey(42), false)
+  })
+
+  it('property: arbitrary references never yield a key outside the documented shapes', () => {
+    const valid = /^[a-z0-9][a-z0-9-]{0,63}:(?:opencode|agy):(?:(?:sh1|hk1)_[0-9a-f]{32}|[a-z0-9][a-z0-9-]{0,63}:(?:opencode|agy))$/
+    fc.assert(
+      fc.property(
+        fc.string({ maxLength: 80 }),
+        fc.constantFrom('affordabot-v3', 'prime', 'asl', '', 'bad id', 'x:y'),
+        fc.constantFrom('opencode', 'agy', 'other', ''),
+        fc.string({ maxLength: 80 }),
+        (ref, project, client, extra) => {
+          const out = strategySetupKey(project, client, ref + extra)
+          if (out !== '') {
+            assert.match(out, valid)
+            assert.equal(isStrategySetupKey(out), true)
+            assert.ok(out.startsWith(project + ':' + client + ':'))
+          } else {
+            assert.equal(isStrategySetupKey(project + ':' + client + ':' + ref + extra), false)
+          }
+          return true
+        },
+      ),
+    )
+  })
+
+  it('cleans malformed documents and fields without throwing', () => {
+    assert.deepEqual(defaultStrategySetups(), { version: 1, setups: {} })
+    for (const garbage of [null, undefined, 42, 'x', [], {}, { setups: 'nope' }]) {
+      assert.deepEqual(cleanStrategySetups(garbage), defaultStrategySetups())
+    }
+    const cleaned = cleanStrategySetups({
+      version: 99,
+      setups: {
+        [key]: {
+          draft: 'x'.repeat(25000),
+          scroll: { opencode: 120.456, bad: -1, other: 'nope', '../x': 5 },
+          widths: { rail: 420 },
+          focus: 'opencode',
+          railTab: 'artifacts',
+          railCollapsed: true,
+          updatedAt: 1700000000000,
+          unexpected: 'dropped',
+        },
+        [railKey]: { railTab: 'bogus', focus: 'Bad Focus', scroll: {} },
+        'not-a-key': { draft: 'kept out' },
+        ['prime:agy:sh1_' + 'c'.repeat(32)]: { railCollapsed: 'yes' },
+      },
+    })
+    assert.equal(cleaned.version, STRATEGY_SETUPS_VERSION)
+    const record = cleaned.setups[key]
+    assert.ok(record)
+    assert.equal(record?.draft?.length, 20000)
+    assert.deepEqual(record?.scroll, { opencode: 120.46 })
+    assert.deepEqual(record?.widths, { rail: 420 })
+    assert.equal(record?.focus, 'opencode')
+    assert.equal(record?.railTab, 'artifacts')
+    assert.equal(record?.railCollapsed, true)
+    assert.equal(record?.updatedAt, 1700000000000)
+    assert.equal('unexpected' in (record as object), false)
+    assert.equal(cleaned.setups[railKey], undefined)
+    assert.equal(cleaned.setups['not-a-key'], undefined)
+    assert.equal(cleaned.setups['prime:agy:sh1_' + 'c'.repeat(32)], undefined)
+  })
+
+  it('withStrategySetup merges, preserves other keys and stays immutable', () => {
+    const base = defaultStrategySetups()
+    const one = withStrategySetup(base, key, { draft: 'hello', focus: 'opencode' })
+    assert.notEqual(one, base)
+    assert.deepEqual(base.setups, {})
+    assert.deepEqual(one.setups[key], { draft: 'hello', focus: 'opencode' })
+    const two = withStrategySetup(one, key, { widths: { rail: 380 } })
+    assert.deepEqual(two.setups[key], { draft: 'hello', focus: 'opencode', widths: { rail: 380 } })
+    assert.deepEqual(one.setups[key], { draft: 'hello', focus: 'opencode' })
+    const three = withStrategySetup(two, railKey, { railCollapsed: true })
+    assert.deepEqual(three.setups[key], two.setups[key])
+    assert.deepEqual(three.setups[railKey], { railCollapsed: true })
+    // Clearing a field with undefined drops it; clearing the last field drops the record.
+    const four = withStrategySetup(three, key, { focus: undefined })
+    assert.deepEqual(four.setups[key], { draft: 'hello', widths: { rail: 380 } })
+    const cleared = withStrategySetup(defaultStrategySetups(), key, { focus: 'opencode' })
+    const emptied = withStrategySetup(cleared, key, { focus: undefined })
+    assert.equal(emptied.setups[key], undefined)
+    // Invalid keys and no-op patches return the same document.
+    assert.equal(withStrategySetup(one, 'bad', { draft: 'x' }), one)
+    assert.equal(withStrategySetup(one, key, { draft: 'hello', focus: 'opencode' }), one)
+    assert.equal(withStrategySetup(one, key, {}), one)
+  })
+
+  it('removeStrategySetup removes only the named setup', () => {
+    const doc = withStrategySetup(withStrategySetup(defaultStrategySetups(), key, { draft: 'a' }), railKey, {
+      railCollapsed: false,
+    })
+    const removed = removeStrategySetup(doc, key)
+    assert.equal(removed.setups[key], undefined)
+    assert.deepEqual(removed.setups[railKey], { railCollapsed: false })
+    assert.equal(removeStrategySetup(doc, 'bad'), doc)
+    assert.equal(removeStrategySetup(doc, 'prime:agy:sh1_' + 'd'.repeat(32)), doc)
+  })
+
+  it('persists and reads back the versioned document; malformed storage reads as empty', () => {
+    const writes: Array<[string, string]> = []
+    const storage = {
+      setItem: (k: string, v: string) => {
+        writes.push([k, v])
+      },
+    }
+    const doc: StrategySetupsDoc = withStrategySetup(defaultStrategySetups(), key, {
+      draft: 'private draft',
+      widths: { rail: 400 },
+    })
+    persistStrategySetups(storage, doc)
+    assert.equal(writes.length, 1)
+    assert.equal(writes[0]?.[0], STRATEGY_SETUPS_KEY)
+    assert.equal(writes[0]?.[1], serializeStrategySetups(doc))
+    assert.deepEqual(readStrategySetups(writes[0]?.[1]), doc)
+    assert.deepEqual(readStrategySetups(null), defaultStrategySetups())
+    assert.deepEqual(readStrategySetups('{not json'), defaultStrategySetups())
+    assert.deepEqual(readStrategySetups('{"version":1,"setups":{"bad":{"draft":"x"}}}'), defaultStrategySetups())
+  })
+})
+

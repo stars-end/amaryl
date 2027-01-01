@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { getOpenCodeMessages } from '../api'
+import { getOpenCodeMessages, isStrategySessionHandle, normalizeStrategySessionSnapshot } from '../api'
 import type { OpenCodeMessage, OpenCodeSessionSnapshot } from '../types'
 import {
   readCachedSessionSnapshot,
@@ -170,7 +170,11 @@ export function useOpenCodeSessionStream({
       ({ snapshotRaw, deltas }) => {
         if (snapshotRaw !== null) {
           try {
-            const parsed = JSON.parse(snapshotRaw) as OpenCodeSessionSnapshot
+            const rawParsed = JSON.parse(snapshotRaw) as OpenCodeSessionSnapshot
+            // Strategy streams carry opaque handles only: adapt to the native pane shape.
+            const parsed = isStrategySessionHandle(sessionId)
+              ? normalizeStrategySessionSnapshot(rawParsed, sessionId)
+              : rawParsed
             receivedAnyRef.current = true
             markLive()
             setSnapRaw((prev) => {
@@ -200,9 +204,12 @@ export function useOpenCodeSessionStream({
       { minIntervalMs: 50 },
     )
 
-    const qs = server && server !== 'local' ? `?server=${encodeURIComponent(server)}` : ''
+    const strategyHandle = isStrategySessionHandle(sessionId)
+    const qs = !strategyHandle && server && server !== 'local' ? `?server=${encodeURIComponent(server)}` : ''
     const es = new EventSource(
-      `/api/opencode/sessions/${encodeURIComponent(sessionId)}/events${qs}`,
+      strategyHandle
+        ? `/api/strategy/sessions/${encodeURIComponent(sessionId)}/events`
+        : `/api/opencode/sessions/${encodeURIComponent(sessionId)}/events${qs}`,
     )
 
     const onSnap = (ev: MessageEvent) => {
