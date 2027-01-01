@@ -623,6 +623,23 @@ class StrategyAgyHandoff:
             "record": updated,
         }
 
+    async def _saved_conversations_for_handoff(self) -> list[dict[str, Any]]:
+        saved: list[dict[str, Any]] = []
+        errors: list[str] = []
+        unscoped = getattr(self.manager, "list_saved_conversations_unscoped", None)
+        if callable(unscoped):
+            try:
+                saved.extend(await unscoped())
+            except Exception as exc:
+                errors.append(str(exc) or type(exc).__name__)
+        try:
+            saved.extend(await self.manager.list_saved_conversations_for_cwd(str(self.scope.workspace_dir)))
+        except Exception as exc:
+            errors.append(str(exc) or type(exc).__name__)
+        if not saved and errors:
+            raise RuntimeError("; ".join(errors))
+        return saved
+
     async def confirm(
         self,
         preview: dict[str, Any],
@@ -696,7 +713,7 @@ class StrategyAgyHandoff:
             raise StrategyHandoffLoadError(error, fallback=fallback)
 
         try:
-            saved = await self.manager.list_saved_conversations_for_cwd(str(self.scope.workspace_dir))
+            saved = await self._saved_conversations_for_handoff()
         except Exception as exc:
             error = f"Could not list saved native CLI sessions in the isolated strategy scope: {exc}"
             fallback = _handoff_fallback(error, source_thread_id=source_thread_id)

@@ -3782,6 +3782,26 @@ class AgyAcpManager:
             if isinstance(s, dict) and s.get("sessionId")
         ][:50]
 
+    async def list_saved_conversations_unscoped(self) -> list[dict[str, Any]]:
+        """List every native saved CLI conversation in this manager's isolated scope."""
+        if self.cfg.demo:
+            return []
+        await self._ensure_process()
+        res = await self._rpc_call("session/list", {}, timeout=20.0)
+        sessions = res.get("sessions")
+        if not isinstance(sessions, list):
+            return []
+        return [
+            {
+                "sessionId": str(s.get("sessionId") or ""),
+                "cwd": str(s.get("cwd") or ""),
+                "title": str(s.get("title") or "(untitled)"),
+                "updatedAt": str(s.get("updatedAt") or ""),
+            }
+            for s in sessions
+            if isinstance(s, dict) and s.get("sessionId")
+        ][:50]
+
     async def list_saved_conversations(self, target_name: str) -> list[dict[str, Any]]:
         rec = self._sessions.get(target_name)
         if rec is None:

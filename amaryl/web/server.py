@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import errno
+import hashlib
 import json
 import os
 import re
@@ -119,7 +120,15 @@ from ..usage import UsageTracker
 from ..async_utils import await_or_shutdown
 from .alerts import AlertStore, extract_closed_bead_ids, safe_alert_key, sync_degraded_source_alert
 from .poller import BoardPoller
-from .strategy_workspaces import StrategyWorkspaceError, StrategyWorkspaceService, WorkspaceStore
+from .strategy_workspaces import (
+    StrategyWorkspaceError,
+    StrategyWorkspaceService,
+    WorkspaceStore,
+    _StrategyEventLoopBridge,
+    discover_agy_originals,
+    discover_desktop_cli_originals,
+    discover_opencode_sessions,
+)
 from .push import WebPushBridge
 from .session_events import SessionEventMonitor
 from .strategy import (
@@ -811,6 +820,7 @@ def create_app(
     async def lifespan(_: FastAPI):
         app.state.event_loop = asyncio.get_running_loop()
         strategy_workspace_service.bind_event_loop(app.state.event_loop)
+        strategy_discovery_bridge.bind(app.state.event_loop)
         strategy_handoff = _strategy_agy_handoff()
         if strategy_handoff is not None:
             await strategy_handoff.start()
@@ -835,6 +845,7 @@ def create_app(
                 demo_oc_store.notify_shutdown()
             if strategy_handoff is not None:
                 await strategy_handoff.stop()
+            strategy_discovery_bridge.unbind()
             strategy_workspace_service.unbind_event_loop()
             await agy_manager.stop()
             if start_poller:
@@ -893,6 +904,141 @@ def create_app(
     app.state.artifact_store = artifact_store
     workspace_store = WorkspaceStore(cfg)
     app.state.workspace_store = workspace_store
+    def _demo_share_deliverer(share: Mapping[str, Any]) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "topic_id": f"demo-topic-{share.get('project') or 'strategy'}",
+            "capture_key": str(share.get("share_key") or ""),
+            "revision": "demo-1",
+        }
+
+    def _build_share_deliverer(cfg: Any) -> Callable[[Mapping[str, Any]], dict[str, Any]] | None:
+        base = [str(x) for x in (getattr(cfg, "strategy_helper_cmd", None) or []) if str(x).strip()]
+        if not base:
+            return _demo_share_deliverer if getattr(cfg, "demo", False) else None
+        timeout = max(1, int(getattr(cfg, "strategy_timeout_seconds", 20) or 20))
+
+        def deliver(share: Mapping[str, Any]) -> dict[str, Any]:
+            share_key = str(share.get("share_key") or "")
+            project = str(share.get("project") or "").strip() or "strategy"
+            finding = str(share.get("finding") or "").strip()
+            artifact_id = str(share.get("artifact_id") or "").strip()
+            topic = str(share.get("topic_id") or "").strip()
+            safe_key = re.sub(r"[^A-Za-z0-9.:-]", "-", share_key)[:80] or "strategy-share"
+            safe_project = re.sub(r"[^a-z0-9._-]", "-", project.lower()).strip("-") or "strategy"
+            headline = (finding.splitlines()[0][:80] if finding else f"Strategy finding {project}")
+            actor = str(share.get("principal") or os.environ.get("BEADS_ACTOR") or "").strip()
+            role = str(share.get("sender_role") or share.get("role") or "").strip()
+            if not topic:
+                digest = hashlib.sha256(safe_key.encode("utf-8")).hexdigest()[:8]
+                alias = f"strategy-{safe_project[:20]}-{digest}"[:41].strip("-")
+                home_slot = ""
+                try:
+                    lproc = subprocess.run(
+                        [*base, "list", "--json"],
+                        capture_output=True,
+                        text=True,
+                        timeout=timeout,
+                        check=False,
+                    )
+                    if lproc.returncode == 0:
+                        ldata = json.loads(lproc.stdout or "{}")
+                        homes = ldata.get("homes") if isinstance(ldata, dict) else None
+                        if isinstance(homes, list):
+                            for hrow in homes:
+                                slot = (
+                                    str((hrow or {}).get("slot") or "").strip().lower()
+                                    if isinstance(hrow, Mapping)
+                                    else ""
+                                )
+                                if slot and slot == safe_project:
+                                    home_slot = slot
+                                    break
+                except Exception:
+                    home_slot = ""
+                argv = [
+                    *base,
+                    "topic",
+                    "--alias",
+                    alias,
+                    "--domain",
+                    safe_project,
+                    "--key",
+                    f"{safe_key}-topic",
+                ]
+                if home_slot:
+                    argv.extend(["--home", home_slot])
+                if actor:
+                    argv.extend(["--actor", actor])
+                argv.extend(["--json", "--", headline])
+                proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False)
+                if proc.returncode != 0:
+                    raise RuntimeError(f"topic create failed ({proc.returncode})")
+                data = json.loads(proc.stdout or "{}")
+                topic = str(data.get("topic_id") or data.get("id") or data.get("topic") or data.get("alias") or "")
+                if not topic:
+                    raise RuntimeError("topic create returned no topic")
+            evidence = artifact_id or f"strategy-share:{safe_key}"
+            argv = [
+                *base,
+                "capture",
+                "--position=agree",
+                f"--summary={finding}",
+                f"--headline={headline}",
+                f"--tldr={finding[:160]}",
+                f"--evidence={evidence}",
+                f"--key={safe_key}",
+            ]
+            if role:
+                argv.append(f"--role={role}")
+            if actor:
+                argv.append(f"--actor={actor}")
+            argv.extend(["--json", "--", topic])
+            proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False)
+            if proc.returncode != 0:
+                raise RuntimeError(f"capture failed ({proc.returncode})")
+            data = json.loads(proc.stdout or "{}")
+            return {
+                "ok": True,
+                "topic_id": str(data.get("topic_id") or data.get("target") or data.get("topic") or topic),
+                "capture_key": str(data.get("capture_key") or data.get("key") or data.get("comment_id") or safe_key),
+                "revision": str(data.get("revision") or data.get("comment_count") or ""),
+            }
+
+        return deliver
+
+    strategy_discovery_bridge = _StrategyEventLoopBridge()
+
+    def _strategy_discovery(*, client: str = "", project: str = "") -> list[dict[str, Any]]:
+        cid = str(client or "").strip()
+        found: list[dict[str, Any]] = []
+        if cid in ("", "opencode"):
+            meta = discover_opencode_sessions(cfg)
+            seen: set[str] = set()
+            rows = [
+                *list(meta.get("originals") or []),
+                *discover_desktop_cli_originals(
+                    cfg,
+                    exclude_ids=meta.get("excluded_ids") or (),
+                    server_ids=meta.get("server_ids") or (),
+                ),
+            ]
+            for row in rows:
+                sid = str(row.get("raw_session_id") or "")
+                if sid and sid in seen:
+                    continue
+                seen.add(sid)
+                found.append(row)
+        if cid in ("", "agy"):
+            handoff = _strategy_agy_handoff()
+            if handoff is not None:
+                try:
+                    rows = strategy_discovery_bridge.run(handoff.manager.list_saved_conversations_unscoped())
+                    found.extend(discover_agy_originals(rows or []))
+                except Exception:
+                    pass
+        return found
+
     strategy_workspace_service = StrategyWorkspaceService(
         cfg,
         opencode_adapter=OpenCodeStrategyAdapter(
@@ -902,6 +1048,8 @@ def create_app(
             stream_client=oc_stream_client,
         ),
         agy_factory=_strategy_agy_handoff if getattr(cfg, "agy_enabled", False) else None,
+        discovery=_strategy_discovery,
+        share_deliverer=_build_share_deliverer(cfg),
     )
     app.state.strategy_workspace = strategy_workspace_service
     app.state.strategy_agy_handoff = _strategy_agy_handoff

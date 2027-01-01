@@ -19,10 +19,12 @@ import json
 import os
 import re
 import secrets
+import subprocess
 import tempfile
 import threading
 import time
 import tomllib
+import urllib.request
 from contextlib import nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1147,6 +1149,237 @@ def _strategy_target_name(cfg: Any, explicit: str = "") -> str:
     return ""
 
 
+def _open_original_row(
+    *,
+    sid: str,
+    title: str,
+    directory: str,
+    target_name: str,
+    upstream_ref: str,
+    eligible: bool = True,
+    reason: str = "",
+) -> dict[str, Any]:
+    return {
+        "client": "opencode",
+        "app": "OpenCode",
+        "raw_session_id": sid,
+        "title": title,
+        "directory": directory,
+        "target_name": target_name,
+        "upstream_ref": upstream_ref,
+        "verified": True,
+        "eligible": bool(eligible),
+        "reason": reason,
+    }
+
+
+def _is_worker_title(title: str) -> bool:
+    clean = str(title or "").strip()
+    if not clean:
+        return False
+    try:
+        from ..session_identity import _WORKER_TITLE_BEAD_RE
+
+        return bool(_WORKER_TITLE_BEAD_RE.match(clean))
+    except Exception:
+        return False
+
+
+def _execution_owned_ids(cfg: Any) -> set[str]:
+    try:
+        from ..session_identity import execution_owned_session_ids
+
+        return set(execution_owned_session_ids(cfg).keys())
+    except Exception:
+        return set()
+
+
+def _is_execution_agent(cfg: Any, agent: str) -> bool:
+    clean = str(agent or "").strip()
+    if not clean:
+        return False
+    try:
+        from ..session_identity import resolve_target_kind
+
+        return resolve_target_kind(cfg, clean) != "strategy"
+    except Exception:
+        return True
+
+
+def discover_opencode_sessions(cfg: Any, *, timeout: float = 10.0) -> dict[str, Any]:
+    """List strategy OpenCode root sessions plus ids excluded from discovery."""
+    empty: dict[str, Any] = {"originals": [], "excluded_ids": [], "server_ids": []}
+    target_name = _strategy_target_name(cfg)
+    if not target_name or getattr(cfg, "demo", False):
+        return empty
+    try:
+        from ..opencode_client import basic_auth_headers
+        from ..opencode_native import strategy_opencode_target
+
+        target = strategy_opencode_target(cfg, target_name=target_name)
+    except Exception:
+        return empty
+    base = target.upstream_base.rstrip("/")
+    try:
+        headers = basic_auth_headers(target.password_file, base_headers={"accept": "application/json"})
+        req = urllib.request.Request(
+            f"{base}/api/session?parentID=null&archived=false",
+            headers=headers,
+            method="GET",
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        return empty
+    rows = payload.get("data") if isinstance(payload, dict) else payload
+    if not isinstance(rows, list):
+        return empty
+    owned = _execution_owned_ids(cfg)
+    out: list[dict[str, Any]] = []
+    excluded: list[str] = []
+    server_ids: list[str] = []
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        sid = str(row.get("id") or row.get("sessionID") or row.get("session_id") or "").strip()
+        if not sid:
+            continue
+        server_ids.append(sid)
+        if sid in owned or _is_execution_agent(cfg, str(row.get("agent") or "")):
+            excluded.append(sid)
+            continue
+        loc = row.get("location") if isinstance(row.get("location"), Mapping) else {}
+        directory = str(loc.get("directory") or row.get("directory") or row.get("cwd") or "").strip()
+        title = str(row.get("title") or "").strip() or "Untitled conversation"
+        out.append(
+            _open_original_row(
+                sid=sid,
+                title=title,
+                directory=directory,
+                target_name=target_name,
+                upstream_ref=base,
+            )
+        )
+    return {"originals": out[:50], "excluded_ids": excluded, "server_ids": server_ids}
+
+
+def discover_opencode_originals(cfg: Any, *, timeout: float = 10.0) -> list[dict[str, Any]]:
+    """List strategy OpenCode root sessions as verified originals (opaque handles added later)."""
+    return list(discover_opencode_sessions(cfg, timeout=timeout)["originals"])
+
+
+def discover_desktop_cli_originals(
+    cfg: Any,
+    *,
+    timeout: float = 3.0,
+    exclude_ids: Iterable[str] | None = None,
+    server_ids: Iterable[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Best-effort discovery from the configured desktop CLI session list."""
+    cli = str(getattr(cfg, "pair_desktop_cli", "") or "").strip()
+    if not cli or getattr(cfg, "demo", False):
+        return []
+    target_name = _strategy_target_name(cfg)
+    if not target_name:
+        return []
+    try:
+        proc = subprocess.run(
+            [cli, "session", "list", "--format", "json", "--max-count", "50"],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except Exception:
+        return []
+    if proc.returncode != 0:
+        return []
+    try:
+        payload = json.loads(proc.stdout or "[]")
+    except Exception:
+        return []
+    rows = payload.get("sessions") if isinstance(payload, dict) else payload
+    if not isinstance(rows, list):
+        return []
+    owned = _execution_owned_ids(cfg)
+    skip_ids = set(owned)
+    for value in exclude_ids or ():
+        clean = str(value or "").strip()
+        if clean:
+            skip_ids.add(clean)
+    reachable: set[str] | None = None
+    if server_ids is not None:
+        reachable = {str(value).strip() for value in server_ids if str(value).strip()}
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        sid = str(
+            row.get("id")
+            or row.get("sessionId")
+            or row.get("sessionID")
+            or row.get("session_id")
+            or ""
+        ).strip()
+        if not sid or sid in skip_ids:
+            continue
+        if _is_execution_agent(cfg, str(row.get("agent") or "")):
+            continue
+        title = str(row.get("title") or "").strip() or "Untitled conversation"
+        if _is_worker_title(title):
+            continue
+        loc = row.get("location") if isinstance(row.get("location"), Mapping) else {}
+        directory = str(loc.get("directory") or row.get("directory") or row.get("cwd") or "").strip()
+        eligible = True
+        reason = ""
+        if reachable is not None and sid not in reachable:
+            eligible = False
+            reason = "Not visible on the configured strategy OpenCode server."
+        out.append(
+            _open_original_row(
+                sid=sid,
+                title=title,
+                directory=directory,
+                target_name=target_name,
+                upstream_ref="",
+                eligible=eligible,
+                reason=reason,
+            )
+        )
+    return out[:50]
+
+
+def discover_agy_originals(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Shape isolated Strategy AGY saved conversations as verified originals."""
+    out: list[dict[str, Any]] = []
+    for row in rows or ():
+        if not isinstance(row, Mapping):
+            continue
+        sid = str(row.get("sessionId") or "").strip()
+        if not sid:
+            continue
+        title = str(row.get("title") or "").strip() or "Untitled conversation"
+        cwd = str(row.get("cwd") or "").strip()
+        out.append(
+            {
+                "client": "agy",
+                "raw_session_id": sid,
+                "title": title,
+                "directory": cwd,
+                "host": "native",
+                "source_thread": {
+                    "thread_id": sid,
+                    "title": title,
+                    "cwd": cwd,
+                    "messages": [],
+                },
+                "verified": True,
+                "eligible": True,
+            }
+        )
+    return out[:50]
+
+
 class StrategyWorkspaceService:
     """Paired Strategy workspace state over Wave 1 opaque-handle services.
 
@@ -1168,6 +1401,7 @@ class StrategyWorkspaceService:
         clock: Callable[[], float] | None = None,
         opencode_target_name: str = "",
         discovery: Callable[..., Iterable[Mapping[str, Any]]] | None = None,
+        share_deliverer: Callable[..., Any] | None = None,
     ) -> None:
         self.cfg = cfg
         self.projects = strategy_workspace_projects(cfg)
@@ -1208,6 +1442,7 @@ class StrategyWorkspaceService:
         self._agy_factory = agy_factory
         self._agy_error = ""
         self._discovery = discovery
+        self._share_deliverer = share_deliverer
 
     def bind_event_loop(self, loop: Any) -> None:
         self._loop_bridge.bind(loop)
@@ -1870,7 +2105,7 @@ class StrategyWorkspaceService:
                     upstream_ref=str(row.get("upstream_ref") or ""),
                     host=str(row.get("host") or ""),
                     source_thread=row.get("source_thread") if isinstance(row.get("source_thread"), Mapping) else None,
-                    project=project,
+                    project=str(row.get("project") or ""),
                     verified=bool(row.get("verified", True)),
                     eligible=bool(row.get("eligible", True)),
                     reason=str(row.get("reason") or ""),
@@ -2453,13 +2688,18 @@ class StrategyWorkspaceService:
                 raise StrategyWorkspaceUnavailable(
                     "The handoff preview is no longer available.", payload={"reason": "missing_preview"}
                 )
+            effective_native_sid = str(native_session_id or "").strip()
+            if not effective_native_sid:
+                effective_native_sid = str(raw.get("raw_session_id") or "").strip()
+            if not effective_native_sid:
+                effective_native_sid = str(thread.get("thread_id") or "").strip()
             try:
                 result = self._run_agy(
                     agy.confirm(
                         dict(raw_preview),
                         source_thread=dict(thread),
                         target_name=str(target_name or ""),
-                        native_session_id=str(native_session_id or ""),
+                        native_session_id=effective_native_sid,
                     )
                 )
             except Exception as exc:
@@ -2900,6 +3140,20 @@ class StrategyWorkspaceService:
                 "Sharing requires explicit consent.", status_code=400, error="consent_required"
             )
 
+        reservation = f"share:{key}"
+        with self._lock:
+            state = self._load_locked()
+            self._check_revision(state, expected_revision)
+            share = state["shares"].get(key)
+            if not isinstance(share, dict):
+                raise StrategyWorkspaceNotFound("This share preview is no longer available.")
+            if self._principal(str(share.get("principal") or "")) != self._principal(principal):
+                raise StrategyWorkspaceForbidden("This share preview belongs to another principal.")
+            already = str(share.get("status") or "") == "confirmed"
+            share_copy = dict(share)
+            if not already:
+                self._reserve_mutation_locked(reservation)
+
         def apply(state: dict[str, Any]) -> dict[str, Any]:
             self._check_revision(state, expected_revision)
             share = state["shares"].get(key)
@@ -2907,12 +3161,19 @@ class StrategyWorkspaceService:
                 raise StrategyWorkspaceNotFound("This share preview is no longer available.")
             if self._principal(str(share.get("principal") or "")) != self._principal(principal):
                 raise StrategyWorkspaceForbidden("This share preview belongs to another principal.")
+            recipients = list(share.get("recipients") or [])
             if str(share.get("status") or "") == "confirmed":
+                stored_receipt = dict(share.get("receipt") or {})
                 return {
                     "share_key": key,
                     "shared": True,
-                    "recipients": list(share.get("recipients") or []),
-                    "delivered": len(share.get("recipients") or []),
+                    "recipients": recipients,
+                    "delivered": len(recipients),
+                    "delivered_to": list(share.get("delivered_to") or recipients),
+                    "topic_id": str(share.get("topic_id") or stored_receipt.get("topic_id") or ""),
+                    "capture_key": str(stored_receipt.get("capture_key") or ""),
+                    "capture_revision": str(stored_receipt.get("revision") or ""),
+                    "receipt": stored_receipt,
                     "idempotent_replay": True,
                     "standing_subscription": False,
                     "_noop": True,
@@ -2920,21 +3181,66 @@ class StrategyWorkspaceService:
             share["status"] = "confirmed"
             share["confirmed_at"] = _now_iso()
             share["confirmed_by"] = self._principal(principal)
-            share["delivered_to"] = list(share.get("recipients") or [])
+            share["delivered_to"] = recipients
+            share["receipt"] = delivery_receipt
+            share["topic_id"] = str(
+                delivery_receipt.get("topic_id") or share.get("topic_id") or ""
+            )
             share["standing_subscription"] = False
             return {
                 "share_key": key,
                 "shared": True,
-                "recipients": list(share.get("recipients") or []),
-                "delivered": len(share.get("recipients") or []),
+                "recipients": recipients,
+                "delivered": len(recipients),
+                "delivered_to": recipients,
+                "topic_id": share["topic_id"],
+                "capture_key": str(delivery_receipt.get("capture_key") or ""),
+                "capture_revision": str(delivery_receipt.get("revision") or ""),
+                "receipt": delivery_receipt,
                 "idempotent_replay": False,
                 "standing_subscription": False,
             }
 
-        out = self._mutate(expected_revision, apply)
-        out["shared"] = True
-        out["standing_subscription"] = False
-        return out
+        if already:
+            out = self._mutate(expected_revision, apply)
+            out["capture_revision"] = str((out.get("receipt") or {}).get("revision") or "")
+            out["shared"] = True
+            out["standing_subscription"] = False
+            return out
+
+        delivery_receipt: dict[str, Any] = {}
+        try:
+            if self._share_deliverer is None:
+                raise StrategyWorkspaceUnavailable(
+                    "Sharing is not configured for this deployment.",
+                    payload={"reason": "delivery_failed"},
+                )
+            try:
+                delivered = self._share_deliverer(dict(share_copy))
+            except StrategyWorkspaceError:
+                raise
+            except Exception:
+                raise StrategyWorkspaceUnavailable(
+                    "The shared finding could not be delivered.",
+                    payload={"reason": "delivery_failed"},
+                ) from None
+            if not isinstance(delivered, Mapping) or delivered.get("ok") is False:
+                raise StrategyWorkspaceUnavailable(
+                    "The shared finding could not be delivered.",
+                    payload={"reason": "delivery_failed"},
+                )
+            delivery_receipt = {
+                "topic_id": str(delivered.get("topic_id") or share_copy.get("topic_id") or ""),
+                "capture_key": str(delivered.get("capture_key") or delivered.get("key") or ""),
+                "revision": str(delivered.get("revision") or ""),
+            }
+            out = self._mutate(expected_revision, apply, reservation=reservation)
+            out["capture_revision"] = str(delivery_receipt.get("revision") or "")
+            out["shared"] = True
+            out["standing_subscription"] = False
+            return out
+        finally:
+            self._release_mutation(reservation)
 
     # -- session delegation (opaque handle -> Wave 1 service) ------------
 
