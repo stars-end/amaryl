@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 import json
 import os
 import time
@@ -13,6 +14,7 @@ from fastapi.testclient import TestClient
 from amaryl.config import load_config
 from amaryl.shipping_speed import (
     METRIC_UNITS,
+    PEAK_METRIC_SUFFIXES,
     RULE_METRIC_KEYS,
     ApiLatencyStats,
     ShippingSpeedReader,
@@ -23,6 +25,35 @@ from amaryl.web.server import create_app
 
 HOUR = 3600
 T0 = 1797518400  # a fixed UTC hour
+
+# The collector's ``PEAK_METRIC_SUFFIXES`` (scripts/dx-shipping-speed): window
+# metrics whose aggregate is the max across hourly rows; everything else is a mean.
+COLLECTOR_PEAK_METRICS = (
+    "oldest_open_pr_age_s",
+    "stale_in_progress",
+    "parked_in_progress",
+    "thrash_top_score",
+    "thrash_red_incidents",
+    "daemons_unhealthy",
+    "max_restarts_24h",
+    "max_rss_mb",
+    "unit_fail_pct_max",
+    "unit_duration_p90_max_s",
+    "amaryl_p95_ms",
+    "worker_tool_errors",
+    "worker_tdd_exits",
+    "anomalies",
+    "synthetic_wakes",
+    "queued_while_busy",
+    "worker_launches",
+    "pool_saturated_events",
+    "pool_full_events",
+    "slot_busy_events",
+)
+
+
+def _iso(ts: float) -> str:
+    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _snapshot(**overrides) -> dict:
@@ -250,6 +281,67 @@ def test_window_deltas_derived_from_history_when_the_snapshot_has_no_rollup(tmp_
     # a key with no prior sample has no delta rather than a fake zero
     assert "ci_burn.gross_usd_per_day" not in rollup["delta"]
     assert out["snapshot"]["generated_at"] == "ignored"
+
+
+def test_peak_metric_set_mirrors_the_collector_contract() -> None:
+    assert set(COLLECTOR_PEAK_METRICS) == set(PEAK_METRIC_SUFFIXES)
+
+
+def test_history_fallback_peak_metrics_and_window_edges_match_supplied_windows(tmp_path: Path) -> None:
+    now = T0 + 24 * HOUR
+    mean_key = "waterfall.ttm_p90_s"
+
+    def metrics(value: float) -> dict[str, float]:
+        # Any primitive prefix works; the reader aggregates on the metric tail.
+        out = {f"probe.{name}": value for name in COLLECTOR_PEAK_METRICS}
+        out[mean_key] = value
+        return out
+
+    # Unequal samples [2, 10] (plus 4 just ahead of now), a sample exactly on the
+    # current-window lower edge (now - 86400), one exactly on the prior-window
+    # lower edge, and one inside the collector's now + 3600 upper edge.
+    rows = [
+        _row(T0 + 2 * HOUR, "ok", metrics(2)),
+        _row(T0 + 10 * HOUR, "ok", metrics(10)),
+        _row(T0, "warn", metrics(100)),  # exactly now - 86400 -> prior window only
+        _row(T0 - 24 * HOUR, "ok", metrics(1000)),  # exactly prior lo -> excluded
+        _row(now + 1800, "red", metrics(4)),  # inside now + 3600 -> current window
+    ]
+    peak_current = {f"probe.{name}": 10.0 for name in COLLECTOR_PEAK_METRICS}
+    peak_prior = {f"probe.{name}": 100.0 for name in COLLECTOR_PEAK_METRICS}
+    supplied = {
+        "samples": 3,
+        "from": _iso(now - 24 * HOUR),
+        "to": _iso(now + 3600),
+        "status_counts": {"waterfall": {"ok": 2, "warn": 0, "red": 1, "unknown": 0}},
+        "metrics": {**peak_current, mean_key: 5.3333},
+        "prior": {**peak_prior, mean_key: 100.0},
+        "delta": {**{key: -90.0 for key in peak_current}, mean_key: -94.6667},
+    }
+    supplied_state = _write_state(tmp_path, _snapshot(windows={"24h": supplied}), rows, name="supplied")
+    fallback_state = _write_state(tmp_path, _snapshot(windows={}), rows, name="fallback")
+    supplied_rollup = _reader(supplied_state).snapshot("24h", now_ts=now)["window_rollup"]
+    fallback_rollup = _reader(fallback_state).snapshot("24h", now_ts=now)["window_rollup"]
+    assert supplied_rollup == supplied
+    assert fallback_rollup is not None
+    assert fallback_rollup["source"] == "history"
+    assert fallback_rollup["samples"] == supplied_rollup["samples"] == 3
+    assert fallback_rollup["from"] == supplied_rollup["from"]
+    assert fallback_rollup["to"] == supplied_rollup["to"]
+    assert fallback_rollup["status_counts"] == supplied_rollup["status_counts"]
+    assert fallback_rollup["metrics"] == supplied_rollup["metrics"]
+    assert fallback_rollup["prior"]["metrics"] == supplied_rollup["prior"]
+    assert fallback_rollup["prior"]["samples"] == 1
+    assert fallback_rollup["delta"] == supplied_rollup["delta"]
+    # Every peak metric takes the max of the unequal [2, 10] samples, never the mean (6).
+    for name in COLLECTOR_PEAK_METRICS:
+        key = f"probe.{name}"
+        assert fallback_rollup["metrics"][key] == 10.0, name
+        assert supplied_rollup["metrics"][key] == 10.0, name
+    # The window-edge sample at now - 86400 belongs to the prior window, not current.
+    assert fallback_rollup["prior"]["metrics"][f"probe.{COLLECTOR_PEAK_METRICS[0]}"] == 100.0
+    # Non-peak metrics still average the hourly values.
+    assert fallback_rollup["metrics"][mean_key] == pytest.approx(5.3333)
 
 
 def test_every_window_and_invalid_window(tmp_path: Path) -> None:

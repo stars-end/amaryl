@@ -28,22 +28,31 @@ WINDOWS = ("24h", "72h", "7d")
 WINDOW_SECONDS = {"24h": 24 * 3600, "72h": 72 * 3600, "7d": 7 * 24 * 3600}
 PRIMITIVES = ("waterfall", "ci_burn", "queue_capacity", "friction", "control_plane")
 
-# History keys that are a peak (max) rather than an average over the window,
-# mirroring the collector's own rollup so both agree on the same number.
-PEAK_KEYS = frozenset(
+# History keys whose window aggregate is a peak (max) rather than a mean,
+# mirroring the collector's ``PEAK_METRIC_SUFFIXES`` so both agree on the same
+# number. The tail after the last ``.`` is the metric name.
+PEAK_METRIC_SUFFIXES = frozenset(
     {
         "oldest_open_pr_age_s",
         "stale_in_progress",
+        "parked_in_progress",
         "thrash_top_score",
+        "thrash_red_incidents",
         "daemons_unhealthy",
+        "max_restarts_24h",
+        "max_rss_mb",
         "unit_fail_pct_max",
         "unit_duration_p90_max_s",
         "amaryl_p95_ms",
         "worker_tool_errors",
+        "worker_tdd_exits",
         "anomalies",
         "synthetic_wakes",
         "queued_while_busy",
+        "worker_launches",
         "pool_saturated_events",
+        "pool_full_events",
+        "slot_busy_events",
     }
 )
 _MAX_HISTORY_BYTES = 2 * 1024 * 1024
@@ -189,8 +198,7 @@ def default_state_dir() -> Path:
 
 
 def _is_peak(key: str) -> bool:
-    tail = key.rsplit(".", 1)[-1]
-    return tail in PEAK_KEYS or tail.startswith("max_")
+    return key.rsplit(".", 1)[-1] in PEAK_METRIC_SUFFIXES
 
 
 def _finite(value: Any) -> float | None:
@@ -316,48 +324,50 @@ class ShippingSpeedReader:
         rows = self._read_history()
         if not rows:
             return None
-        cur_from = now_ts - span
-        prev_from = cur_from - span
+        # Mirror the collector's window bounds exactly: both the current and the
+        # adjacent prior window are half-open ``(lo, hi]``, and the current window's
+        # upper bound is ``now + 3600`` so an hour-stamped row just ahead of
+        # ``now`` still lands in the current window.
+        cur_from, cur_to = now_ts - span, now_ts + 3600
+        prev_from, prev_to = now_ts - 2 * span, now_ts - span
 
         def bucket(rows_in: list[dict[str, Any]]) -> tuple[dict[str, float], dict[str, dict[str, int]], int]:
-            sums: dict[str, list[float]] = {}
+            values: dict[str, list[float]] = {}
             counts: dict[str, dict[str, int]] = {}
-            n = 0
             for row in rows_in:
-                metrics = row.get("metrics")
-                if not isinstance(metrics, dict):
-                    continue
-                n += 1
-                for key, value in metrics.items():
-                    v = _finite(value)
-                    if v is None:
-                        continue
-                    sums.setdefault(key, []).append(v)
                 statuses = row.get("statuses")
                 if isinstance(statuses, dict):
                     for prim, status in statuses.items():
-                        if isinstance(status, str):
-                            counts.setdefault(str(prim), {})
-                            counts[str(prim)][status] = counts[str(prim)].get(status, 0) + 1
+                        buckets = counts.setdefault(str(prim), {"ok": 0, "warn": 0, "red": 0, "unknown": 0})
+                        label = str(status)
+                        buckets[label if label in buckets else "unknown"] += 1
+                metrics = row.get("metrics")
+                if not isinstance(metrics, dict):
+                    continue
+                for key, value in metrics.items():
+                    v = _finite(value)
+                    if v is not None:
+                        values.setdefault(str(key), []).append(v)
             out: dict[str, float] = {}
-            for key, values in sums.items():
-                out[key] = max(values) if _is_peak(key) else (sum(values) / len(values))
-            return out, counts, n
+            for key, vals in sorted(values.items()):
+                agg = max(vals) if _is_peak(key) else (sum(vals) / len(vals))
+                out[key] = round(agg, 4)
+            return out, counts, len(rows_in)
 
-        cur_rows = [r for r in rows if cur_from <= float(r["ts"]) <= now_ts]
-        prev_rows = [r for r in rows if prev_from <= float(r["ts"]) < cur_from]
+        cur_rows = [r for r in rows if cur_from < float(r["ts"]) <= cur_to]
+        prev_rows = [r for r in rows if prev_from < float(r["ts"]) <= prev_to]
         cur_metrics, cur_counts, n_cur = bucket(cur_rows)
         if n_cur == 0:
             return None
         prev_metrics, _, n_prev = bucket(prev_rows)
-        delta = {}
-        for key, value in cur_metrics.items():
-            if key in prev_metrics:
-                delta[key] = value - prev_metrics[key]
+        delta = {
+            key: round(cur_metrics[key] - prev_metrics[key], 4)
+            for key in sorted(set(cur_metrics) & set(prev_metrics))
+        }
         return {
             "samples": n_cur,
             "from": _iso(cur_from),
-            "to": _iso(now_ts),
+            "to": _iso(cur_to),
             "status_counts": cur_counts,
             "metrics": cur_metrics,
             "prior": {"samples": n_prev, "metrics": prev_metrics} if n_prev else {},
