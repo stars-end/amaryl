@@ -564,7 +564,7 @@ const stripVolatile = (value) => {
   if (value && typeof value === 'object') {
     const out = {}
     for (const [key, entry] of Object.entries(value)) {
-      if (key === 'updated_at' || key === 'observed_at') continue
+      if (key === 'updated_at' || key === 'observed_at' || key === 'last_progress_at') continue
       out[key] = stripVolatile(entry)
     }
     return out
