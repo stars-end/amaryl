@@ -342,3 +342,160 @@ export function withWorkspaceProfile(
     workspaces: { ...doc.workspaces, [id]: next },
   }
 }
+// ---- Paired strategy setups ------------------------------------------------------
+// Strategy keeps device-local setup state (rail width/collapse, focus, drafts) keyed
+// by project + client + opaque destination reference, never by pane position:
+//
+//   amaryl.strategy.setups.v1 = { version: 1, setups: { [key]: StrategySetupRecord } }
+//
+// The destination reference is an opaque handle (`sh1_…`/`hk1_…`) or the private
+// `project:client` token when no conversation is linked yet. Malformed keys and
+// values are dropped, never thrown.
+
+export const STRATEGY_SETUPS_KEY = 'amaryl.strategy.setups.v1'
+export const STRATEGY_SETUPS_VERSION = 1
+export const STRATEGY_PROJECTS: ReadonlyArray<{ id: string; label: string }> = [
+  { id: 'domain-alpha', label: 'Alpha' },
+  { id: 'domain-beta', label: 'Beta' },
+  { id: 'domain-gamma', label: 'Gamma' },
+]
+export const STRATEGY_PROJECT_IDS: ReadonlyArray<string> = STRATEGY_PROJECTS.map((p) => p.id)
+export const STRATEGY_CLIENTS = ['opencode', 'agy'] as const
+export type StrategyClient = (typeof STRATEGY_CLIENTS)[number]
+export const STRATEGY_RAIL_TABS = ['discussions', 'artifacts', 'decisions'] as const
+export type StrategyRailTab = (typeof STRATEGY_RAIL_TABS)[number]
+
+export interface StrategySetupRecord {
+  draft?: string
+  scroll?: Record<string, number>
+  widths?: Record<string, number>
+  focus?: string
+  railTab?: StrategyRailTab
+  railCollapsed?: boolean
+  updatedAt?: number
+}
+
+export interface StrategySetupsDoc {
+  version: typeof STRATEGY_SETUPS_VERSION
+  setups: Record<string, StrategySetupRecord>
+}
+
+const STRATEGY_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/
+const STRATEGY_CLIENT_RE = /^(opencode|agy)$/
+const STRATEGY_DEST_HANDLE_RE = /^(?:sh1|hk1)_[0-9a-f]{32}$/
+const STRATEGY_DEST_TOKEN_RE = /^[a-z0-9][a-z0-9-]{0,63}:(?:opencode|agy)$/
+const STRATEGY_SETUP_KEY_RE =
+  /^[a-z0-9][a-z0-9-]{0,63}:(?:opencode|agy):(?:(?:sh1|hk1)_[0-9a-f]{32}|[a-z0-9][a-z0-9-]{0,63}:(?:opencode|agy))$/
+const STRATEGY_FIELD_TOKEN_RE = /^[a-z][a-z0-9-]{0,31}$/
+const STRATEGY_MAX_DRAFT_CHARS = 20000
+const STRATEGY_MAX_MAP_KEYS = 24
+
+export function defaultStrategySetups(): StrategySetupsDoc {
+  return { version: STRATEGY_SETUPS_VERSION, setups: {} }
+}
+
+/**
+ * Key one private setup by project, client and opaque destination reference.
+ * Returns '' for anything that is not a known project, client and safe reference.
+ */
+export function strategySetupKey(project: string, client: string, destinationRef: string): string {
+  const pid = typeof project === 'string' ? project.trim() : ''
+  const cid = typeof client === 'string' ? client.trim() : ''
+  const ref = typeof destinationRef === 'string' ? destinationRef.trim() : ''
+  if (!STRATEGY_ID_RE.test(pid) || !STRATEGY_CLIENT_RE.test(cid)) return ''
+  if (STRATEGY_DEST_HANDLE_RE.test(ref)) return `${pid}:${cid}:${ref}`
+  if (ref === `${pid}:${cid}` && STRATEGY_DEST_TOKEN_RE.test(ref)) return `${pid}:${cid}:${ref}`
+  return ''
+}
+
+export function isStrategySetupKey(raw: unknown): raw is string {
+  return typeof raw === 'string' && STRATEGY_SETUP_KEY_RE.test(raw)
+}
+
+function cleanStrategyNumberMap(raw: unknown): Record<string, number> | undefined {
+  if (!isObject(raw)) return undefined
+  const out: Record<string, number> = {}
+  let count = 0
+  for (const [key, value] of Object.entries(raw)) {
+    if (count >= STRATEGY_MAX_MAP_KEYS) break
+    if (!STRATEGY_FIELD_TOKEN_RE.test(key)) continue
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) continue
+    out[key] = Math.round(value * 100) / 100
+    count += 1
+  }
+  return Object.keys(out).length ? out : undefined
+}
+
+/** Normalise a strategy setups document. Malformed entries are dropped, never thrown. */
+export function cleanStrategySetups(raw: unknown): StrategySetupsDoc {
+  const out = defaultStrategySetups()
+  if (!isObject(raw)) return out
+  const setups = isObject(raw.setups) ? raw.setups : {}
+  for (const [key, value] of Object.entries(setups)) {
+    if (!isStrategySetupKey(key) || !isObject(value)) continue
+    const record: StrategySetupRecord = {}
+    if (typeof value.draft === 'string' && value.draft) {
+      record.draft = value.draft.slice(0, STRATEGY_MAX_DRAFT_CHARS)
+    }
+    const scroll = cleanStrategyNumberMap(value.scroll)
+    if (scroll) record.scroll = scroll
+    const widths = cleanStrategyNumberMap(value.widths)
+    if (widths) record.widths = widths
+    if (typeof value.focus === 'string' && STRATEGY_FIELD_TOKEN_RE.test(value.focus)) record.focus = value.focus
+    if (
+      typeof value.railTab === 'string' &&
+      (STRATEGY_RAIL_TABS as ReadonlyArray<string>).includes(value.railTab)
+    ) {
+      record.railTab = value.railTab as StrategyRailTab
+    }
+    if (typeof value.railCollapsed === 'boolean') record.railCollapsed = value.railCollapsed
+    if (typeof value.updatedAt === 'number' && Number.isFinite(value.updatedAt) && value.updatedAt >= 0) {
+      record.updatedAt = value.updatedAt
+    }
+    if (Object.keys(record).length === 0) continue
+    out.setups[key] = record
+  }
+  return out
+}
+
+export function readStrategySetups(raw: string | null | undefined): StrategySetupsDoc {
+  const parsed = parse(raw)
+  return parsed != null ? cleanStrategySetups(parsed) : defaultStrategySetups()
+}
+
+export function serializeStrategySetups(doc: StrategySetupsDoc): string {
+  return JSON.stringify(doc)
+}
+
+/** Merge one setup patch into the document, keeping every other setup untouched. Pure. */
+export function withStrategySetup(
+  doc: StrategySetupsDoc,
+  key: string,
+  patch: Partial<StrategySetupRecord>,
+): StrategySetupsDoc {
+  if (!isStrategySetupKey(key)) return doc
+  const current = doc.setups[key] ?? {}
+  const merged: StrategySetupRecord = { ...current, ...patch }
+  for (const field of Object.keys(patch) as Array<keyof StrategySetupRecord>) {
+    if (patch[field] === undefined) delete merged[field]
+  }
+  const next = cleanStrategySetups({ version: STRATEGY_SETUPS_VERSION, setups: { ...doc.setups, [key]: merged } })
+  if (JSON.stringify(doc.setups[key] ?? null) === JSON.stringify(next.setups[key] ?? null)) return doc
+  return next
+}
+
+export function removeStrategySetup(doc: StrategySetupsDoc, key: string): StrategySetupsDoc {
+  if (!isStrategySetupKey(key) || !(key in doc.setups)) return doc
+  const setups = { ...doc.setups }
+  delete setups[key]
+  return { version: STRATEGY_SETUPS_VERSION, setups }
+}
+
+export function persistStrategySetups(
+  storage: Pick<Storage, 'setItem'>,
+  doc: StrategySetupsDoc,
+): StrategySetupsDoc {
+  storage.setItem(STRATEGY_SETUPS_KEY, serializeStrategySetups(doc))
+  return doc
+}
+

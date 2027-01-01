@@ -21,6 +21,7 @@ import type {
   FleetActivityResponse,
   HealthResponse,
   HostStatusResponse,
+  OpenCodeMessage,
   OpenCodeSessionAsset,
   OpenCodeSessionAssetPage,
   OpenCodeSessionSnapshot,
@@ -376,6 +377,818 @@ export async function getStrategyIndex(): Promise<StrategyIndexResponse> {
   })
   if (status >= 400) throw failure(status, data.detail, 'Failed to load strategy decisions index')
   return data
+}
+// --- Paired Strategy workspace (opaque handles only; private destination/setup) ---
+
+const STRATEGY_SESSION_HANDLE_RE = /^sh1_[0-9a-f]{32}$/
+const STRATEGY_HANDOFF_KEY_RE = /^hk1_[0-9a-f]{32}$/
+const STRATEGY_BLOB_HANDLE_RE = /^bh1_[0-9a-f]{32}$/
+const STRATEGY_PERMISSION_HANDLE_RE = /^pm1_[0-9a-f]{32}$/
+
+/** True when `value` is an opaque Strategy session handle (`sh1_…`), never a native id. */
+export function isStrategySessionHandle(value: unknown): value is string {
+  return typeof value === 'string' && STRATEGY_SESSION_HANDLE_RE.test(value)
+}
+
+/** True when `value` is an opaque Strategy permission handle (`pm1_…`). */
+export function isStrategyPermissionHandle(value: unknown): value is string {
+  return typeof value === 'string' && STRATEGY_PERMISSION_HANDLE_RE.test(value)
+}
+
+/** True when `value` is an opaque Strategy handoff/share key (`hk1_…`). */
+export function isStrategyHandoffKey(value: unknown): value is string {
+  return typeof value === 'string' && STRATEGY_HANDOFF_KEY_RE.test(value)
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+function wsString(value: unknown): string {
+  return typeof value === 'string' ? value : ''
+}
+
+function wsStringList(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : []
+}
+
+function wsStringMap(value: unknown): Record<string, string> {
+  const out: Record<string, string> = {}
+  if (!isPlainRecord(value)) return out
+  for (const [key, entry] of Object.entries(value)) {
+    if (typeof entry === 'string') out[key] = entry
+  }
+  return out
+}
+
+function wsPlainMap(value: unknown): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  if (!isPlainRecord(value)) return out
+  for (const [key, entry] of Object.entries(value)) out[key] = entry
+  return out
+}
+
+export interface StrategyWorkspaceClient {
+  id: string
+  label: string
+  participant: string
+  display: string
+  app: string
+  capability: string
+  reason: string
+}
+
+export interface StrategyWorkspaceSetup {
+  client: string
+  project: string
+  destination: string
+  participant: string
+  display: string
+  app: string
+  mode: string
+  session_handle: string
+  handoff_key: string
+  title: string
+  imported: boolean
+  native_only: boolean
+  reason: string
+  source: Record<string, unknown>
+  coverage: Record<string, unknown>
+  omissions: string[]
+  no_sync_notice: string
+  updated_at: string
+  preferred: boolean
+}
+
+export interface StrategyWorkspaceShortcut {
+  id: string
+  client: string
+  title: string
+  app: string
+  original_handle: string
+  created_at: string
+  verified: boolean
+}
+
+export interface StrategyWorkspaceAuthorship {
+  participant: string
+  display: string
+  client: string
+  title: string
+  session_handle: string
+  replaced_at: string
+  replaced_by: string
+  source: Record<string, unknown>
+  origin: string
+}
+
+export interface StrategyWorkspaceProject {
+  id: string
+  label: string
+  selected: boolean
+  setups: Record<string, StrategyWorkspaceSetup>
+  preferred: Record<string, string>
+  shortcuts: StrategyWorkspaceShortcut[]
+  authorship: StrategyWorkspaceAuthorship[]
+}
+
+export interface StrategyWorkspaceSnapshot {
+  ok: boolean
+  revision: string
+  selected_project: string
+  projects: StrategyWorkspaceProject[]
+  clients: StrategyWorkspaceClient[]
+  available: boolean
+  reason: string
+  no_sync_notice: string
+  omissions: string[]
+}
+
+export interface StrategyOriginal {
+  handle: string
+  client: string
+  app: string
+  title: string
+  host: string
+  verified: boolean
+  eligible: boolean
+  reason: string
+  created_at: string
+}
+
+export interface StrategyOriginalList {
+  ok: boolean
+  available: boolean
+  originals: StrategyOriginal[]
+  revision: string
+  reason: string
+  message: string
+}
+
+export interface StrategyHandoffSnapshot {
+  ok: boolean
+  kind: string
+  client: string
+  handoff_key: string
+  available: boolean
+  reason: string
+  state: string
+  title: string
+  messages: Array<{ id: string; role: string; text: string }>
+  responding_client: string
+  responding_model: string
+  imported: boolean
+  source: Record<string, unknown>
+  coverage: Record<string, unknown>
+  omissions: string[]
+  no_sync_notice: string
+  updated_at: string
+}
+
+export interface StrategyWorkspaceSupport {
+  checked: boolean
+  supported: boolean
+  snapshot: StrategyWorkspaceSnapshot | null
+}
+
+function parseStrategySetup(raw: unknown): StrategyWorkspaceSetup | null {
+  if (!isPlainRecord(raw)) return null
+  if (!Object.keys(raw).length) return null
+  return {
+    client: wsString(raw.client),
+    project: wsString(raw.project),
+    destination: wsString(raw.destination),
+    participant: wsString(raw.participant),
+    display: wsString(raw.display),
+    app: wsString(raw.app),
+    mode: wsString(raw.mode),
+    session_handle: wsString(raw.session_handle),
+    handoff_key: wsString(raw.handoff_key),
+    title: wsString(raw.title),
+    imported: raw.imported === true,
+    native_only: raw.native_only === true,
+    reason: wsString(raw.reason),
+    source: wsPlainMap(raw.source),
+    coverage: wsPlainMap(raw.coverage),
+    omissions: wsStringList(raw.omissions),
+    no_sync_notice: wsString(raw.no_sync_notice),
+    updated_at: wsString(raw.updated_at),
+    preferred: raw.preferred === true,
+  }
+}
+
+function parseStrategyShortcut(raw: unknown): StrategyWorkspaceShortcut | null {
+  if (!isPlainRecord(raw) || typeof raw.id !== 'string' || !raw.id) return null
+  return {
+    id: raw.id,
+    client: wsString(raw.client),
+    title: wsString(raw.title),
+    app: wsString(raw.app),
+    original_handle: wsString(raw.original_handle),
+    created_at: wsString(raw.created_at),
+    verified: raw.verified !== false,
+  }
+}
+
+function parseStrategyAuthorship(raw: unknown): StrategyWorkspaceAuthorship | null {
+  if (!isPlainRecord(raw)) return null
+  return {
+    participant: wsString(raw.participant),
+    display: wsString(raw.display),
+    client: wsString(raw.client),
+    title: wsString(raw.title),
+    session_handle: wsString(raw.session_handle),
+    replaced_at: wsString(raw.replaced_at),
+    replaced_by: wsString(raw.replaced_by),
+    source: wsPlainMap(raw.source),
+    origin: wsString(raw.origin) || 'replaced',
+  }
+}
+
+function parseStrategyOriginal(raw: unknown): StrategyOriginal | null {
+  if (!isPlainRecord(raw) || typeof raw.handle !== 'string' || !raw.handle) return null
+  return {
+    handle: raw.handle,
+    client: wsString(raw.client),
+    app: wsString(raw.app),
+    title: wsString(raw.title),
+    host: wsString(raw.host),
+    verified: raw.verified !== false,
+    eligible: raw.eligible !== false,
+    reason: wsString(raw.reason),
+    created_at: wsString(raw.created_at),
+  }
+}
+
+function parseStrategyHandoffSnapshot(raw: Record<string, unknown>): StrategyHandoffSnapshot {
+  const messages: Array<{ id: string; role: string; text: string }> = []
+  if (Array.isArray(raw.messages)) {
+    for (const entry of raw.messages) {
+      if (!isPlainRecord(entry)) continue
+      messages.push({
+        id: wsString(entry.id) || `m${messages.length + 1}`,
+        role: wsString(entry.role) || 'assistant',
+        text: wsString(entry.text),
+      })
+    }
+  }
+  return {
+    ok: raw.ok !== false,
+    kind: wsString(raw.kind) || 'strategy',
+    client: wsString(raw.client) || 'agy',
+    handoff_key: wsString(raw.handoff_key),
+    available: raw.available === true,
+    reason: wsString(raw.reason),
+    state: wsString(raw.state),
+    title: wsString(raw.title),
+    messages,
+    responding_client: wsString(raw.responding_client),
+    responding_model: wsString(raw.responding_model),
+    imported: raw.imported === true,
+    source: wsPlainMap(raw.source),
+    coverage: wsPlainMap(raw.coverage),
+    omissions: wsStringList(raw.omissions),
+    no_sync_notice: wsString(raw.no_sync_notice),
+    updated_at: wsString(raw.updated_at),
+  }
+}
+
+/** Validate a strategy workspace snapshot from the wire. Returns null on a malformed payload. */
+export function parseStrategyWorkspaceSnapshot(raw: unknown): StrategyWorkspaceSnapshot | null {
+  if (!isPlainRecord(raw)) return null
+  if (typeof raw.revision !== 'string' || !Array.isArray(raw.projects) || !Array.isArray(raw.clients)) return null
+  const projects: StrategyWorkspaceProject[] = []
+  for (const entry of raw.projects) {
+    if (!isPlainRecord(entry) || typeof entry.id !== 'string' || !entry.id) continue
+    const setups: Record<string, StrategyWorkspaceSetup> = {}
+    const rawSetups = isPlainRecord(entry.setups) ? entry.setups : {}
+    for (const [clientId, setupRaw] of Object.entries(rawSetups)) {
+      const setup = parseStrategySetup(setupRaw)
+      if (setup) setups[clientId] = setup
+    }
+    const shortcuts: StrategyWorkspaceShortcut[] = []
+    for (const shortcutRaw of Array.isArray(entry.shortcuts) ? entry.shortcuts : []) {
+      const shortcut = parseStrategyShortcut(shortcutRaw)
+      if (shortcut) shortcuts.push(shortcut)
+    }
+    const authorship: StrategyWorkspaceAuthorship[] = []
+    for (const authorshipRaw of Array.isArray(entry.authorship) ? entry.authorship : []) {
+      const row = parseStrategyAuthorship(authorshipRaw)
+      if (row) authorship.push(row)
+    }
+    projects.push({
+      id: entry.id,
+      label: wsString(entry.label) || entry.id,
+      selected: entry.selected === true,
+      setups,
+      preferred: wsStringMap(entry.preferred),
+      shortcuts,
+      authorship,
+    })
+  }
+  if (!projects.length) return null
+  const clients: StrategyWorkspaceClient[] = []
+  for (const entry of raw.clients) {
+    if (!isPlainRecord(entry) || typeof entry.id !== 'string' || !entry.id) continue
+    clients.push({
+      id: entry.id,
+      label: wsString(entry.label),
+      participant: wsString(entry.participant),
+      display: wsString(entry.display),
+      app: wsString(entry.app),
+      capability: wsString(entry.capability),
+      reason: wsString(entry.reason),
+    })
+  }
+  return {
+    ok: raw.ok !== false,
+    revision: raw.revision,
+    selected_project: wsString(raw.selected_project),
+    projects,
+    clients,
+    available: raw.available === true,
+    reason: wsString(raw.reason),
+    no_sync_notice: wsString(raw.no_sync_notice),
+    omissions: wsStringList(raw.omissions),
+  }
+}
+
+// The paired strategy snapshot rides along on `/api/workspaces`. The support store
+// records whether the server sent it so the workspace never probes strategy routes on
+// a server (or fixture) that does not serve them.
+let strategyWorkspaceSupport: StrategyWorkspaceSupport = { checked: false, supported: false, snapshot: null }
+let strategyWorkspaceSupportKey = ''
+const strategyWorkspaceSupportListeners = new Set<() => void>()
+
+function notifyStrategyWorkspaceSupport(next: StrategyWorkspaceSupport): void {
+  const key = JSON.stringify(next)
+  if (key === strategyWorkspaceSupportKey) return
+  strategyWorkspaceSupportKey = key
+  strategyWorkspaceSupport = next
+  for (const listener of [...strategyWorkspaceSupportListeners]) listener()
+}
+
+/** Record whether the `/api/workspaces` payload carried the strategy snapshot. */
+export function syncStrategyWorkspaceFromWorkspacesPayload(raw: unknown): void {
+  if (!isPlainRecord(raw)) return
+  if (!Object.prototype.hasOwnProperty.call(raw, 'strategy_sessions')) {
+    notifyStrategyWorkspaceSupport({ checked: true, supported: false, snapshot: null })
+    return
+  }
+  const snapshot = parseStrategyWorkspaceSnapshot(raw.strategy_sessions)
+  notifyStrategyWorkspaceSupport({ checked: true, supported: true, snapshot })
+}
+
+/** Adopt a snapshot returned by a strategy mutation (or a stale-revision refusal). */
+export function adoptStrategyWorkspaceSnapshot(raw: unknown): StrategyWorkspaceSnapshot | null {
+  const snapshot = parseStrategyWorkspaceSnapshot(raw)
+  if (!snapshot) return null
+  notifyStrategyWorkspaceSupport({ checked: true, supported: true, snapshot })
+  return snapshot
+}
+
+export function getStrategyWorkspaceSupport(): StrategyWorkspaceSupport {
+  return strategyWorkspaceSupport
+}
+
+export function subscribeStrategyWorkspaceSupport(listener: () => void): () => void {
+  strategyWorkspaceSupportListeners.add(listener)
+  return () => {
+    strategyWorkspaceSupportListeners.delete(listener)
+  }
+}
+
+export function _resetStrategyWorkspaceSupportForTest(): void {
+  strategyWorkspaceSupportKey = ''
+  strategyWorkspaceSupport = { checked: false, supported: false, snapshot: null }
+  strategyWorkspaceSupportListeners.clear()
+}
+
+/** A failed strategy workspace request, carrying its status, error code and payload. */
+export class StrategyRequestError extends ApiError {
+  readonly code: string
+  readonly data: Record<string, unknown>
+
+  constructor(status: number, message: string, code: string, data: Record<string, unknown>) {
+    super(status, message)
+    this.name = 'StrategyRequestError'
+    this.code = code
+    this.data = data
+  }
+}
+
+function strategyErrorText(data: unknown, fallback: string): string {
+  if (isPlainRecord(data)) {
+    if (typeof data.message === 'string' && data.message.trim()) return data.message
+    const err = data.error
+    if (typeof err === 'string' && err.trim()) return err
+    if (isPlainRecord(err) && typeof err.message === 'string' && err.message.trim()) return err.message
+    if (typeof data.detail === 'string' && data.detail.trim()) return data.detail
+  }
+  return fallback
+}
+
+function strategyError(status: number, data: unknown, what: string): StrategyRequestError {
+  const row = isPlainRecord(data) ? data : {}
+  const code = typeof row.error === 'string' ? row.error : ''
+  return new StrategyRequestError(status, strategyErrorText(data, `${what} (${status})`), code, row)
+}
+
+async function strategyRead<T>(path: string, what: string): Promise<T> {
+  const { status, data } = await fetchRetry<T & Record<string, unknown>>(path, { cache: 'no-store' })
+  if (status >= 400) throw strategyError(status, data, what)
+  return data as T
+}
+
+async function strategyWrite<T>(
+  path: string,
+  body: Record<string, unknown> | undefined,
+  what: string,
+  method = 'POST',
+): Promise<T> {
+  const { status, data } = await fetchJson<T & Record<string, unknown>>(path, {
+    method,
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
+  })
+  if (status >= 400) throw strategyError(status, data, what)
+  return data as T
+}
+
+async function strategySignedBody(
+  action: string,
+  issueId: string,
+  body: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const auth = await signWriteChallenge(action, issueId, body)
+  return { ...body, challenge_id: auth.challenge_id, webauthn: auth.webauthn }
+}
+
+async function strategyWorkspaceMutation<T = Record<string, unknown>>(
+  path: string,
+  body: Record<string, unknown>,
+  what: string,
+  action: string,
+  issueId: string,
+  method = 'POST',
+): Promise<T> {
+  const signed = await strategySignedBody(action, issueId, body)
+  const data = await strategyWrite<Record<string, unknown>>(path, signed, what, method)
+  adoptStrategyWorkspaceSnapshot(data.strategy_sessions)
+  return data as T
+}
+
+export async function getStrategyWorkspace(): Promise<StrategyWorkspaceSnapshot> {
+  const raw = await strategyRead<Record<string, unknown>>('/api/strategy/workspaces', 'Failed to load the strategy workspace')
+  const snapshot = parseStrategyWorkspaceSnapshot(raw)
+  if (!snapshot) throw new Error('Failed to read the strategy workspace snapshot.')
+  adoptStrategyWorkspaceSnapshot(raw)
+  return snapshot
+}
+
+export interface StrategyMutationResponse {
+  ok?: boolean
+  revision?: string
+  strategy_sessions?: StrategyWorkspaceSnapshot
+  [key: string]: unknown
+}
+
+export async function selectStrategyProject(project: string, expectedRevision: string): Promise<StrategyMutationResponse> {
+  return strategyWorkspaceMutation(
+    '/api/strategy/workspaces/select',
+    { project, expected_revision: expectedRevision },
+    'Failed to switch the strategy project',
+    'strategy_workspace_select',
+    project,
+  )
+}
+
+export async function addStrategyShortcut(input: {
+  project: string
+  client: string
+  original_handle: string
+  title?: string
+  expected_revision: string
+}): Promise<StrategyMutationResponse> {
+  return strategyWorkspaceMutation(
+    '/api/strategy/workspaces/shortcuts',
+    {
+      project: input.project,
+      client: input.client,
+      original_handle: input.original_handle,
+      ...(input.title ? { title: input.title } : {}),
+      expected_revision: input.expected_revision,
+    },
+    'Failed to save the private shortcut',
+    'strategy_workspace_add_shortcut',
+    input.project,
+  )
+}
+
+export async function removeStrategyShortcut(
+  shortcutId: string,
+  project: string,
+  expectedRevision: string,
+): Promise<StrategyMutationResponse> {
+  const query = new URLSearchParams({ project, expected_revision: expectedRevision }).toString()
+  return strategyWorkspaceMutation(
+    `/api/strategy/workspaces/shortcuts/${encodeURIComponent(shortcutId)}${query ? `?${query}` : ''}`,
+    { project, expected_revision: expectedRevision, shortcut_id: shortcutId },
+    'Failed to remove the private shortcut',
+    'strategy_workspace_remove_shortcut',
+    shortcutId,
+    'DELETE',
+  )
+}
+
+export async function setStrategyPreferred(
+  project: string,
+  client: string,
+  sessionHandle: string,
+  expectedRevision: string,
+): Promise<StrategyMutationResponse> {
+  return strategyWorkspaceMutation(
+    '/api/strategy/workspaces/preferred',
+    { project, client, session_handle: sessionHandle, expected_revision: expectedRevision },
+    'Failed to set the preferred conversation',
+    'strategy_workspace_preferred',
+    project,
+  )
+}
+
+function parseOriginalList(raw: Record<string, unknown>): StrategyOriginalList {
+  const originals: StrategyOriginal[] = []
+  for (const entry of Array.isArray(raw.originals) ? raw.originals : []) {
+    const original = parseStrategyOriginal(entry)
+    if (original) originals.push(original)
+  }
+  return {
+    ok: raw.ok !== false,
+    available: raw.available === true,
+    originals,
+    revision: wsString(raw.revision),
+    reason: wsString(raw.reason),
+    message: wsString(raw.message),
+  }
+}
+
+export async function listStrategyOriginals(client = '', project = ''): Promise<StrategyOriginalList> {
+  const params = new URLSearchParams()
+  if (client) params.set('client', client)
+  if (project) params.set('project', project)
+  const query = params.toString()
+  const raw = await strategyRead<Record<string, unknown>>(
+    `/api/strategy/workspaces/originals${query ? `?${query}` : ''}`,
+    'Failed to load existing conversations',
+  )
+  return parseOriginalList(raw)
+}
+
+export async function scanStrategyOriginals(project: string, client = ''): Promise<StrategyOriginalList> {
+  const raw = await strategyWorkspaceMutation<Record<string, unknown>>(
+    '/api/strategy/workspaces/originals/scan',
+    { client, project },
+    'Failed to scan for existing conversations',
+    'strategy_workspace_scan_originals',
+    project,
+  )
+  return parseOriginalList(raw)
+}
+
+export interface StrategyImportPreviewResponse extends StrategyMutationResponse {
+  mode?: string
+  requires_confirmation?: boolean
+  handoff_key?: string
+  session_handle?: string
+  project?: string
+  client?: string
+  participant?: string
+  display?: string
+  app?: string
+  title?: string
+  original_handle?: string
+  source?: Record<string, unknown>
+  destination?: Record<string, unknown>
+  coverage?: Record<string, unknown>
+  omissions?: string[]
+  no_sync_notice?: string
+  native_transfer?: Record<string, unknown>
+  setup?: StrategyWorkspaceSetup
+  replaced?: boolean
+  imported?: number
+  skipped?: number
+}
+
+export async function previewStrategyImport(input: {
+  original_handle: string
+  project: string
+  client: string
+  expected_revision: string
+  replace?: boolean
+}): Promise<StrategyImportPreviewResponse> {
+  return strategyWorkspaceMutation<StrategyImportPreviewResponse>(
+    '/api/strategy/workspaces/import/preview',
+    {
+      original_handle: input.original_handle,
+      project: input.project,
+      client: input.client,
+      expected_revision: input.expected_revision,
+      ...(input.replace ? { replace: true } : {}),
+    },
+    'Failed to preview the handoff',
+    'strategy_workspace_import_preview',
+    input.original_handle,
+  )
+}
+
+export async function confirmStrategyImport(input: {
+  handoff_key: string
+  expected_revision: string
+  replace?: boolean
+}): Promise<StrategyImportPreviewResponse> {
+  return strategyWorkspaceMutation<StrategyImportPreviewResponse>(
+    '/api/strategy/workspaces/import/confirm',
+    {
+      handoff_key: input.handoff_key,
+      expected_revision: input.expected_revision,
+      ...(input.replace ? { replace: true } : {}),
+    },
+    'Failed to confirm the one-time import',
+    'strategy_workspace_import_confirm',
+    input.handoff_key,
+  )
+}
+
+export async function cancelStrategyImport(handoffKey: string, expectedRevision: string): Promise<StrategyMutationResponse> {
+  return strategyWorkspaceMutation(
+    '/api/strategy/workspaces/import/cancel',
+    { handoff_key: handoffKey, expected_revision: expectedRevision },
+    'Failed to cancel the handoff',
+    'strategy_workspace_import_cancel',
+    handoffKey,
+  )
+}
+
+export async function unlinkStrategySetup(
+  project: string,
+  client: string,
+  expectedRevision: string,
+): Promise<StrategyMutationResponse> {
+  return strategyWorkspaceMutation(
+    '/api/strategy/workspaces/unlink',
+    { project, client, expected_revision: expectedRevision },
+    'Failed to unlink the conversation',
+    'strategy_workspace_unlink',
+    project,
+  )
+}
+
+export async function replaceStrategySetup(input: {
+  project: string
+  client: string
+  original_handle: string
+  handoff_key?: string
+  confirm: boolean
+  expected_revision: string
+  expected_session_handle?: string
+}): Promise<StrategyImportPreviewResponse> {
+  return strategyWorkspaceMutation<StrategyImportPreviewResponse>(
+    '/api/strategy/workspaces/replace',
+    {
+      project: input.project,
+      client: input.client,
+      original_handle: input.original_handle,
+      ...(input.handoff_key ? { handoff_key: input.handoff_key } : {}),
+      confirm: input.confirm === true,
+      expected_revision: input.expected_revision,
+      ...(input.expected_session_handle ? { expected_session_handle: input.expected_session_handle } : {}),
+    },
+    'Failed to replace the conversation',
+    'strategy_workspace_replace',
+    input.project,
+  )
+}
+
+export interface StrategySharePreviewResponse extends StrategyMutationResponse {
+  share_key?: string
+  consent_required?: boolean
+  standing_subscription?: boolean
+  finding?: string
+  recipients?: string[]
+  project?: string
+  client?: string
+  artifact_id?: string
+  topic_id?: string
+  message?: string
+  shared?: boolean
+  delivered?: number
+}
+
+export async function previewStrategyShare(input: {
+  project: string
+  client: string
+  finding: string
+  recipients: string[]
+  artifact_id?: string
+  topic_id?: string
+  expected_revision: string
+}): Promise<StrategySharePreviewResponse> {
+  return strategyWorkspaceMutation<StrategySharePreviewResponse>(
+    '/api/strategy/workspaces/share/preview',
+    {
+      project: input.project,
+      client: input.client,
+      finding: input.finding,
+      recipients: input.recipients,
+      ...(input.artifact_id ? { artifact_id: input.artifact_id } : {}),
+      ...(input.topic_id ? { topic_id: input.topic_id } : {}),
+      expected_revision: input.expected_revision,
+    },
+    'Failed to preview the share',
+    'strategy_workspace_share_preview',
+    input.project,
+  )
+}
+
+export async function confirmStrategyShare(
+  shareKey: string,
+  expectedRevision: string,
+): Promise<StrategySharePreviewResponse> {
+  return strategyWorkspaceMutation<StrategySharePreviewResponse>(
+    '/api/strategy/workspaces/share/confirm',
+    { share_key: shareKey, consent: true, expected_revision: expectedRevision },
+    'Failed to confirm the share',
+    'strategy_workspace_share_confirm',
+    shareKey,
+  )
+}
+
+export async function getStrategyHandoffSnapshot(handoffKey: string): Promise<StrategyHandoffSnapshot> {
+  const raw = await strategyRead<Record<string, unknown>>(
+    `/api/strategy/handoffs/${encodeURIComponent(handoffKey)}/snapshot`,
+    'Failed to load the Antigravity conversation',
+  )
+  return parseStrategyHandoffSnapshot(raw)
+}
+
+export async function sendStrategyHandoffPrompt(
+  handoffKey: string,
+  text: string,
+  idempotencyKey = '',
+): Promise<Record<string, unknown>> {
+  const body: Record<string, unknown> = { text }
+  if (idempotencyKey) body.idempotency_key = idempotencyKey
+  const signed = await strategySignedBody('strategy_handoff_prompt', handoffKey, body)
+  return strategyWrite<Record<string, unknown>>(
+    `/api/strategy/handoffs/${encodeURIComponent(handoffKey)}/prompt`,
+    signed,
+    'Failed to send the Antigravity prompt',
+  )
+}
+
+export interface StrategyHandoffPreviewInput {
+  original_handle: string
+  project: string
+  client: string
+}
+
+export async function previewStrategyHandoff(
+  input: StrategyHandoffPreviewInput,
+): Promise<Record<string, unknown>> {
+  const body: Record<string, unknown> = {
+    original_handle: input.original_handle,
+    project: input.project,
+    client: input.client,
+  }
+  const signed = await strategySignedBody('strategy_handoff_preview', input.original_handle, body)
+  return strategyWrite<Record<string, unknown>>(
+    '/api/strategy/handoffs/preview',
+    signed,
+    'Failed to preview the handoff',
+  )
+}
+
+export interface StrategyHandoffConfirmInput {
+  handoff_key: string
+  project: string
+  client: string
+  expected_revision?: string
+}
+
+export async function confirmStrategyHandoff(
+  input: StrategyHandoffConfirmInput,
+): Promise<Record<string, unknown>> {
+  const body: Record<string, unknown> = {
+    handoff_key: input.handoff_key,
+    project: input.project,
+    client: input.client,
+  }
+  if (input.expected_revision !== undefined) body.expected_revision = input.expected_revision
+  const signed = await strategySignedBody('strategy_handoff_confirm', input.handoff_key, body)
+  return strategyWrite<Record<string, unknown>>(
+    '/api/strategy/handoffs/confirm',
+    signed,
+    'Failed to confirm the handoff',
+  )
 }
 
 export async function getScopes(refresh = false): Promise<ScopesResponse> {
@@ -1128,10 +1941,112 @@ function ocServerQuery(server?: string, extra?: Record<string, string | number |
   return qs ? `?${qs}` : ''
 }
 
+/**
+ * Adapt a sanitized strategy session payload (opaque handles only: `session_handle`,
+ * `host_ref`, `workspace_ref`) to the snapshot shape the native pane already renders.
+ * Nothing raw survives this mapping: the pane sees the handle as the session id and the
+ * opaque workspace ref (or nothing) where a local path would be.
+ */
+export function normalizeStrategySessionSnapshot(
+  raw: unknown,
+  sessionHandle: string,
+): OpenCodeSessionSnapshot {
+  const row = isPlainRecord(raw) ? raw : {}
+  const messages = Array.isArray(row.messages) ? (row.messages as OpenCodeMessage[]) : []
+  const permissions = Array.isArray(row.permissions)
+    ? (row.permissions as OpenCodeSessionSnapshot['permissions'])
+    : []
+  const snapshot: OpenCodeSessionSnapshot = {
+    session_id: sessionHandle,
+    server: 'local',
+    title: typeof row.title === 'string' ? row.title : '',
+    cwd: typeof row.workspace_ref === 'string' ? row.workspace_ref : '',
+    state: typeof row.state === 'string' && row.state ? row.state : 'idle',
+    messages,
+    permissions,
+  }
+  if (typeof row.agent === 'string' && row.agent) snapshot.agent = row.agent
+  if (typeof row.error === 'string' && row.error) snapshot.error = row.error
+  if (typeof row.quota_exhausted === 'boolean') snapshot.quota_exhausted = row.quota_exhausted
+  if (typeof row.model === 'string' && row.model) snapshot.model = row.model
+  if (typeof row.cost === 'number' && Number.isFinite(row.cost)) snapshot.cost = row.cost
+  if (isPlainRecord(row.tokens)) snapshot.tokens = row.tokens as unknown as OpenCodeSessionSnapshot['tokens']
+  if (isPlainRecord(row.context_stats) || row.context_stats === null) {
+    snapshot.context_stats = row.context_stats as OpenCodeSessionSnapshot['context_stats']
+  }
+  if (typeof row.thinking_title === 'string' && row.thinking_title) snapshot.thinking_title = row.thinking_title
+  if (typeof row.thinking_update === 'string' && row.thinking_update) snapshot.thinking_update = row.thinking_update
+  if (typeof row.updated_at === 'string' && row.updated_at) snapshot.updated_at = row.updated_at
+  if (typeof row.has_more === 'boolean') snapshot.has_more = row.has_more
+  if (typeof row.cursor === 'string') snapshot.cursor = row.cursor
+  else if (row.cursor === null) snapshot.cursor = null
+  return snapshot
+}
+
+function strategyAssetHandle(entry: Record<string, unknown>): string {
+  const id = typeof entry.id === 'string' ? entry.id : ''
+  if (STRATEGY_BLOB_HANDLE_RE.test(id)) return id
+  const url = typeof entry.url === 'string' ? entry.url : ''
+  const match = /\/assets\/(bh1_[0-9a-f]{32})\/content/.exec(url)
+  return match ? match[1] : ''
+}
+
+function normalizeStrategySessionAsset(
+  entry: unknown,
+  sessionHandle: string,
+): OpenCodeSessionAsset | null {
+  if (!isPlainRecord(entry)) return null
+  const blob = strategyAssetHandle(entry)
+  const assetType = typeof entry.type === 'string' && entry.type ? entry.type : 'document'
+  return {
+    id: blob,
+    session_id: sessionHandle,
+    type: assetType as OpenCodeSessionAsset['type'],
+    source: typeof entry.source === 'string' ? entry.source : '',
+    mime: typeof entry.mime === 'string' ? entry.mime : null,
+    name: typeof entry.name === 'string' ? entry.name : '',
+    url: blob ? `/api/strategy/sessions/${encodeURIComponent(sessionHandle)}/assets/${blob}/content` : null,
+    message_id: typeof entry.message_id === 'string' ? entry.message_id : null,
+    created_at: typeof entry.created_at === 'string' ? entry.created_at : null,
+    bytes: typeof entry.bytes === 'number' ? entry.bytes : null,
+    width: typeof entry.width === 'number' ? entry.width : null,
+    height: typeof entry.height === 'number' ? entry.height : null,
+    duration_ms: typeof entry.duration_ms === 'number' ? entry.duration_ms : null,
+  }
+}
+
+function newStrategyIdempotencyKey(): string {
+  const c = typeof crypto !== 'undefined' ? (crypto as Crypto & { randomUUID?: () => string }) : null
+  if (c && typeof c.randomUUID === 'function') return c.randomUUID()
+  return `sp-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
+}
+
+export async function getStrategySession(sessionHandle: string): Promise<Record<string, unknown>> {
+  if (!isStrategySessionHandle(sessionHandle)) {
+    throw new Error('Invalid strategy session handle.')
+  }
+  return strategyRead<Record<string, unknown>>(
+    `/api/strategy/sessions/${encodeURIComponent(sessionHandle)}`,
+    'Failed to load the strategy session',
+  )
+}
+
 export async function getOpenCodeMessages(
   sessionId: string,
   opts: { server?: string; cursor?: string; limit?: number } = {},
 ): Promise<OpenCodeSessionSnapshot> {
+  if (isStrategySessionHandle(sessionId)) {
+    const params = new URLSearchParams()
+    if (opts.cursor) params.set('cursor', opts.cursor)
+    if (opts.limit) params.set('limit', String(opts.limit))
+    const query = params.toString()
+    const { status, data } = await fetchRetry<Record<string, unknown> & { detail?: string }>(
+      `/api/strategy/sessions/${encodeURIComponent(sessionId)}/messages${query ? `?${query}` : ''}`,
+      { cache: 'no-store' },
+    )
+    if (status >= 400) throw strategyError(status, data, 'Failed to load OpenCode session')
+    return normalizeStrategySessionSnapshot(data, sessionId)
+  }
   const qs = ocServerQuery(opts.server, {
     cursor: opts.cursor,
     limit: opts.limit,
@@ -1157,6 +2072,36 @@ export async function getOpenCodeSessionAssets(
     types?: OpenCodeSessionAsset['type'][]
   } = {},
 ): Promise<OpenCodeSessionAssetPage> {
+  if (isStrategySessionHandle(sessionId)) {
+    const params = new URLSearchParams()
+    if (opts.cursor) params.set('cursor', opts.cursor)
+    if (opts.limit) params.set('limit', String(opts.limit))
+    if (!opts.cursor) params.set('counts', 'true')
+    for (const t of opts.types ?? []) params.append('type', t)
+    const all = params.toString()
+    const { status, data } = await fetchRetry<Record<string, unknown> & { detail?: string }>(
+      `/api/strategy/sessions/${encodeURIComponent(sessionId)}/assets${all ? `?${all}` : ''}`,
+      { cache: 'no-store' },
+    )
+    if (status >= 400) throw strategyError(status, data, 'Failed to load session media')
+    const rawAssets = Array.isArray(data.assets) ? data.assets : []
+    const assets: OpenCodeSessionAsset[] = []
+    for (const entry of rawAssets) {
+      const asset = normalizeStrategySessionAsset(entry, sessionId)
+      if (asset) assets.push(asset)
+    }
+    return {
+      session_id: sessionId,
+      server: 'local',
+      assets,
+      has_more: data.has_more === true,
+      cursor: typeof data.cursor === 'string' ? data.cursor : null,
+      counts: isPlainRecord(data.counts)
+        ? (data.counts as Partial<Record<OpenCodeSessionAsset['type'], number>>)
+        : {},
+      available: data.available !== false,
+    }
+  }
   const qs = ocServerQuery(opts.server, {
     cursor: opts.cursor || undefined,
     limit: opts.limit,
@@ -1178,11 +2123,29 @@ export async function getOpenCodeSessionAssets(
 export async function sendOpenCodePrompt(
   sessionId: string,
   text: string,
-  opts: { server?: string; delivery?: 'steer' | 'queue' } = {},
+  opts: { server?: string; delivery?: 'steer' | 'queue'; idempotencyKey?: string } = {},
 ): Promise<Record<string, unknown>> {
   const cleanText = text.trim()
   const cleanSrv = (opts.server || '').trim()
   const delivery = opts.delivery === 'queue' ? 'queue' : 'steer'
+  if (isStrategySessionHandle(sessionId)) {
+    const idempotencyKey = (opts.idempotencyKey || '').trim() || newStrategyIdempotencyKey()
+    const body: Record<string, unknown> = {
+      text: cleanText,
+      ...(delivery !== 'steer' ? { delivery } : {}),
+      idempotency_key: idempotencyKey,
+    }
+    const signed = await strategySignedBody('strategy_prompt', sessionId, body)
+    const { status, data } = await fetchJson<Record<string, unknown> & { detail?: string }>(
+      `/api/strategy/sessions/${encodeURIComponent(sessionId)}/prompt`,
+      {
+        method: 'POST',
+        body: JSON.stringify(signed),
+      },
+    )
+    if (status >= 400) throw strategyError(status, data, 'Failed to send OpenCode prompt')
+    return data
+  }
   const digestPayload: Record<string, unknown> = {
     session_id: sessionId,
     text: cleanText,
@@ -1212,6 +2175,15 @@ export async function abortOpenCodeTurn(
   opts: { server?: string } = {},
 ): Promise<Record<string, unknown>> {
   const cleanSrv = (opts.server || '').trim()
+  if (isStrategySessionHandle(sessionId)) {
+    const signed = await strategySignedBody('strategy_cancel', sessionId, {})
+    const { status, data } = await fetchJson<Record<string, unknown> & { detail?: string }>(
+      `/api/strategy/sessions/${encodeURIComponent(sessionId)}/abort`,
+      { method: 'POST', body: JSON.stringify(signed) },
+    )
+    if (status >= 400) throw strategyError(status, data, 'Failed to interrupt OpenCode turn')
+    return data
+  }
   const auth = await signWriteChallenge('opencode_abort', sessionId, {
     session_id: sessionId,
     server: cleanSrv,
@@ -1239,6 +2211,25 @@ export async function replyOpenCodePermission(
 ): Promise<Record<string, unknown>> {
   const cleanSrv = (opts.server || '').trim()
   const cleanMsg = (opts.message || '').trim()
+  if (isStrategySessionHandle(sessionId)) {
+    if (!isStrategyPermissionHandle(permId)) {
+      throw new Error('Invalid strategy permission handle.')
+    }
+    const body: Record<string, unknown> = {
+      decision,
+      ...(cleanMsg ? { message: cleanMsg } : {}),
+    }
+    const signed = await strategySignedBody('strategy_permission', `${sessionId}:${permId}`, body)
+    const { status, data } = await fetchJson<Record<string, unknown> & { detail?: string }>(
+      `/api/strategy/sessions/${encodeURIComponent(sessionId)}/permission/${encodeURIComponent(permId)}`,
+      {
+        method: 'POST',
+        body: JSON.stringify(signed),
+      },
+    )
+    if (status >= 400) throw strategyError(status, data, 'Failed to submit permission decision')
+    return data
+  }
   const digestPayload: Record<string, unknown> = {
     session_id: sessionId,
     perm_id: permId,
@@ -1262,6 +2253,46 @@ export async function replyOpenCodePermission(
   )
   if (status >= 400) throw failure(status, data.detail, 'Failed to submit permission decision')
   return data
+}
+
+export async function unlinkStrategySession(sessionHandle: string): Promise<StrategyMutationResponse> {
+  if (!isStrategySessionHandle(sessionHandle)) {
+    throw new Error('Invalid strategy session handle.')
+  }
+  const signed = await strategySignedBody('strategy_session_unlink', sessionHandle, {})
+  return strategyWrite<StrategyMutationResponse>(
+    `/api/strategy/sessions/${encodeURIComponent(sessionHandle)}/unlink`,
+    signed,
+    'Failed to unlink the strategy session',
+  )
+}
+
+export async function rotateStrategySession(
+  sessionHandle: string,
+  operation = 'read',
+): Promise<StrategyMutationResponse> {
+  if (!isStrategySessionHandle(sessionHandle)) {
+    throw new Error('Invalid strategy session handle.')
+  }
+  const body: Record<string, unknown> = { operation }
+  const signed = await strategySignedBody('strategy_session_rotate', sessionHandle, body)
+  return strategyWrite<StrategyMutationResponse>(
+    `/api/strategy/sessions/${encodeURIComponent(sessionHandle)}/rotate`,
+    signed,
+    'Failed to rotate the strategy session handle',
+  )
+}
+
+export async function revokeStrategySession(sessionHandle: string): Promise<StrategyMutationResponse> {
+  if (!isStrategySessionHandle(sessionHandle)) {
+    throw new Error('Invalid strategy session handle.')
+  }
+  const signed = await strategySignedBody('strategy_session_revoke', sessionHandle, {})
+  return strategyWrite<StrategyMutationResponse>(
+    `/api/strategy/sessions/${encodeURIComponent(sessionHandle)}/revoke`,
+    signed,
+    'Failed to revoke the strategy session',
+  )
 }
 
 /**
@@ -1411,8 +2442,14 @@ export async function getReviewPrStatus(repo: string, number: number): Promise<P
 // --- Declarative multi-window workspaces ([workspaces.*], [groups.*]) ---
 
 export async function getWorkspaces(): Promise<WorkspaceSnapshotResponse> {
-  const { status, data } = await fetchRetry<WorkspaceSnapshotResponse>('/api/workspaces', { cache: 'no-store' })
+  const { status, data } = await fetchRetry<WorkspaceSnapshotResponse & { strategy_sessions?: unknown }>(
+    '/api/workspaces',
+    { cache: 'no-store' },
+  )
   if (status >= 400) throw failure(status, data.detail, 'Failed to load workspace config')
+  // The paired strategy snapshot rides along here; record whether the server sent it so
+  // the strategy workspace never probes strategy routes on a server that does not serve them.
+  syncStrategyWorkspaceFromWorkspacesPayload(data)
   return data
 }
 
