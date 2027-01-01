@@ -19,8 +19,23 @@ from amaryl.session_identity import (
     participant_record,
     resolve_target_kind,
 )
+from amaryl.strategy_handles import (
+    StrategyHandleConflict,
+    StrategyHandleForbidden,
+    StrategyHandleGone,
+    StrategyHandleInvalid,
+    StrategyHandleNotFound,
+    StrategyNativeError,
+)
 from amaryl.web.server import create_app
-from amaryl.web.strategy_workspaces import WorkspaceStore
+from amaryl.web.strategy_workspaces import (
+    StrategyWorkspaceError,
+    StrategyWorkspaceForbidden,
+    StrategyWorkspaceNotFound,
+    StrategyWorkspaceStaleRevision,
+    StrategyWorkspaceUnavailable,
+    WorkspaceStore,
+)
 
 VALID_CONFIG = """
 [workspaces.execution]
@@ -834,3 +849,609 @@ def test_acp_daemon_schedule_and_prompt_fail_closed_for_strategy(tmp_path: Path)
         },
     )
     assert schedule.status_code == 403
+
+
+# -- Paired Strategy opaque-handle HTTP routes --------------------------------
+
+
+def _strategy_client(tmp_path: Path) -> tuple[Any, TestClient]:
+    cfg = _demo_cfg(tmp_path)
+    app = create_app(cfg, unsafe_demo_auth=True, start_poller=False)
+    return app, TestClient(app)
+
+
+def test_strategy_handle_routes_require_caller_auth(tmp_path: Path) -> None:
+    cfg = _demo_cfg(tmp_path)
+    app = create_app(cfg, unsafe_demo_auth=False, start_poller=False)
+    client = TestClient(app)
+
+    assert client.get("/api/strategy/workspaces").status_code == 403
+    assert client.post("/api/strategy/workspaces/select", json={"project": "amaryl"}).status_code == 403
+    assert client.get("/api/strategy/sessions/sh_demo/messages").status_code == 403
+    assert client.post("/api/strategy/sessions/sh_demo/prompt", json={"text": "hi"}).status_code == 403
+    assert client.post("/api/strategy/sessions/sh_demo/abort").status_code == 403
+    assert client.get("/api/strategy/sessions/sh_demo/events").status_code == 403
+    assert client.get("/api/strategy/handoffs/hk_demo/snapshot").status_code == 403
+    assert client.post("/api/strategy/handoffs/hk_demo/prompt", json={"text": "hi"}).status_code == 403
+
+
+def test_strategy_workspace_snapshot_is_handle_only_and_no_store(tmp_path: Path) -> None:
+    app, client = _strategy_client(tmp_path)
+    resp = client.get("/api/strategy/workspaces")
+    assert resp.status_code == 200
+    assert resp.headers.get("cache-control") == "private, no-store"
+    body = resp.json()
+    assert body["ok"] is True
+    text = resp.text
+    assert "raw_session_id" not in text
+    assert "session_id" not in text
+    assert "ses_" not in text
+    assert str(tmp_path) not in text
+
+
+def test_strategy_workspace_routes_call_service_and_parse_args(tmp_path: Path) -> None:
+    app, client = _strategy_client(tmp_path)
+    service = app.state.strategy_workspace
+    calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
+
+    def fake(name: str):
+        def fn(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            calls.append((name, args, kwargs))
+            return {"ok": True, "route": name}
+
+        return fn
+
+    for method_name in (
+        "snapshot",
+        "select_project",
+        "add_shortcut",
+        "remove_shortcut",
+        "set_preferred",
+        "register_original",
+        "list_originals",
+        "scan_originals",
+        "preview_import",
+        "confirm_import",
+        "cancel_import",
+        "unlink",
+        "replace_setup",
+        "preview_share",
+        "confirm_share",
+    ):
+        setattr(service, method_name, fake(method_name))
+
+    def check(resp: Any, name: str) -> tuple[tuple[Any, ...], dict[str, Any]]:
+        assert resp.status_code == 200, resp.text
+        assert resp.headers.get("cache-control") == "private, no-store"
+        assert resp.json() == {"ok": True, "route": name}
+        assert calls[-1][0] == name
+        return calls[-1][1], calls[-1][2]
+
+    args, kwargs = check(client.get("/api/strategy/workspaces"), "snapshot")
+    assert args == ()
+    assert kwargs == {}
+
+    args, kwargs = check(
+        client.post(
+            "/api/strategy/workspaces/select",
+            json={"project": "amaryl", "expected_revision": "rev1"},
+        ),
+        "select_project",
+    )
+    assert args == ("amaryl",)
+    assert kwargs["expected_revision"] == "rev1"
+    assert kwargs["principal"]
+
+    args, kwargs = check(
+        client.post(
+            "/api/strategy/workspaces/shortcuts",
+            json={
+                "project": "amaryl",
+                "client": "opencode",
+                "original_handle": "oh_1",
+                "expected_revision": "rev1",
+                "title": "Lab",
+            },
+        ),
+        "add_shortcut",
+    )
+    assert args == ("amaryl", "opencode", "oh_1")
+    assert kwargs["expected_revision"] == "rev1"
+    assert kwargs["title"] == "Lab"
+    assert kwargs["principal"]
+
+    args, kwargs = check(
+        client.delete(
+            "/api/strategy/workspaces/shortcuts/sc_1",
+            params={"project": "amaryl", "expected_revision": "rev1"},
+        ),
+        "remove_shortcut",
+    )
+    assert args == ("amaryl", "sc_1")
+    assert kwargs["expected_revision"] == "rev1"
+    assert kwargs["principal"]
+
+    args, kwargs = check(
+        client.post(
+            "/api/strategy/workspaces/preferred",
+            json={
+                "project": "amaryl",
+                "client": "agy",
+                "session_handle": "sh_1",
+                "expected_revision": "rev1",
+            },
+        ),
+        "set_preferred",
+    )
+    assert args == ("amaryl", "agy", "sh_1")
+    assert kwargs["expected_revision"] == "rev1"
+    assert kwargs["principal"]
+
+    register = client.post(
+        "/api/strategy/workspaces/originals",
+        json={
+            "client": "opencode",
+            "app": "amaryl",
+            "raw_session_id": "ses_native123",
+            "title": "Original",
+            "directory": "/home/yourname/secret/project",
+            "target_name": "strategy-analyst",
+            "upstream_ref": "up_1",
+            "host": "host-a",
+            "source_thread": {"kind": "thread"},
+            "project": "amaryl",
+            "verified": False,
+            "eligible": False,
+            "reason": "manual",
+        },
+    )
+    args, kwargs = check(register, "register_original")
+    assert args == ()
+    assert kwargs["client"] == "opencode"
+    assert kwargs["app"] == "amaryl"
+    assert kwargs["raw_session_id"] == "ses_native123"
+    assert kwargs["directory"] == "/home/yourname/secret/project"
+    assert kwargs["source_thread"] == {"kind": "thread"}
+    assert kwargs["project"] == "amaryl"
+    assert kwargs["verified"] is False
+    assert kwargs["eligible"] is False
+    assert kwargs["reason"] == "manual"
+    assert "ses_native123" not in register.text
+    assert "/home/yourname/secret" not in register.text
+
+    args, kwargs = check(
+        client.get("/api/strategy/workspaces/originals", params={"client": "opencode", "project": "amaryl"}),
+        "list_originals",
+    )
+    assert args == ()
+    assert kwargs == {"client": "opencode", "project": "amaryl"}
+
+    args, kwargs = check(
+        client.post(
+            "/api/strategy/workspaces/originals/scan",
+            json={"client": "opencode", "project": "amaryl"},
+        ),
+        "scan_originals",
+    )
+    assert args == ()
+    assert kwargs == {"client": "opencode", "project": "amaryl"}
+
+    args, kwargs = check(
+        client.post(
+            "/api/strategy/workspaces/import/preview",
+            json={
+                "original_handle": "oh_1",
+                "project": "amaryl",
+                "client": "opencode",
+                "expected_revision": "rev1",
+                "replace": True,
+            },
+        ),
+        "preview_import",
+    )
+    assert args == ("oh_1",)
+    assert kwargs["project"] == "amaryl"
+    assert kwargs["client"] == "opencode"
+    assert kwargs["expected_revision"] == "rev1"
+    assert kwargs["replace"] is True
+    assert kwargs["principal"]
+
+    confirm = client.post(
+        "/api/strategy/workspaces/import/confirm",
+        json={
+            "handoff_key": "hk_1",
+            "expected_revision": "rev1",
+            "target_name": "strategy-analyst",
+            "native_session_id": "ses_native123",
+            "replace": True,
+        },
+    )
+    args, kwargs = check(confirm, "confirm_import")
+    assert args == ("hk_1",)
+    assert kwargs["expected_revision"] == "rev1"
+    assert kwargs["target_name"] == "strategy-analyst"
+    assert kwargs["native_session_id"] == "ses_native123"
+    assert kwargs["replace"] is True
+    assert kwargs["principal"]
+    assert "ses_native123" not in confirm.text
+
+    args, kwargs = check(
+        client.post(
+            "/api/strategy/workspaces/import/cancel",
+            json={"handoff_key": "hk_1", "expected_revision": "rev1"},
+        ),
+        "cancel_import",
+    )
+    assert args == ("hk_1",)
+    assert kwargs["expected_revision"] == "rev1"
+    assert kwargs["principal"]
+
+    args, kwargs = check(
+        client.post(
+            "/api/strategy/workspaces/unlink",
+            json={"project": "amaryl", "client": "opencode", "expected_revision": "rev1"},
+        ),
+        "unlink",
+    )
+    assert args == ("amaryl", "opencode")
+    assert kwargs["expected_revision"] == "rev1"
+    assert kwargs["principal"]
+
+    replace = client.post(
+        "/api/strategy/workspaces/replace",
+        json={
+            "project": "amaryl",
+            "client": "opencode",
+            "original_handle": "oh_1",
+            "handoff_key": "hk_1",
+            "confirm": True,
+            "expected_revision": "rev1",
+            "expected_session_handle": "sh_1",
+            "target_name": "strategy-analyst",
+            "native_session_id": "ses_native123",
+        },
+    )
+    args, kwargs = check(replace, "replace_setup")
+    assert args == ("amaryl", "opencode")
+    assert kwargs["original_handle"] == "oh_1"
+    assert kwargs["handoff_key"] == "hk_1"
+    assert kwargs["confirm"] is True
+    assert kwargs["expected_revision"] == "rev1"
+    assert kwargs["expected_session_handle"] == "sh_1"
+    assert kwargs["target_name"] == "strategy-analyst"
+    assert kwargs["native_session_id"] == "ses_native123"
+    assert kwargs["principal"]
+    assert "ses_native123" not in replace.text
+
+    args, kwargs = check(
+        client.post(
+            "/api/strategy/workspaces/share/preview",
+            json={
+                "project": "amaryl",
+                "client": "opencode",
+                "finding": "finding text",
+                "recipients": ["alpha", "beta"],
+                "artifact_id": "art_1",
+                "topic_id": "topic-1",
+                "expected_revision": "rev1",
+            },
+        ),
+        "preview_share",
+    )
+    assert args == ()
+    assert kwargs["project"] == "amaryl"
+    assert kwargs["client"] == "opencode"
+    assert kwargs["finding"] == "finding text"
+    assert kwargs["recipients"] == ["alpha", "beta"]
+    assert kwargs["artifact_id"] == "art_1"
+    assert kwargs["topic_id"] == "topic-1"
+    assert kwargs["expected_revision"] == "rev1"
+    assert kwargs["principal"]
+
+    args, kwargs = check(
+        client.post(
+            "/api/strategy/workspaces/share/confirm",
+            json={"share_key": "sk_1", "consent": True, "expected_revision": "rev1"},
+        ),
+        "confirm_share",
+    )
+    assert args == ("sk_1",)
+    assert kwargs["consent"] is True
+    assert kwargs["expected_revision"] == "rev1"
+    assert kwargs["principal"]
+
+    args, kwargs = check(
+        client.post(
+            "/api/strategy/workspaces/share/confirm",
+            json={"share_key": "sk_1", "consent": "yes"},
+        ),
+        "confirm_share",
+    )
+    assert args == ("sk_1",)
+    assert kwargs["consent"] is False
+
+
+def test_strategy_session_handle_routes_call_service(tmp_path: Path) -> None:
+    app, client = _strategy_client(tmp_path)
+    service = app.state.strategy_workspace
+    calls: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
+
+    def fake(name: str, payload: dict[str, Any]):
+        def fn(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            calls.append((name, args, kwargs))
+            return payload
+
+        return fn
+
+    service.read_session = fake(
+        "read_session", {"ok": True, "session_handle": "sh_demo", "messages": [], "next_cursor": ""}
+    )
+    service.send_prompt = fake("send_prompt", {"ok": True, "session_handle": "sh_demo", "state": "working"})
+    service.cancel_session = fake("cancel_session", {"ok": True, "session_handle": "sh_demo", "state": "idle"})
+    service.read_assets = fake("read_assets", {"ok": True, "session_handle": "sh_demo", "assets": []})
+    service.fetch_asset = fake("fetch_asset", {"content": b"PNGDATA", "mime": "image/png"})
+    service.reply_permission = fake("reply_permission", {"ok": True, "session_handle": "sh_demo"})
+    service.agy_snapshot = fake("agy_snapshot", {"ok": True, "handoff_key": "hk_1", "messages": []})
+    service.agy_prompt = fake("agy_prompt", {"ok": True, "handoff_key": "hk_1", "state": "working"})
+
+    resp = client.get("/api/strategy/sessions/sh_demo/messages", params={"limit": 25, "cursor": "c1"})
+    assert resp.status_code == 200
+    assert resp.headers.get("cache-control") == "private, no-store"
+    assert resp.json()["session_handle"] == "sh_demo"
+    assert "ses_" not in resp.text
+    name, args, kwargs = calls[-1]
+    assert name == "read_session"
+    assert args == ("sh_demo",)
+    assert kwargs["limit"] == 25
+    assert kwargs["cursor"] == "c1"
+    assert isinstance(kwargs["principal"], str) and kwargs["principal"]
+
+    resp = client.post(
+        "/api/strategy/sessions/sh_demo/prompt",
+        json={"text": "hello", "idempotency_key": "idem-1", "delivery": "queue"},
+    )
+    assert resp.status_code == 200
+    assert resp.headers.get("cache-control") == "private, no-store"
+    name, args, kwargs = calls[-1]
+    assert name == "send_prompt"
+    assert args == ("sh_demo", "hello")
+    assert kwargs["idempotency_key"] == "idem-1"
+    assert kwargs["delivery"] == "queue"
+    assert kwargs["principal"]
+
+    resp = client.post("/api/strategy/sessions/sh_demo/prompt", json={"text": "again"})
+    assert resp.status_code == 200
+    name, args, kwargs = calls[-1]
+    assert name == "send_prompt"
+    assert args == ("sh_demo", "again")
+    assert kwargs["idempotency_key"] == ""
+    assert kwargs["delivery"] == "steer"
+
+    resp = client.post("/api/strategy/sessions/sh_demo/cancel")
+    assert resp.status_code == 200
+    assert resp.headers.get("cache-control") == "private, no-store"
+    name, args, kwargs = calls[-1]
+    assert name == "cancel_session"
+    assert args == ("sh_demo",)
+    assert kwargs["principal"]
+
+    resp = client.post("/api/strategy/sessions/sh_demo/abort")
+    assert resp.status_code == 200
+    assert resp.headers.get("cache-control") == "private, no-store"
+    name, args, kwargs = calls[-1]
+    assert name == "cancel_session"
+    assert args == ("sh_demo",)
+    assert kwargs["principal"]
+
+    resp = client.get(
+        "/api/strategy/sessions/sh_demo/assets",
+        params=[("type", "image"), ("type", "bogus"), ("order", "asc"), ("limit", "7"), ("cursor", "c2"), ("counts", "true")],
+    )
+    assert resp.status_code == 200
+    assert resp.headers.get("cache-control") == "private, no-store"
+    name, args, kwargs = calls[-1]
+    assert name == "read_assets"
+    assert args == ("sh_demo",)
+    assert kwargs["types"] == ("image",)
+    assert kwargs["order"] == "asc"
+    assert kwargs["limit"] == 7
+    assert kwargs["cursor"] == "c2"
+    assert kwargs["counts"] is True
+    assert kwargs["principal"]
+
+    resp = client.get("/api/strategy/sessions/sh_demo/assets/bl_1/content")
+    assert resp.status_code == 200
+    assert resp.content == b"PNGDATA"
+    assert resp.headers["content-type"] == "image/png"
+    assert resp.headers.get("cache-control") == "private, max-age=3600"
+    assert resp.headers.get("x-content-type-options") == "nosniff"
+    assert "sandbox" in resp.headers.get("content-security-policy", "")
+    name, args, kwargs = calls[-1]
+    assert name == "fetch_asset"
+    assert args == ("sh_demo", "bl_1")
+    assert kwargs["principal"]
+
+    resp = client.post(
+        "/api/strategy/sessions/sh_demo/permission/pm_1",
+        json={"decision": "allow", "message": "ok"},
+    )
+    assert resp.status_code == 200
+    assert resp.headers.get("cache-control") == "private, no-store"
+    name, args, kwargs = calls[-1]
+    assert name == "reply_permission"
+    assert args == ("sh_demo", "pm_1")
+    assert kwargs["decision"] == "allow"
+    assert kwargs["message"] == "ok"
+    assert kwargs["principal"]
+
+    resp = client.get("/api/strategy/handoffs/hk_1/snapshot")
+    assert resp.status_code == 200
+    assert resp.headers.get("cache-control") == "private, no-store"
+    assert resp.json()["handoff_key"] == "hk_1"
+    name, args, kwargs = calls[-1]
+    assert name == "agy_snapshot"
+    assert args == ("hk_1",)
+    assert kwargs["principal"]
+
+    resp = client.post(
+        "/api/strategy/handoffs/hk_1/prompt",
+        json={"text": "hello agy", "idempotency_key": "idem-2"},
+    )
+    assert resp.status_code == 200
+    assert resp.headers.get("cache-control") == "private, no-store"
+    name, args, kwargs = calls[-1]
+    assert name == "agy_prompt"
+    assert args == ("hk_1", "hello agy")
+    assert kwargs["idempotency_key"] == "idem-2"
+    assert kwargs["principal"]
+
+
+def test_strategy_session_events_streams_sse(tmp_path: Path) -> None:
+    app, client = _strategy_client(tmp_path)
+    service = app.state.strategy_workspace
+    captured: dict[str, Any] = {}
+
+    def fake_context(handle: str, principal: str = "") -> tuple[dict[str, Any], dict[str, Any]]:
+        captured["context_handle"] = handle
+        captured["principal"] = principal
+        return {}, {}
+
+    def fake_require() -> object:
+        return object()
+
+    async def fake_stream(
+        handle: str,
+        *,
+        principal: str = "",
+        is_disconnected: Any = None,
+        shutdown_event: Any = None,
+    ) -> Any:
+        captured["stream_handle"] = handle
+        yield "event: ready\ndata: {\"ok\": true}\n\n"
+
+    service._handle_context = fake_context
+    service._require_session_service = fake_require
+    service.stream_events = fake_stream
+
+    resp = client.get("/api/strategy/sessions/sh_demo/events")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("text/event-stream")
+    assert resp.headers.get("cache-control") == "no-cache"
+    assert resp.headers.get("x-accel-buffering") == "no"
+    assert "event: ready" in resp.text
+    assert captured["context_handle"] == "sh_demo"
+    assert captured["stream_handle"] == "sh_demo"
+    assert isinstance(captured["principal"], str) and captured["principal"]
+
+    def missing(handle: str, principal: str = "") -> tuple[dict[str, Any], dict[str, Any]]:
+        raise StrategyHandleNotFound("Strategy session is not available.")
+
+    service._handle_context = missing
+    denied = client.get("/api/strategy/sessions/sh_missing/events")
+    assert denied.status_code == 404
+    assert denied.headers.get("cache-control") == "private, no-store"
+    assert denied.json()["ok"] is False
+    assert "sh_missing" not in denied.text
+
+
+@pytest.mark.parametrize(
+    ("exc_factory", "expected"),
+    [
+        (lambda: StrategyHandleInvalid("bad ses_native123 at /home/yourname/secret/file"), 400),
+        (lambda: StrategyHandleForbidden("forbidden ses_native123"), 403),
+        (lambda: StrategyHandleNotFound("missing ses_native123"), 404),
+        (lambda: StrategyHandleConflict("conflict ses_native123"), 409),
+        (lambda: StrategyHandleGone("gone ses_native123"), 410),
+        (lambda: StrategyNativeError("native failed ses_native123"), 502),
+    ],
+)
+def test_strategy_handle_error_status_mapping_and_redaction(
+    tmp_path: Path, exc_factory: Any, expected: int
+) -> None:
+    app, client = _strategy_client(tmp_path)
+    service = app.state.strategy_workspace
+
+    def boom(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        raise exc_factory()
+
+    service.read_session = boom
+    resp = client.get("/api/strategy/sessions/sh_demo/messages")
+    assert resp.status_code == expected
+    assert resp.headers.get("cache-control") == "private, no-store"
+    body = resp.json()
+    assert body["ok"] is False
+    assert body["error"]["code"]
+    assert body["error"]["message"]
+    assert "ses_native123" not in resp.text
+    assert "/home/yourname/secret" not in resp.text
+    assert str(tmp_path) not in resp.text
+
+
+@pytest.mark.parametrize(
+    ("exc_factory", "expected", "error_code"),
+    [
+        (lambda: StrategyWorkspaceStaleRevision("Workspace config changed."), 409, "stale_revision"),
+        (lambda: StrategyWorkspaceForbidden("Not allowed."), 403, "forbidden"),
+        (lambda: StrategyWorkspaceNotFound("Not found."), 404, "not_found"),
+        (lambda: StrategyWorkspaceUnavailable("Unavailable."), 503, "unavailable"),
+        (
+            lambda: StrategyWorkspaceError("Bad request.", status_code=400, error="bad_request"),
+            400,
+            "bad_request",
+        ),
+    ],
+)
+def test_strategy_workspace_error_status_mapping(
+    tmp_path: Path, exc_factory: Any, expected: int, error_code: str
+) -> None:
+    app, client = _strategy_client(tmp_path)
+    service = app.state.strategy_workspace
+
+    def boom(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        raise exc_factory()
+
+    service.select_project = boom
+    resp = client.post("/api/strategy/workspaces/select", json={"project": "amaryl"})
+    assert resp.status_code == expected
+    assert resp.headers.get("cache-control") == "private, no-store"
+    body = resp.json()
+    assert body["ok"] is False
+    assert body["error"] == error_code
+    assert body["message"]
+    assert "ses_native123" not in resp.text
+    assert "/home/yourname/secret" not in resp.text
+
+
+def test_existing_strategy_and_opencode_routes_unchanged(tmp_path: Path) -> None:
+    app, client = _strategy_client(tmp_path)
+    routes: dict[str, set[str]] = {}
+    for route in app.routes:
+        path = getattr(route, "path", "")
+        methods = getattr(route, "methods", None)
+        if path:
+            routes.setdefault(path, set()).update(methods or ())
+
+    for path in (
+        "/api/strategy/overview",
+        "/api/strategy/topics/{issue_id}",
+        "/api/strategy/index",
+        "/api/opencode/sessions/{session_id}/messages",
+        "/api/opencode/sessions/{session_id}/prompt",
+        "/api/opencode/sessions/{session_id}/abort",
+        "/api/opencode/sessions/{session_id}/events",
+        "/api/opencode/sessions/{session_id}/assets",
+        "/api/opencode/sessions/{session_id}/assets/{blob_id}/content",
+        "/api/opencode/sessions/{session_id}/permission/{perm_id}",
+    ):
+        assert path in routes, path
+    assert "GET" in routes["/api/strategy/overview"]
+    assert "GET" in routes["/api/opencode/sessions/{session_id}/messages"]
+    assert "POST" in routes["/api/opencode/sessions/{session_id}/prompt"]
+
+    assert client.post("/api/strategy/overview").status_code == 405
+    assert client.post("/api/strategy/index").status_code == 405
+    overview = client.get("/api/strategy/overview")
+    assert overview.status_code == 200
+    assert overview.headers.get("cache-control") == "private, no-store"
+    assert "raw_session_id" not in overview.text
+
