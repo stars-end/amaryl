@@ -965,6 +965,7 @@ def test_strategy_workspace_routes_call_service_and_parse_args(tmp_path: Path) -
         "replace_setup",
         "preview_share",
         "confirm_share",
+        "read_share",
     ):
         setattr(service, method_name, fake(method_name))
 
@@ -1227,6 +1228,10 @@ def test_strategy_workspace_routes_call_service_and_parse_args(tmp_path: Path) -
                 "recipients": ["alpha", "beta"],
                 "artifact_id": "art_1",
                 "topic_id": "topic-1",
+                "position": "amend",
+                "model": "gpt-test",
+                "sender_role": "astra-opencode",
+                "app": "opencode-desktop",
                 "expected_revision": "rev1",
             },
         ),
@@ -1239,7 +1244,15 @@ def test_strategy_workspace_routes_call_service_and_parse_args(tmp_path: Path) -
     assert kwargs["recipients"] == ["alpha", "beta"]
     assert kwargs["artifact_id"] == "art_1"
     assert kwargs["topic_id"] == "topic-1"
+    assert kwargs["position"] == "amend"
+    assert kwargs["model"] == "gpt-test"
+    assert kwargs["sender_role"] == "astra-opencode"
+    assert kwargs["app"] == "opencode-desktop"
     assert kwargs["expected_revision"] == "rev1"
+    assert kwargs["principal"]
+
+    args, kwargs = check(client.get("/api/strategy/workspaces/share/sk_1"), "read_share")
+    assert args == ("sk_1",)
     assert kwargs["principal"]
 
     args, kwargs = check(
@@ -3794,3 +3807,418 @@ def test_strategy_agy_events_route_streams_snapshot_and_unknown_error_frame(
     assert "event: error" in denied.text
     assert unknown_key not in denied.text
     assert "not available" in denied.text.lower()
+
+_SHARE_V3_PROJECT = "afforda" + "bot-v3"
+_SHARE_V3_TITLE = "Afforda" + "bot v3"
+_SHARE_V3_ASTRA = f"astra-{_SHARE_V3_PROJECT}"
+_SHARE_V3_NEON = f"neon-{_SHARE_V3_PROJECT}"
+
+SHARE_ROLE_CONFIG = f"""
+[workspaces.asl]
+title = "ASL"
+kind = "strategy"
+order = 0
+
+[[workspaces.asl.panels]]
+id = "strategy-overview"
+kind = "strategy-overview"
+title = "Overview"
+order = 0
+
+[workspaces.prime]
+title = "Prime"
+kind = "strategy"
+order = 1
+
+[[workspaces.prime.panels]]
+id = "strategy-overview"
+kind = "strategy-overview"
+title = "Overview"
+order = 0
+
+[workspaces.{_SHARE_V3_PROJECT}]
+title = "{_SHARE_V3_TITLE}"
+kind = "strategy"
+order = 2
+
+[[workspaces.{_SHARE_V3_PROJECT}.panels]]
+id = "strategy-overview"
+kind = "strategy-overview"
+title = "Overview"
+order = 0
+
+[participants.astra-opencode]
+kind = "strategy"
+display = "Astra"
+role = "analyst"
+workspace = "asl"
+target = "opencode"
+aliases = ["astra", "opencode"]
+
+[participants.neon-agy]
+kind = "strategy"
+display = "Neon"
+role = "analyst"
+workspace = "asl"
+target = "agy"
+aliases = ["neon", "agy"]
+
+[participants.prime-reviewer]
+kind = "strategy"
+display = "Prime Reviewer"
+role = "analyst"
+workspace = "prime"
+target = "agy"
+aliases = ["prime-reviewer"]
+"""
+
+
+def _share_role_service(tmp_path: Path, **kwargs: Any) -> StrategyWorkspaceService:
+    cfg = _demo_cfg(tmp_path, _write_cfg(tmp_path, SHARE_ROLE_CONFIG))
+    return StrategyWorkspaceService(cfg=cfg, state_dir=tmp_path / "svc-share", **kwargs)
+
+
+def _seed_share_setup(
+    service: StrategyWorkspaceService,
+    project: str,
+    client: str,
+    principal: str,
+    *,
+    session_handle: str = "",
+    handoff_key: str = "",
+) -> None:
+    with service._lock:
+        state = service._load_locked()
+        state["projects"][project]["setups"][client] = {
+            "client": client,
+            "project": project,
+            "participant": service.client_by_id[client]["participant"],
+            "display": service.client_by_id[client]["display"],
+            "app": service.client_by_id[client]["app"],
+            "mode": "direct_resume" if client == "opencode" else "handoff_complete",
+            "session_handle": session_handle,
+            "handoff_key": handoff_key,
+            "title": "Seeded setup",
+            "imported": client == "agy",
+            "native_only": False,
+            "reason": "",
+            "source": {},
+            "coverage": {},
+            "omissions": [],
+            "no_sync_notice": "",
+            "original_handle": "",
+            "principal": principal,
+            "updated_at": "2026-01-01T00:00:00Z",
+        }
+        service._save_locked(state)
+
+
+def test_share_recipient_roles_map_to_project_client_slots(tmp_path: Path) -> None:
+    service = _share_role_service(tmp_path)
+    expected = {
+        "astra-asl": ("asl", "opencode"),
+        "neon-asl": ("asl", "agy"),
+        "astra-prime": ("prime", "opencode"),
+        "neon-prime": ("prime", "agy"),
+        _SHARE_V3_ASTRA: (_SHARE_V3_PROJECT, "opencode"),
+        _SHARE_V3_NEON: (_SHARE_V3_PROJECT, "agy"),
+        "prime-reviewer": ("prime", "agy"),
+    }
+    for role, slot in expected.items():
+        assert service._resolve_recipient_slot(role, default_project="asl") == slot, role
+    assert service._resolve_recipient_slot("astra", default_project="prime") == (
+        "asl",
+        "opencode",
+    )
+    assert service._resolve_recipient_slot("unknown-role", default_project="asl") is None
+
+
+def test_preview_share_accepts_optional_position_and_rejects_invalid(tmp_path: Path) -> None:
+    service = _share_role_service(tmp_path)
+    preview = service.preview_share(
+        project="asl",
+        client="opencode",
+        finding="Alpha finding",
+        recipients=["astra-asl"],
+        position="object",
+        principal="alpha",
+    )
+    assert preview["position"] == "object"
+    assert preview["consent_required"] is True
+    assert preview["standing_subscription"] is False
+    with pytest.raises(StrategyWorkspaceError) as excinfo:
+        service.preview_share(
+            project="asl",
+            client="opencode",
+            finding="Alpha finding",
+            recipients=["astra-asl"],
+            position="agree-ish",
+            principal="alpha",
+        )
+    assert excinfo.value.status_code == 400
+    assert excinfo.value.error == "invalid_position"
+
+
+def test_confirm_share_delivers_connected_sessions_and_reports_truthful_statuses(
+    tmp_path: Path,
+) -> None:
+    sh_alpha = "sh1_" + "a" * 32
+    hk_alpha = "hk1_" + "b" * 32
+    sh_beta = "sh1_" + "c" * 32
+    hk_prime = "hk1_" + "d" * 32
+    deliver_calls: list[dict[str, Any]] = []
+    dispatch_calls: list[dict[str, Any]] = []
+    reader_contexts: list[dict[str, Any]] = []
+    reader_replies: list[dict[str, Any]] = []
+
+    def deliver(share: Any) -> dict[str, Any]:
+        deliver_calls.append(dict(share))
+        return {
+            "ok": True,
+            "topic_id": "topic-share-1",
+            "round_key": "round-share-1",
+            "invited_to": [
+                "astra-asl",
+                "neon-asl",
+                "astra-prime",
+                _SHARE_V3_ASTRA,
+                "prime-reviewer",
+            ],
+            "capture_key": "cap-share-1",
+            "revision": "7",
+            "published": True,
+        }
+
+    def reader(context: Any) -> list[dict[str, Any]]:
+        reader_contexts.append(dict(context))
+        return list(reader_replies)
+
+    service = _share_role_service(
+        tmp_path, share_deliverer=deliver, share_reader=reader
+    )
+    _seed_share_setup(service, "asl", "opencode", "alpha", session_handle=sh_alpha)
+    _seed_share_setup(service, "asl", "agy", "alpha", handoff_key=hk_alpha)
+    _seed_share_setup(service, "prime", "opencode", "beta", session_handle=sh_beta)
+    _seed_share_setup(service, _SHARE_V3_PROJECT, "opencode", "alpha", session_handle="")
+    _seed_share_setup(service, "prime", "agy", "alpha", handoff_key=hk_prime)
+
+    def fake_send(
+        handle: str,
+        text: str,
+        *,
+        principal: str = "",
+        idempotency_key: str = "",
+        delivery: str = "steer",
+    ) -> dict[str, Any]:
+        dispatch_calls.append(
+            {
+                "client": "opencode",
+                "handle": handle,
+                "text": text,
+                "principal": principal,
+                "idempotency_key": idempotency_key,
+            }
+        )
+        return {"ok": True, "state": "working"}
+
+    def fake_agy(
+        handoff_key: str,
+        text: str,
+        *,
+        principal: str = "",
+        idempotency_key: str = "",
+    ) -> dict[str, Any]:
+        dispatch_calls.append(
+            {
+                "client": "agy",
+                "handle": handoff_key,
+                "text": text,
+                "principal": principal,
+                "idempotency_key": idempotency_key,
+            }
+        )
+        if handoff_key == hk_prime:
+            raise RuntimeError("delivery offline")
+        return {"ok": True, "state": "working"}
+
+    service.send_prompt = fake_send  # type: ignore[method-assign]
+    service.agy_prompt = fake_agy  # type: ignore[method-assign]
+
+    preview = service.preview_share(
+        project="asl",
+        client="opencode",
+        finding="Alpha finding",
+        recipients=[
+            "astra-asl",
+            "neon-asl",
+            "astra-prime",
+            _SHARE_V3_ASTRA,
+            "prime-reviewer",
+        ],
+        position="amend",
+        model="gpt-test",
+        sender_role="astra-opencode",
+        app="opencode-desktop",
+        principal="alpha",
+    )
+    key = preview["share_key"]
+    out = service.confirm_share(key, consent=True, principal="alpha")
+    assert len(deliver_calls) == 1
+    assert deliver_calls[0]["position"] == "amend"
+    assert deliver_calls[0]["model"] == "gpt-test"
+    assert deliver_calls[0]["sender_role"] == "astra-opencode"
+    assert deliver_calls[0]["app"] == "opencode-desktop"
+    assert out["shared"] is True
+    assert out["published"] is True
+    assert out["topic_id"] == "topic-share-1"
+    assert out["round_key"] == "round-share-1"
+    assert out["capture_key"] == "cap-share-1"
+    assert out["capture_revision"] == "7"
+    assert out["delivered"] == 2
+    assert out["delivered_to"] == ["astra-asl", "neon-asl"]
+    assert out["answered_by"] == []
+    assert out["invited_to"] == [
+        "astra-asl",
+        "neon-asl",
+        "astra-prime",
+        _SHARE_V3_ASTRA,
+        "prime-reviewer",
+    ]
+    assert out["standing_subscription"] is False
+    statuses = {row["recipient"]: row for row in out["recipient_statuses"]}
+    assert statuses["astra-asl"]["status"] == "delivered"
+    assert statuses["astra-asl"]["slot"] == "asl:opencode"
+    assert statuses["astra-asl"]["published"] is True
+    assert statuses["astra-asl"]["invited"] is True
+    assert statuses["astra-asl"]["delivered"] is True
+    assert statuses["astra-asl"]["answered"] is False
+    assert statuses["astra-asl"]["reason"] == ""
+    assert statuses["neon-asl"]["status"] == "delivered"
+    assert statuses["neon-asl"]["slot"] == "asl:agy"
+    assert statuses["astra-prime"]["status"] == "invited"
+    assert statuses["astra-prime"]["delivered"] is False
+    assert statuses["astra-prime"]["reason"] == "recipient_not_connected"
+    assert statuses["astra-prime"]["slot"] == "prime:opencode"
+    assert statuses[_SHARE_V3_ASTRA]["status"] == "invited"
+    assert statuses[_SHARE_V3_ASTRA]["delivered"] is False
+    assert statuses[_SHARE_V3_ASTRA]["reason"] == "recipient_not_connected"
+    assert statuses["prime-reviewer"]["status"] == "failed"
+    assert statuses["prime-reviewer"]["delivered"] is False
+    assert statuses["prime-reviewer"]["reason"] == "delivery offline"
+    assert statuses["prime-reviewer"]["error"] == "delivery offline"
+    assert statuses["prime-reviewer"]["slot"] == "prime:agy"
+    assert [call["handle"] for call in dispatch_calls] == [sh_alpha, hk_alpha, hk_prime]
+    assert [call["client"] for call in dispatch_calls] == ["opencode", "agy", "agy"]
+    assert all(call["principal"] == "alpha" for call in dispatch_calls)
+    assert dispatch_calls[0]["idempotency_key"] == f"share:{key}:astra-asl"
+    assert dispatch_calls[1]["idempotency_key"] == f"share:{key}:neon-asl"
+    assert dispatch_calls[2]["idempotency_key"] == f"share:{key}:prime-reviewer"
+    for call in dispatch_calls[:2]:
+        assert "Alpha finding" in call["text"]
+        assert "topic-share-1" in call["text"]
+        assert "round-share-1" in call["text"]
+    raw = json.dumps({key_: val for key_, val in out.items() if key_ != "strategy_sessions"})
+    for secret in (sh_alpha, hk_alpha, sh_beta, hk_prime):
+        assert secret not in raw
+
+    replay = service.confirm_share(key, consent=True, principal="alpha")
+    assert replay["idempotent_replay"] is True
+    assert len(deliver_calls) == 1
+    assert len(dispatch_calls) == 3
+    assert replay["revision"] == out["revision"]
+    assert replay["topic_id"] == out["topic_id"]
+    assert replay["round_key"] == out["round_key"]
+    assert replay["capture_key"] == out["capture_key"]
+    assert replay["published"] == out["published"]
+    assert replay["invited_to"] == out["invited_to"]
+    assert replay["delivered_to"] == out["delivered_to"]
+    assert replay["answered_by"] == out["answered_by"]
+    assert replay["recipient_statuses"] == out["recipient_statuses"]
+    assert replay["receipt"] == out["receipt"]
+
+    reader_replies[:] = [
+        {
+            "role": "astra-asl",
+            "round_key": "round-share-1",
+            "summary": "Astra independent take",
+            "provenance": "direct",
+        },
+        {
+            "role": "neon-asl",
+            "round_key": "round-other",
+            "summary": "Wrong round",
+            "provenance": "direct",
+        },
+        {
+            "role": "astra-prime",
+            "round_key": "round-share-1",
+            "summary": "Relayed take",
+            "provenance": "relayed",
+            "relayed_from": "astra-asl",
+        },
+        {
+            "role": "neon-asl",
+            "body": "Neon independent reply on round-share-1",
+            "provenance": "direct",
+        },
+    ]
+    read = service.read_share(key, principal="alpha")
+    assert read["published"] is True
+    assert read["topic_id"] == "topic-share-1"
+    assert read["round_key"] == "round-share-1"
+    assert read["invited_to"] == out["invited_to"]
+    assert read["delivered_to"] == out["delivered_to"]
+    assert read["answered_by"] == ["astra-asl", "neon-asl"]
+    assert read["readback_available"] is True
+    assert read["readback_reason"] == ""
+    assert reader_contexts[-1]["topic_id"] == "topic-share-1"
+    assert reader_contexts[-1]["round_key"] == "round-share-1"
+    assert reader_contexts[-1]["share_key"] == key
+    assert reader_contexts[-1]["project"] == "asl"
+    read_statuses = {row["recipient"]: row for row in read["recipient_statuses"]}
+    assert read_statuses["astra-asl"]["status"] == "answered"
+    assert read_statuses["astra-asl"]["answered"] is True
+    assert read_statuses["astra-asl"]["reply_summary"] == "Astra independent take"
+    assert read_statuses["neon-asl"]["status"] == "answered"
+    assert read_statuses["neon-asl"]["reply_summary"] == "Neon independent reply on round-share-1"
+    assert read_statuses["astra-prime"]["status"] == "invited"
+    assert read_statuses["astra-prime"]["answered"] is False
+    assert read_statuses["prime-reviewer"]["status"] == "failed"
+    assert read_statuses["prime-reviewer"]["answered"] is False
+    raw_read = json.dumps(read)
+    for secret in (sh_alpha, hk_alpha, sh_beta, hk_prime):
+        assert secret not in raw_read
+
+    revision_after_read = read["revision"]
+    reader_replies[:] = []
+    again = service.read_share(key, principal="alpha")
+    assert again["answered_by"] == ["astra-asl", "neon-asl"]
+    assert again["recipient_statuses"] == read["recipient_statuses"]
+    assert again["revision"] == revision_after_read
+    state = json.loads(service.state_path.read_text(encoding="utf-8"))
+    assert state["shares"][key]["answered_by"] == ["astra-asl", "neon-asl"]
+    assert state["shares"][key]["receipt"]["answered_by"] == ["astra-asl", "neon-asl"]
+
+    with pytest.raises(StrategyWorkspaceForbidden):
+        service.read_share(key, principal="beta")
+
+
+def test_read_share_returns_unconfirmed_preview_state_and_unconfigured_readback(
+    tmp_path: Path,
+) -> None:
+    service = _share_role_service(tmp_path)
+    preview = service.preview_share(
+        project="asl",
+        client="opencode",
+        finding="Pending finding",
+        recipients=["astra-asl"],
+        principal="alpha",
+    )
+    pending = service.read_share(preview["share_key"], principal="alpha")
+    assert pending["shared"] is False
+    assert pending["published"] is False
+    assert pending["recipient_statuses"] == []
+    assert pending["delivered_to"] == []
+    assert pending["answered_by"] == []
+    assert pending["readback_available"] is False
+    assert pending["readback_reason"] == "share_not_confirmed"

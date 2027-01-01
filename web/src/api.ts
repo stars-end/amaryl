@@ -1159,19 +1159,57 @@ export async function replaceStrategySetup(input: {
   )
 }
 
+export interface StrategyShareRecipientStatus {
+  recipient: string
+  role?: string
+  status: string
+  published?: boolean
+  invited?: boolean
+  delivered?: boolean
+  answered?: boolean
+  reason?: string
+  error?: string
+  slot?: string
+  reply_summary?: string
+}
+
+export interface StrategyShareRecipientRole {
+  recipient: string
+  role?: string
+  label?: string
+  display?: string
+}
+
 export interface StrategySharePreviewResponse extends StrategyMutationResponse {
   share_key?: string
   consent_required?: boolean
   standing_subscription?: boolean
   finding?: string
   recipients?: string[]
+  recipient_roles?: StrategyShareRecipientRole[]
   project?: string
   client?: string
   artifact_id?: string
   topic_id?: string
+  position?: string
+  model?: string
+  sender_role?: string
+  app?: string
   message?: string
   shared?: boolean
+  published?: boolean
+  invited_to?: string[]
   delivered?: number
+  delivered_to?: string[]
+  answered_by?: string[]
+  round_key?: string
+  capture_key?: string
+  capture_revision?: string
+  recipient_statuses?: StrategyShareRecipientStatus[]
+  readback_available?: boolean
+  readback_reason?: string
+  idempotent_replay?: boolean
+  receipt?: Record<string, unknown>
 }
 
 export async function previewStrategyShare(input: {
@@ -1179,6 +1217,10 @@ export async function previewStrategyShare(input: {
   client: string
   finding: string
   recipients: string[]
+  position?: string
+  model?: string
+  sender_role?: string
+  app?: string
   artifact_id?: string
   topic_id?: string
   expected_revision: string
@@ -1190,6 +1232,10 @@ export async function previewStrategyShare(input: {
       client: input.client,
       finding: input.finding,
       recipients: input.recipients,
+      position: input.position ?? '',
+      ...(input.model ? { model: input.model } : {}),
+      ...(input.sender_role ? { sender_role: input.sender_role } : {}),
+      ...(input.app ? { app: input.app } : {}),
       ...(input.artifact_id ? { artifact_id: input.artifact_id } : {}),
       ...(input.topic_id ? { topic_id: input.topic_id } : {}),
       expected_revision: input.expected_revision,
@@ -1210,6 +1256,15 @@ export async function confirmStrategyShare(
     'Failed to confirm the share',
     'strategy_workspace_share_confirm',
     shareKey,
+  )
+}
+
+export async function getStrategyShare(
+  shareKey: string,
+): Promise<StrategySharePreviewResponse> {
+  return strategyRead<StrategySharePreviewResponse>(
+    `/api/strategy/workspaces/share/${encodeURIComponent(shareKey)}`,
+    'Failed to load the share status',
   )
 }
 

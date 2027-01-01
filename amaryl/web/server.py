@@ -121,10 +121,12 @@ from ..async_utils import await_or_shutdown
 from .alerts import AlertStore, extract_closed_bead_ids, safe_alert_key, sync_degraded_source_alert
 from .poller import BoardPoller
 from .strategy_workspaces import (
+    STRATEGY_SHARE_POSITIONS,
     StrategyWorkspaceError,
     StrategyWorkspaceService,
     WorkspaceStore,
     _StrategyEventLoopBridge,
+    _share_clean_model,
     discover_agy_originals,
     discover_desktop_cli_originals,
     discover_opencode_sessions,
@@ -905,12 +907,19 @@ def create_app(
     workspace_store = WorkspaceStore(cfg)
     app.state.workspace_store = workspace_store
     def _demo_share_deliverer(share: Mapping[str, Any]) -> dict[str, Any]:
-        return {
+        recipients = [str(x) for x in (share.get("recipients") or []) if str(x).strip()]
+        round_key = f"demo-round-{share.get('share_key') or 'strategy'}"
+        out: dict[str, Any] = {
             "ok": True,
             "topic_id": f"demo-topic-{share.get('project') or 'strategy'}",
-            "capture_key": str(share.get("share_key") or ""),
+            "round_key": round_key,
+            "invited_to": recipients,
             "revision": "demo-1",
         }
+        position = str(share.get("position") or "").strip().lower()
+        if position in STRATEGY_SHARE_POSITIONS:
+            out["capture_key"] = str(share.get("share_key") or "")
+        return out
 
     def _build_share_deliverer(cfg: Any) -> Callable[[Mapping[str, Any]], dict[str, Any]] | None:
         base = [str(x) for x in (getattr(cfg, "strategy_helper_cmd", None) or []) if str(x).strip()]
@@ -918,17 +927,49 @@ def create_app(
             return _demo_share_deliverer if getattr(cfg, "demo", False) else None
         timeout = max(1, int(getattr(cfg, "strategy_timeout_seconds", 20) or 20))
 
+        def _role_names(value: Any) -> list[str]:
+            names: list[str] = []
+            if isinstance(value, Mapping):
+                for key in ("invited_to", "participants", "roles", "items"):
+                    item = value.get(key)
+                    if isinstance(item, list):
+                        value = item
+                        break
+            if isinstance(value, str):
+                value = value.split(",")
+            if not isinstance(value, (list, tuple, set)):
+                return names
+            for item in value:
+                if isinstance(item, Mapping):
+                    item = (
+                        item.get("role")
+                        or item.get("recipient")
+                        or item.get("id")
+                        or item.get("participant")
+                        or ""
+                    )
+                name = str(item or "").strip()
+                if name and name not in names:
+                    names.append(name)
+            return names
+
         def deliver(share: Mapping[str, Any]) -> dict[str, Any]:
             share_key = str(share.get("share_key") or "")
             project = str(share.get("project") or "").strip() or "strategy"
             finding = str(share.get("finding") or "").strip()
             artifact_id = str(share.get("artifact_id") or "").strip()
             topic = str(share.get("topic_id") or "").strip()
+            recipients = [str(x) for x in (share.get("recipients") or []) if str(x).strip()]
             safe_key = re.sub(r"[^A-Za-z0-9.:-]", "-", share_key)[:80] or "strategy-share"
             safe_project = re.sub(r"[^a-z0-9._-]", "-", project.lower()).strip("-") or "strategy"
             headline = (finding.splitlines()[0][:80] if finding else f"Strategy finding {project}")
             actor = str(share.get("principal") or os.environ.get("BEADS_ACTOR") or "").strip()
             role = str(share.get("sender_role") or share.get("role") or "").strip()
+            app = str(share.get("app") or "").strip()
+            model = _share_clean_model(share.get("model"))
+            position = str(share.get("position") or "").strip().lower()
+            if position not in STRATEGY_SHARE_POSITIONS:
+                position = ""
             if not topic:
                 digest = hashlib.sha256(safe_key.encode("utf-8")).hexdigest()[:8]
                 alias = f"strategy-{safe_project[:20]}-{digest}"[:41].strip("-")
@@ -978,35 +1019,183 @@ def create_app(
                 topic = str(data.get("topic_id") or data.get("id") or data.get("topic") or data.get("alias") or "")
                 if not topic:
                     raise RuntimeError("topic create returned no topic")
+
             evidence = artifact_id or f"strategy-share:{safe_key}"
-            argv = [
+            round_key = f"{safe_key}-round"
+            round_argv = [
                 *base,
-                "capture",
-                "--position=agree",
-                f"--summary={finding}",
-                f"--headline={headline}",
-                f"--tldr={finding[:160]}",
-                f"--evidence={evidence}",
-                f"--key={safe_key}",
+                "round",
+                "--mode",
+                "named",
+                "--participants",
+                ",".join(recipients),
+                "--question",
+                finding,
+                "--summary",
+                finding,
+                "--evidence",
+                evidence,
+                "--key",
+                round_key,
+                "--actor",
+                actor,
             ]
-            if role:
-                argv.append(f"--role={role}")
-            if actor:
-                argv.append(f"--actor={actor}")
-            argv.extend(["--json", "--", topic])
-            proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, check=False)
-            if proc.returncode != 0:
-                raise RuntimeError(f"capture failed ({proc.returncode})")
-            data = json.loads(proc.stdout or "{}")
-            return {
+            if model:
+                round_argv.extend(["--model", model])
+            round_argv.extend(["--json", "--", topic])
+            rproc = subprocess.run(
+                round_argv, capture_output=True, text=True, timeout=timeout, check=False
+            )
+            if rproc.returncode != 0:
+                raise RuntimeError(f"round failed ({rproc.returncode})")
+            try:
+                rdata = json.loads(rproc.stdout or "{}")
+            except ValueError as exc:
+                raise RuntimeError("round returned invalid json") from exc
+            if not isinstance(rdata, Mapping):
+                rdata = {}
+            round_key_out = str(
+                rdata.get("round_key") or rdata.get("key") or round_key
+            )
+            invited_raw = None
+            for key in ("invited_to", "invited", "participants", "roles"):
+                if key in rdata:
+                    invited_raw = rdata.get(key)
+                    break
+            invited_to = _role_names(invited_raw) or list(recipients)
+            topic_out = str(
+                rdata.get("topic_id") or rdata.get("target") or rdata.get("topic") or topic
+            )
+            revision = str(
+                rdata.get("revision")
+                or rdata.get("comment_count")
+                or rdata.get("comment_revision")
+                or ""
+            )
+            capture_key = ""
+            if position:
+                capture_argv = [
+                    *base,
+                    "capture",
+                    f"--position={position}",
+                    f"--summary={finding}",
+                    f"--headline={headline}",
+                    f"--tldr={finding[:160]}",
+                    f"--evidence={evidence}",
+                    f"--key={safe_key}",
+                ]
+                if role:
+                    capture_argv.append(f"--role={role}")
+                if actor:
+                    capture_argv.append(f"--actor={actor}")
+                if app:
+                    capture_argv.append(f"--app={app}")
+                if model:
+                    capture_argv.append(f"--model={model}")
+                capture_argv.extend(["--json", "--", topic_out])
+                cproc = subprocess.run(
+                    capture_argv, capture_output=True, text=True, timeout=timeout, check=False
+                )
+                if cproc.returncode != 0:
+                    raise RuntimeError(f"capture failed ({cproc.returncode})")
+                try:
+                    cdata = json.loads(cproc.stdout or "{}")
+                except ValueError as exc:
+                    raise RuntimeError("capture returned invalid json") from exc
+                if not isinstance(cdata, Mapping):
+                    cdata = {}
+                capture_key = str(
+                    cdata.get("capture_key")
+                    or cdata.get("key")
+                    or cdata.get("comment_id")
+                    or safe_key
+                )
+                revision = str(
+                    cdata.get("revision")
+                    or cdata.get("comment_count")
+                    or cdata.get("comment_revision")
+                    or revision
+                )
+                topic_out = str(
+                    cdata.get("topic_id") or cdata.get("target") or cdata.get("topic") or topic_out
+                )
+            out: dict[str, Any] = {
                 "ok": True,
-                "topic_id": str(data.get("topic_id") or data.get("target") or data.get("topic") or topic),
-                "capture_key": str(data.get("capture_key") or data.get("key") or data.get("comment_id") or safe_key),
-                "revision": str(data.get("revision") or data.get("comment_count") or ""),
+                "topic_id": topic_out,
+                "round_key": round_key_out,
+                "invited_to": invited_to,
+                "revision": revision,
             }
+            if capture_key:
+                out["capture_key"] = capture_key
+            return out
 
         return deliver
 
+    def _build_share_reader(cfg: Any) -> Callable[[Mapping[str, Any]], Any] | None:
+        base = [str(x) for x in (getattr(cfg, "strategy_helper_cmd", None) or []) if str(x).strip()]
+        if not base:
+            return None
+        timeout = max(1, int(getattr(cfg, "strategy_timeout_seconds", 20) or 20))
+
+        def _rows(value: Any) -> list[dict[str, Any]]:
+            rows: list[dict[str, Any]] = []
+            if isinstance(value, Mapping):
+                for key in (
+                    "captures",
+                    "comments",
+                    "replies",
+                    "items",
+                    "new_captures",
+                    "deltas",
+                    "later_deltas",
+                    "uncovered_deltas",
+                ):
+                    item = value.get(key)
+                    if isinstance(item, list):
+                        rows.extend(dict(x) for x in item if isinstance(x, Mapping))
+            elif isinstance(value, (list, tuple)):
+                rows.extend(dict(x) for x in value if isinstance(x, Mapping))
+            return rows
+
+        def read(context: Mapping[str, Any]) -> list[dict[str, Any]]:
+            topic_id = str(context.get("topic_id") or "").strip()
+            if not topic_id:
+                return []
+            data: Mapping[str, Any] | None = None
+            for cmd in ("resume", "comments"):
+                try:
+                    proc = subprocess.run(
+                        [*base, cmd, topic_id, "--json"],
+                        capture_output=True,
+                        text=True,
+                        timeout=timeout,
+                        check=False,
+                    )
+                except Exception:
+                    continue
+                if proc.returncode != 0:
+                    continue
+                try:
+                    parsed = json.loads(proc.stdout or "{}")
+                except ValueError:
+                    continue
+                if isinstance(parsed, Mapping):
+                    data = parsed
+                    break
+                if isinstance(parsed, list):
+                    data = {"comments": parsed}
+                    break
+            if data is None:
+                return []
+            rows = _rows(data)
+            for nested_key in ("target", "topic", "result"):
+                nested = data.get(nested_key)
+                if isinstance(nested, Mapping):
+                    rows.extend(_rows(nested))
+            return rows
+
+        return read
     strategy_discovery_bridge = _StrategyEventLoopBridge()
 
     def _strategy_discovery(*, client: str = "", project: str = "") -> list[dict[str, Any]]:
@@ -1050,6 +1239,7 @@ def create_app(
         agy_factory=_strategy_agy_handoff if getattr(cfg, "agy_enabled", False) else None,
         discovery=_strategy_discovery,
         share_deliverer=_build_share_deliverer(cfg),
+        share_reader=_build_share_reader(cfg),
     )
     app.state.strategy_workspace = strategy_workspace_service
     app.state.strategy_agy_handoff = _strategy_agy_handoff
@@ -1709,6 +1899,10 @@ def create_app(
             recipients=[str(x) for x in recipients] if isinstance(recipients, list) else [],
             artifact_id=str(body.get("artifact_id") or ""),
             topic_id=str(body.get("topic_id") or ""),
+            position=str(body.get("position") or ""),
+            model=str(body.get("model") or ""),
+            sender_role=str(body.get("sender_role") or body.get("role") or ""),
+            app=str(body.get("app") or ""),
             expected_revision=str(body.get("expected_revision") or ""),
             principal=_caller_principal(caller),
             caller=caller,
@@ -1734,6 +1928,17 @@ def create_app(
             action="strategy_workspace_share_confirm",
             issue_id=share_key,
             request_body=body,
+        )
+
+    @app.get("/api/strategy/workspaces/share/{share_key}")
+    async def api_strategy_workspaces_share_readback(
+        share_key: str,
+        caller: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        return await _strategy_workspace_call(
+            strategy_workspace_service.read_share,
+            share_key,
+            principal=_caller_principal(caller),
         )
 
     @app.get("/api/strategy/sessions/{handle}")

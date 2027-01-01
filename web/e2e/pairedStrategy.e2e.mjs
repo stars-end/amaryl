@@ -1339,6 +1339,14 @@ async function scenarioIndependentAnswers({ context, state }) {
   await page.locator('[data-testid="strategy-import-open"]').click();
   await page.waitForSelector('[data-testid="strategy-continue-modal"]', { state: "visible", timeout: 15000 });
   const modal = page.locator('[data-testid="strategy-continue-modal"]');
+  const stanceSelect = modal.locator('[data-testid="strategy-share-position"]');
+  assertEqual(await stanceSelect.inputValue(), "", "share stance defaults to none");
+  const defaultStanceLabel = await stanceSelect.locator("option:checked").innerText();
+  assert(
+    defaultStanceLabel.includes("None") && defaultStanceLabel.includes("non-voting"),
+    "default stance is none/non-voting: " + defaultStanceLabel
+  );
+  state.share.disconnectedRecipients = ["analyst-two"];
   const finding = "Alpha finding: latency baseline revised";
   await modal.locator('[data-testid="strategy-share-finding"]').fill(finding);
   const alphaRecipients = modal.locator('label').filter({ hasText: "analyst-one" }).locator('input[type="checkbox"]');
@@ -1347,14 +1355,20 @@ async function scenarioIndependentAnswers({ context, state }) {
   assertEqual(await secondRecipient.count(), 1, "analyst-two recipient option shown");
   await alphaRecipients.check();
   await secondRecipient.check();
+  await stanceSelect.selectOption("amend");
   await modal.locator('[data-testid="strategy-share-preview"]').click();
   await page.waitForSelector('[data-testid="strategy-share-consent"]', { state: "visible", timeout: 15000 });
   const consent = await textOf(page, "strategy-share-consent");
   assert(consent.includes("Recipients: analyst-one, analyst-two"), "consent shows recipients: " + consent);
   assert(consent.includes("Finding: " + finding), "consent shows finding: " + consent);
+  assert(consent.includes("Stance: amend"), "consent shows stance: " + consent);
   assert(consent.includes("Consent required: yes"), "consent requires explicit consent: " + consent);
   assert(consent.includes("One-time share only; no standing subscription is created."), "consent one-time copy: " + consent);
   assertEqual(state.share.previews, 1, "one share preview requested");
+  const alphaPreviewRequest = state.requests
+    .filter((entry) => entry.path === "/api/strategy/workspaces/share/preview")
+    .pop();
+  assertEqual(alphaPreviewRequest.body.position, "amend", "preview sends selected stance");
   await modal.locator('[data-testid="strategy-share-confirm"]').click();
   await page.waitForSelector('[data-testid="strategy-share-notice"]', { state: "visible", timeout: 15000 });
   const notice = await textOf(page, "strategy-share-notice");
@@ -1370,6 +1384,63 @@ async function scenarioIndependentAnswers({ context, state }) {
   assertEqual(firstDelivery.recipients.join(","), "analyst-one,analyst-two", "delivery recipients");
   assertEqual(state.share.notifications[0].recipients.join(","), "analyst-one,analyst-two", "notification recipients");
   assertEqual(state.share.confirms, 1, "one confirm request");
+  await page.waitForSelector('[data-testid="strategy-share-statuses"]', { state: "visible", timeout: 15000 });
+  const statusText = await textOf(page, "strategy-share-statuses");
+  assert(statusText.includes("Published"), "status shows Published: " + statusText);
+  assert(statusText.includes("Delivered"), "status shows Delivered: " + statusText);
+  assert(statusText.includes("Invited"), "status shows Invited: " + statusText);
+  const alphaRows = await modal
+    .locator('[data-testid="strategy-share-status-row"]')
+    .evaluateAll((rows) =>
+      rows.map((row) => ({
+        recipient: row.getAttribute("data-recipient"),
+        status: row.getAttribute("data-status"),
+      }))
+    );
+  assertEqual(
+    alphaRows.map((row) => `${row.recipient}:${row.status}`).join(","),
+    "analyst-one:delivered,analyst-two:invited",
+    "confirmed recipient statuses"
+  );
+  assert(
+    !statusText.includes("sh1_") && !statusText.includes("hk1_"),
+    "status panel shows no session handles: " + statusText
+  );
+  await modal.locator('[data-testid="strategy-share-refresh"]').click();
+  await poll(
+    async () => {
+      const rows = await modal
+        .locator('[data-testid="strategy-share-status-row"]')
+        .evaluateAll((items) =>
+          items.map((row) => ({
+            recipient: row.getAttribute("data-recipient"),
+            status: row.getAttribute("data-status"),
+          }))
+        );
+      return rows.some((row) => row.recipient === "analyst-one" && row.status === "answered");
+    },
+    { label: "share readback marks recipient answered" }
+  );
+  const readbackText = await textOf(page, "strategy-share-statuses");
+  assert(readbackText.includes("Answered"), "readback shows Answered: " + readbackText);
+  assert(
+    readbackText.includes("Independent reply from analyst-one."),
+    "readback shows reply summary: " + readbackText
+  );
+  assertEqual(state.share.readbacks, 1, "one share readback requested");
+  const sharePayloads = state.requests
+    .filter((entry) => entry.path.includes("/workspaces/share"))
+    .map((entry) => JSON.stringify(entry.body || {}));
+  assert(sharePayloads.length >= 3, "share preview/confirm/readback requests captured: " + sharePayloads.length);
+  const domNow = await page.content();
+  for (const canary of RAW_CANARIES) {
+    assert(!sharePayloads.some((payload) => payload.includes(canary)), "raw session id in share payload: " + canary);
+    assert(!domNow.includes(canary), "raw session id in share UI: " + canary);
+  }
+  assert(
+    !sharePayloads.some((payload) => payload.includes("session_handle") || payload.includes("handoff_key")),
+    "share payloads carry no session handles"
+  );
 
   const page2 = await openPage(context, "#/w/strategy");
   await waitForProjectsReady(page2);
@@ -1400,6 +1471,7 @@ async function scenarioIndependentAnswers({ context, state }) {
   await page2.locator('[data-testid="strategy-import-open"]').click();
   await page2.waitForSelector('[data-testid="strategy-continue-modal"]', { state: "visible", timeout: 15000 });
   const modal3 = page2.locator('[data-testid="strategy-continue-modal"]');
+  state.share.failRecipients = ["analyst-one"];
   const betaFinding = "Beta finding: independent share";
   await modal3.locator('[data-testid="strategy-share-finding"]').fill(betaFinding);
   await modal3.locator('label').filter({ hasText: "analyst-one" }).locator('input[type="checkbox"]').check();
@@ -1410,6 +1482,11 @@ async function scenarioIndependentAnswers({ context, state }) {
   assert(!betaConsent.includes("analyst-two"), "Beta consent excludes unselected recipient: " + betaConsent);
   await modal3.locator('[data-testid="strategy-share-confirm"]').click();
   await page2.waitForSelector('[data-testid="strategy-share-notice"]', { state: "visible", timeout: 15000 });
+  await page2.waitForSelector('[data-testid="strategy-share-statuses"]', { state: "visible", timeout: 15000 });
+  const betaStatusText = await textOf(page2, "strategy-share-statuses");
+  assert(betaStatusText.includes("Published"), "Beta status shows Published: " + betaStatusText);
+  assert(betaStatusText.includes("Failed"), "Beta status shows Failed: " + betaStatusText);
+  assert(betaStatusText.includes("dispatch_failed"), "Beta status shows failure reason: " + betaStatusText);
   assertEqual(state.share.deliveries.length, 2, "Beta share creates an independent delivery");
   assertEqual(state.share.notifications.length, 2, "Beta share creates an independent notification");
   const betaDelivery = state.share.deliveries[1];

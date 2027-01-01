@@ -960,6 +960,22 @@ STRATEGY_BINDING_REVISION = "strategy-workspace-v1"
 _STRATEGY_WORKSPACE_INITIAL_REVISION = hashlib.sha256(
     b"amaryl:strategy-workspace:v1"
 ).hexdigest()[:16]
+STRATEGY_SHARE_POSITIONS = frozenset({"agree", "amend", "object", "uncertain"})
+_SHARE_UNKNOWN_MODELS = frozenset({"", "unspecified", "unknown", "none", "n/a"})
+
+
+def _share_slot_token(value: Any) -> str:
+    text = str(value or "").strip().lower()
+    if not text:
+        return ""
+    return re.sub(r"[^a-z0-9]+", "-", text).strip("-")
+
+
+def _share_clean_model(value: Any) -> str:
+    text = str(value or "").strip()
+    if text.lower() in _SHARE_UNKNOWN_MODELS:
+        return ""
+    return text
 
 
 class StrategyWorkspaceError(Exception):
@@ -1454,6 +1470,7 @@ class StrategyWorkspaceService:
         opencode_target_name: str = "",
         discovery: Callable[..., Iterable[Mapping[str, Any]]] | None = None,
         share_deliverer: Callable[..., Any] | None = None,
+        share_reader: Callable[..., Any] | None = None,
     ) -> None:
         self.cfg = cfg
         self.projects = strategy_workspace_projects(cfg)
@@ -1495,6 +1512,7 @@ class StrategyWorkspaceService:
         self._agy_error = ""
         self._discovery = discovery
         self._share_deliverer = share_deliverer
+        self._share_reader = share_reader
 
     def bind_event_loop(self, loop: Any) -> None:
         self._loop_bridge.bind(loop)
@@ -1564,13 +1582,14 @@ class StrategyWorkspaceService:
                 state[key] = {str(k): dict(v) for k, v in value.items() if isinstance(v, dict)}
         return state
 
-    def _save_locked(self, state: dict[str, Any]) -> None:
+    def _save_locked(self, state: dict[str, Any], *, bump_revision: bool = True) -> None:
         self.state_dir.mkdir(parents=True, exist_ok=True)
         try:
             os.chmod(self.state_dir, 0o700)
         except OSError:
             pass
-        state["revision"] = secrets.token_hex(8)
+        if bump_revision:
+            state["revision"] = secrets.token_hex(8)
         state["updated_at"] = _now_iso()
         payload = json.dumps(state, ensure_ascii=False, sort_keys=True, indent=2).encode("utf-8")
         tmp_path: str | None = None
@@ -3124,12 +3143,21 @@ class StrategyWorkspaceService:
         recipients: Iterable[str] = (),
         artifact_id: str = "",
         topic_id: str = "",
+        position: str = "",
+        model: str = "",
+        sender_role: str = "",
+        app: str = "",
         expected_revision: str = "",
         principal: str = "",
     ) -> dict[str, Any]:
         clean_finding = redact_strategy_text(str(finding or "").strip())
         if not clean_finding:
             raise StrategyWorkspaceError("A finding is required to share.")
+        clean_position = str(position or "").strip().lower()
+        if clean_position and clean_position not in STRATEGY_SHARE_POSITIONS:
+            raise StrategyWorkspaceError(
+                "Unknown share stance.", status_code=400, error="invalid_position"
+            )
         clean_recipients: list[str] = []
         seen: set[str] = set()
         for item in recipients or ():
@@ -3142,15 +3170,27 @@ class StrategyWorkspaceService:
             raise StrategyWorkspaceError("Select at least one recipient.")
         if len(clean_recipients) > 6:
             raise StrategyWorkspaceError("At most six recipients can receive a shared request.")
+        cid = str(client or "").strip()
+        meta = self.client_by_id.get(cid) if cid else None
+        resolved_role = str(sender_role or "").strip() or (
+            str(meta.get("participant") or "").strip() if meta else ""
+        ) or cid
+        resolved_app = str(app or "").strip() or (
+            str(meta.get("app") or "").strip() if meta else ""
+        )
         share_key = new_opaque_handle(HANDOFF_KEY_PREFIX)
         pending = {
             "share_key": share_key,
             "project": str(project or "").strip(),
-            "client": str(client or "").strip(),
+            "client": cid,
             "finding": clean_finding,
             "recipients": clean_recipients,
             "artifact_id": str(artifact_id or "").strip(),
             "topic_id": str(topic_id or "").strip(),
+            "position": clean_position,
+            "model": _share_clean_model(model),
+            "sender_role": resolved_role,
+            "app": resolved_app,
             "principal": self._principal(principal),
             "created_at": _now_iso(),
             "status": "preview",
@@ -3174,12 +3214,439 @@ class StrategyWorkspaceService:
                 "client": pending["client"],
                 "artifact_id": pending["artifact_id"],
                 "topic_id": pending["topic_id"],
+                "position": clean_position,
                 "message": (
                     "Confirm once to share this finding with the selected recipients. "
                     "No standing subscription is created."
                 ),
             }
         )
+        return out
+
+    def _normalize_share_roles(self, value: Any) -> list[str]:
+        roles: list[str] = []
+        if isinstance(value, Mapping):
+            value = value.get("roles") or value.get("participants") or value.get("invited_to") or []
+        if isinstance(value, str):
+            value = value.split(",")
+        if not isinstance(value, (list, tuple, set)):
+            return roles
+        for item in value:
+            if isinstance(item, Mapping):
+                item = (
+                    item.get("role")
+                    or item.get("recipient")
+                    or item.get("id")
+                    or item.get("participant")
+                    or ""
+                )
+            role = str(item or "").strip()
+            if role and role not in roles:
+                roles.append(role)
+        return roles
+
+    def _project_slot_tokens(self) -> list[tuple[str, str]]:
+        tokens: dict[tuple[str, str], None] = {}
+        for pid, label in self.projects:
+            for raw in (pid, label):
+                tok = _share_slot_token(raw)
+                if tok:
+                    tokens[(tok, pid)] = None
+        return sorted(tokens.keys(), key=lambda item: (-len(item[0]), item[0], item[1]))
+
+    def _client_slot_tokens(self, state: Mapping[str, Any] | None = None) -> dict[str, set[str]]:
+        tokens: dict[str, set[str]] = {cid: set() for cid in self.client_ids}
+        for cid in self.client_ids:
+            meta = self.client_by_id[cid]
+            for raw in (cid, meta.get("participant"), meta.get("display"), meta.get("app"), meta.get("label")):
+                tok = _share_slot_token(raw)
+                if tok:
+                    tokens[cid].add(tok)
+        participants = getattr(self.cfg, "participants", None) if self.cfg is not None else None
+        if isinstance(participants, Mapping):
+            for key in sorted(participants):
+                p = participants[key]
+                if str(getattr(p, "kind", "") or "").strip().lower() != "strategy":
+                    continue
+                ptoks = {
+                    _share_slot_token(raw)
+                    for raw in (
+                        getattr(p, "id", "") or key,
+                        getattr(p, "target", ""),
+                        getattr(p, "display", ""),
+                        *(getattr(p, "aliases", None) or []),
+                    )
+                }
+                ptoks.discard("")
+                if not ptoks:
+                    continue
+                ptok_segments: set[str] = set()
+                for tok in ptoks:
+                    ptok_segments.update(part for part in tok.split("-") if part)
+                for cid in self.client_ids:
+                    cid_tok = _share_slot_token(cid)
+                    if (tokens[cid] & ptoks) or (cid_tok and cid_tok in ptok_segments):
+                        tokens[cid].update(ptoks)
+        if isinstance(state, Mapping):
+            projects = state.get("projects") if isinstance(state.get("projects"), Mapping) else {}
+            if isinstance(projects, Mapping):
+                for pid in self.project_ids:
+                    row = projects.get(pid)
+                    setups = row.get("setups") if isinstance(row, Mapping) else None
+                    if not isinstance(setups, Mapping):
+                        continue
+                    for cid in self.client_ids:
+                        setup = setups.get(cid)
+                        if not isinstance(setup, Mapping):
+                            continue
+                        for raw in (setup.get("participant"), setup.get("display"), setup.get("app")):
+                            tok = _share_slot_token(raw)
+                            if tok:
+                                tokens[cid].add(tok)
+        return tokens
+
+    def _match_client_slot(self, part: str, client_tokens: Mapping[str, set[str]]) -> str:
+        if not part:
+            return ""
+        exact = [cid for cid, toks in client_tokens.items() if part in toks]
+        if len(exact) == 1:
+            return exact[0]
+        if len(exact) > 1:
+            return ""
+        related: list[str] = []
+        for cid, toks in client_tokens.items():
+            if any(tok and (tok.startswith(part + "-") or part.startswith(tok + "-")) for tok in toks):
+                related.append(cid)
+        if len(related) == 1:
+            return related[0]
+        if len(related) > 1:
+            return ""
+        part_segments = {seg for seg in part.split("-") if seg}
+        if not part_segments:
+            return ""
+        segment_hits: list[str] = []
+        for cid, toks in client_tokens.items():
+            for tok in toks:
+                if part_segments & {seg for seg in tok.split("-") if seg}:
+                    segment_hits.append(cid)
+                    break
+        return segment_hits[0] if len(segment_hits) == 1 else ""
+
+    def _split_recipient_project(
+        self, rec: str, project_tokens: list[tuple[str, str]]
+    ) -> tuple[str, str]:
+        for token, pid in project_tokens:
+            if not token or rec == token:
+                continue
+            if rec.endswith("-" + token):
+                return pid, rec[: -(len(token) + 1)]
+            if rec.startswith(token + "-"):
+                return pid, rec[len(token) + 1 :]
+        return "", ""
+
+    def _resolve_recipient_slot(
+        self,
+        recipient: str,
+        *,
+        default_project: str = "",
+        state: Mapping[str, Any] | None = None,
+    ) -> tuple[str, str] | None:
+        rec = _share_slot_token(recipient)
+        if not rec:
+            return None
+        project_tokens = self._project_slot_tokens()
+        client_tokens = self._client_slot_tokens(state)
+        default_pid = str(default_project or "").strip()
+        participants = getattr(self.cfg, "participants", None) if self.cfg is not None else None
+        if isinstance(participants, Mapping):
+            for key in sorted(participants):
+                p = participants[key]
+                if str(getattr(p, "kind", "") or "").strip().lower() != "strategy":
+                    continue
+                raw_tokens = [
+                    getattr(p, "id", "") or key,
+                    getattr(p, "target", ""),
+                    getattr(p, "display", ""),
+                    *(getattr(p, "aliases", None) or []),
+                ]
+                ptoks = {_share_slot_token(raw) for raw in raw_tokens}
+                ptoks.discard("")
+                if rec not in ptoks:
+                    continue
+                project_token_set = {ptok for ptok, _ in project_tokens}
+                cid = ""
+                for raw in raw_tokens:
+                    tok = _share_slot_token(raw)
+                    if not tok or tok in project_token_set:
+                        continue
+                    cid = self._match_client_slot(tok, client_tokens)
+                    if cid:
+                        break
+                if not cid:
+                    hits = [c for c, toks in client_tokens.items() if toks & ptoks]
+                    cid = hits[0] if len(hits) == 1 else ""
+                if not cid:
+                    continue
+                pid = ""
+                for raw in (
+                    getattr(p, "workspace", ""),
+                    getattr(p, "target", ""),
+                    getattr(p, "id", "") or key,
+                ):
+                    tok = _share_slot_token(raw)
+                    if not tok:
+                        continue
+                    for ptok, project_id in project_tokens:
+                        if tok == ptok or tok.endswith("-" + ptok) or tok.startswith(ptok + "-"):
+                            pid = project_id
+                            break
+                    if pid:
+                        break
+                if not pid:
+                    pid, _rest = self._split_recipient_project(rec, project_tokens)
+                if not pid and default_pid in self.project_ids:
+                    pid = default_pid
+                if pid and cid:
+                    return (pid, cid)
+        if default_pid in self.project_ids:
+            exact = [cid for cid, toks in client_tokens.items() if rec in toks]
+            if len(exact) == 1:
+                return (default_pid, exact[0])
+        pid, part = self._split_recipient_project(rec, project_tokens)
+        if pid and part:
+            cid = self._match_client_slot(part, client_tokens)
+            if cid:
+                return (pid, cid)
+        return None
+
+    def _share_active_setup(
+        self,
+        state: Mapping[str, Any],
+        project: str,
+        client: str,
+        principal: str,
+    ) -> dict[str, Any] | None:
+        projects = state.get("projects") if isinstance(state.get("projects"), Mapping) else {}
+        row = projects.get(project) if isinstance(projects, Mapping) else None
+        setups = row.get("setups") if isinstance(row, Mapping) else None
+        setup = setups.get(client) if isinstance(setups, Mapping) else None
+        if not isinstance(setup, Mapping):
+            return None
+        if self._principal(str(setup.get("principal") or "")) != self._principal(principal):
+            return None
+        if client == "opencode":
+            if not str(setup.get("session_handle") or "").strip():
+                return None
+        elif client == "agy":
+            if not str(setup.get("handoff_key") or "").strip():
+                return None
+        else:
+            return None
+        return dict(setup)
+
+    def _share_dispatch_prompt(
+        self,
+        share: Mapping[str, Any],
+        *,
+        topic_id: str,
+        round_key: str,
+    ) -> str:
+        sender = str(
+            share.get("sender_role")
+            or share.get("role")
+            or share.get("client")
+            or "strategy"
+        ).strip()
+        project = str(share.get("project") or "").strip()
+        finding = str(share.get("finding") or "").strip()
+        heading = f"Strategy share from {sender}"
+        if project:
+            heading += f" ({project})"
+        return "\n".join(
+            [
+                f"{heading}:",
+                f"Finding: {finding}",
+                f"Beads topic: {topic_id}",
+                f"Round: {round_key}",
+                "Please author your own independent response on that Beads topic and round.",
+            ]
+        )
+
+    def _share_error_reason(self, exc: Exception) -> str:
+        raw = ""
+        if isinstance(exc, StrategyWorkspaceError):
+            raw = str((exc.payload or {}).get("reason") or exc.message or exc.error or "").strip()
+        elif isinstance(exc, StrategyHandleError):
+            raw = str(getattr(exc, "public_message", "") or getattr(exc, "code", "") or "").strip()
+        else:
+            raw = str(exc or "").strip()
+        clean = redact_strategy_text(raw).strip()
+        return clean or type(exc).__name__ or "dispatch_failed"
+
+    def _dispatch_share_prompt(
+        self,
+        client: str,
+        setup: Mapping[str, Any],
+        text: str,
+        *,
+        principal: str,
+        idempotency_key: str,
+    ) -> tuple[bool, str]:
+        try:
+            if client == "opencode":
+                handle = str(setup.get("session_handle") or "").strip()
+                if not handle:
+                    return False, "recipient_not_connected"
+                result = self.send_prompt(
+                    handle,
+                    text,
+                    principal=principal,
+                    idempotency_key=idempotency_key,
+                )
+            elif client == "agy":
+                handoff_key = str(setup.get("handoff_key") or "").strip()
+                if not handoff_key:
+                    return False, "recipient_not_connected"
+                result = self.agy_prompt(
+                    handoff_key,
+                    text,
+                    principal=principal,
+                    idempotency_key=idempotency_key,
+                )
+            else:
+                return False, "recipient_not_connected"
+        except Exception as exc:
+            return False, self._share_error_reason(exc)
+        if isinstance(result, Mapping) and result.get("ok") is False:
+            return False, "dispatch_failed"
+        return True, ""
+
+    def _build_share_recipient_statuses(
+        self,
+        share: Mapping[str, Any],
+        invited_to: list[str],
+        *,
+        topic_id: str,
+        round_key: str,
+        principal: str,
+    ) -> list[dict[str, Any]]:
+        with self._lock:
+            state = self._load_locked()
+        default_project = str(share.get("project") or "").strip()
+        share_key = str(share.get("share_key") or "")
+        rows: list[dict[str, Any]] = []
+        for role in invited_to:
+            row: dict[str, Any] = {
+                "recipient": role,
+                "role": role,
+                "status": "invited",
+                "published": True,
+                "invited": True,
+                "delivered": False,
+                "answered": False,
+                "reason": "recipient_not_connected",
+                "error": "",
+                "slot": "",
+                "reply_summary": "",
+            }
+            slot = self._resolve_recipient_slot(
+                role, default_project=default_project, state=state
+            )
+            if slot is None:
+                rows.append(row)
+                continue
+            project, client = slot
+            row["slot"] = f"{project}:{client}"
+            setup = self._share_active_setup(state, project, client, principal)
+            if setup is None:
+                rows.append(row)
+                continue
+            text = self._share_dispatch_prompt(
+                share, topic_id=topic_id, round_key=round_key
+            )
+            idem = f"share:{share_key}:{role}"
+            ok, reason = self._dispatch_share_prompt(
+                client,
+                setup,
+                text,
+                principal=principal,
+                idempotency_key=idem,
+            )
+            if ok:
+                row.update(
+                    {
+                        "status": "delivered",
+                        "delivered": True,
+                        "reason": "",
+                        "error": "",
+                    }
+                )
+            else:
+                row.update(
+                    {
+                        "status": "failed",
+                        "delivered": False,
+                        "reason": reason,
+                        "error": reason,
+                    }
+                )
+            rows.append(row)
+        return rows
+
+    def _share_receipt_view(
+        self,
+        key: str,
+        share: Mapping[str, Any],
+        receipt: Mapping[str, Any] | None,
+        *,
+        idempotent_replay: bool = False,
+    ) -> dict[str, Any]:
+        stored = dict(receipt) if isinstance(receipt, Mapping) else {}
+        recipients = [str(x) for x in (share.get("recipients") or [])]
+        statuses = [
+            dict(x)
+            for x in (
+                stored.get("recipient_statuses")
+                or share.get("recipient_statuses")
+                or []
+            )
+            if isinstance(x, Mapping)
+        ]
+        invited_to = [
+            str(x)
+            for x in (stored.get("invited_to") or share.get("invited_to") or recipients)
+        ]
+        delivered_to = [
+            str(x)
+            for x in (stored.get("delivered_to") or share.get("delivered_to") or [])
+        ]
+        answered_by = [
+            str(x)
+            for x in (stored.get("answered_by") or share.get("answered_by") or [])
+        ]
+        topic_id = str(stored.get("topic_id") or share.get("topic_id") or "")
+        round_key = str(stored.get("round_key") or share.get("round_key") or "")
+        capture_key = str(stored.get("capture_key") or "")
+        published = bool(stored.get("published", share.get("published", True)))
+        out: dict[str, Any] = {
+            "share_key": key,
+            "shared": True,
+            "published": published,
+            "recipients": recipients,
+            "invited_to": invited_to,
+            "delivered": len(delivered_to),
+            "delivered_to": delivered_to,
+            "answered_by": answered_by,
+            "topic_id": topic_id,
+            "round_key": round_key,
+            "capture_revision": str(stored.get("revision") or ""),
+            "recipient_statuses": statuses,
+            "receipt": stored,
+            "idempotent_replay": bool(idempotent_replay),
+            "standing_subscription": False,
+        }
+        if capture_key:
+            out["capture_key"] = capture_key
         return out
 
     def confirm_share(
@@ -3212,55 +3679,21 @@ class StrategyWorkspaceService:
             if not already:
                 self._reserve_mutation_locked(reservation)
 
-        def apply(state: dict[str, Any]) -> dict[str, Any]:
-            self._check_revision(state, expected_revision)
-            share = state["shares"].get(key)
-            if not isinstance(share, dict):
-                raise StrategyWorkspaceNotFound("This share preview is no longer available.")
-            if self._principal(str(share.get("principal") or "")) != self._principal(principal):
-                raise StrategyWorkspaceForbidden("This share preview belongs to another principal.")
-            recipients = list(share.get("recipients") or [])
-            if str(share.get("status") or "") == "confirmed":
-                stored_receipt = dict(share.get("receipt") or {})
-                return {
-                    "share_key": key,
-                    "shared": True,
-                    "recipients": recipients,
-                    "delivered": len(recipients),
-                    "delivered_to": list(share.get("delivered_to") or recipients),
-                    "topic_id": str(share.get("topic_id") or stored_receipt.get("topic_id") or ""),
-                    "capture_key": str(stored_receipt.get("capture_key") or ""),
-                    "capture_revision": str(stored_receipt.get("revision") or ""),
-                    "receipt": stored_receipt,
-                    "idempotent_replay": True,
-                    "standing_subscription": False,
-                    "_noop": True,
-                }
-            share["status"] = "confirmed"
-            share["confirmed_at"] = _now_iso()
-            share["confirmed_by"] = self._principal(principal)
-            share["delivered_to"] = recipients
-            share["receipt"] = delivery_receipt
-            share["topic_id"] = str(
-                delivery_receipt.get("topic_id") or share.get("topic_id") or ""
-            )
-            share["standing_subscription"] = False
-            return {
-                "share_key": key,
-                "shared": True,
-                "recipients": recipients,
-                "delivered": len(recipients),
-                "delivered_to": recipients,
-                "topic_id": share["topic_id"],
-                "capture_key": str(delivery_receipt.get("capture_key") or ""),
-                "capture_revision": str(delivery_receipt.get("revision") or ""),
-                "receipt": delivery_receipt,
-                "idempotent_replay": False,
-                "standing_subscription": False,
-            }
-
         if already:
-            out = self._mutate(expected_revision, apply)
+
+            def replay(state: dict[str, Any]) -> dict[str, Any]:
+                self._check_revision(state, expected_revision)
+                share = state["shares"].get(key)
+                if not isinstance(share, dict):
+                    raise StrategyWorkspaceNotFound("This share preview is no longer available.")
+                if self._principal(str(share.get("principal") or "")) != self._principal(principal):
+                    raise StrategyWorkspaceForbidden("This share preview belongs to another principal.")
+                stored = dict(share.get("receipt") or {})
+                out = self._share_receipt_view(key, share, stored, idempotent_replay=True)
+                out["_noop"] = True
+                return out
+
+            out = self._mutate(expected_revision, replay)
             out["capture_revision"] = str((out.get("receipt") or {}).get("revision") or "")
             out["shared"] = True
             out["standing_subscription"] = False
@@ -3287,11 +3720,71 @@ class StrategyWorkspaceService:
                     "The shared finding could not be delivered.",
                     payload={"reason": "delivery_failed"},
                 )
+            topic_id = str(delivered.get("topic_id") or share_copy.get("topic_id") or "")
+            round_key = str(delivered.get("round_key") or "")
+            raw_invited = delivered.get("invited_to")
+            invited_to = (
+                self._normalize_share_roles(raw_invited)
+                if raw_invited is not None
+                else []
+            )
+            if not invited_to:
+                invited_to = [str(x) for x in (share_copy.get("recipients") or [])]
+            statuses = self._build_share_recipient_statuses(
+                share_copy,
+                invited_to,
+                topic_id=topic_id,
+                round_key=round_key,
+                principal=principal,
+            )
+            delivered_to = [
+                str(row.get("recipient") or "")
+                for row in statuses
+                if row.get("delivered")
+            ]
+            answered_by: list[str] = []
+            capture_key = str(delivered.get("capture_key") or delivered.get("key") or "")
             delivery_receipt = {
-                "topic_id": str(delivered.get("topic_id") or share_copy.get("topic_id") or ""),
-                "capture_key": str(delivered.get("capture_key") or delivered.get("key") or ""),
+                "topic_id": topic_id,
+                "round_key": round_key,
+                "invited_to": invited_to,
+                "delivered_to": delivered_to,
+                "answered_by": answered_by,
+                "recipient_statuses": statuses,
+                "published": delivered.get("published") is not False,
                 "revision": str(delivered.get("revision") or ""),
             }
+            if capture_key:
+                delivery_receipt["capture_key"] = capture_key
+
+            def apply(state: dict[str, Any]) -> dict[str, Any]:
+                self._check_revision(state, expected_revision)
+                share = state["shares"].get(key)
+                if not isinstance(share, dict):
+                    raise StrategyWorkspaceNotFound("This share preview is no longer available.")
+                if self._principal(str(share.get("principal") or "")) != self._principal(principal):
+                    raise StrategyWorkspaceForbidden("This share preview belongs to another principal.")
+                if str(share.get("status") or "") == "confirmed":
+                    stored = dict(share.get("receipt") or {})
+                    out = self._share_receipt_view(key, share, stored, idempotent_replay=True)
+                    out["_noop"] = True
+                    return out
+                share["status"] = "confirmed"
+                share["confirmed_at"] = _now_iso()
+                share["confirmed_by"] = self._principal(principal)
+                share["receipt"] = delivery_receipt
+                share["topic_id"] = topic_id
+                share["round_key"] = round_key
+                share["published"] = delivery_receipt["published"]
+                share["invited_to"] = invited_to
+                share["delivered_to"] = delivered_to
+                share["answered_by"] = answered_by
+                share["recipient_statuses"] = statuses
+                share["standing_subscription"] = False
+                return self._share_receipt_view(
+                    key, share, delivery_receipt, idempotent_replay=False
+                )
+
             out = self._mutate(expected_revision, apply, reservation=reservation)
             out["capture_revision"] = str(delivery_receipt.get("revision") or "")
             out["shared"] = True
@@ -3300,6 +3793,217 @@ class StrategyWorkspaceService:
         finally:
             self._release_mutation(reservation)
 
+    def _normalize_share_replies(self, value: Any) -> list[dict[str, Any]]:
+        rows: list[Any] = []
+        if isinstance(value, Mapping):
+            for key in ("replies", "captures", "comments", "items"):
+                item = value.get(key)
+                if isinstance(item, list):
+                    rows.extend(item)
+            if not rows:
+                target = value.get("target")
+                if isinstance(target, Mapping):
+                    for key in ("replies", "captures", "comments"):
+                        item = target.get(key)
+                        if isinstance(item, list):
+                            rows.extend(item)
+        elif isinstance(value, (list, tuple)):
+            rows.extend(value)
+        return [dict(row) for row in rows if isinstance(row, Mapping)]
+
+    def _share_reply_matches(
+        self, reply: Mapping[str, Any], *, recipient: str, round_key: str
+    ) -> bool:
+        provenance = str(reply.get("provenance") or "").strip().lower()
+        if provenance == "relayed" or str(reply.get("relayed_from") or "").strip():
+            return False
+        rec = _share_slot_token(recipient)
+        role_match = False
+        for field in ("role", "recipient", "author_role", "participant", "author", "actor"):
+            val = _share_slot_token(reply.get(field))
+            if val and (val == rec or val == str(recipient or "").strip().lower()):
+                role_match = True
+                break
+        if not role_match:
+            return False
+        if not round_key:
+            return True
+        rk = _share_slot_token(round_key)
+        for field in ("round_key", "round", "roundKey"):
+            val = _share_slot_token(reply.get(field))
+            if val:
+                return val == rk
+        text = " ".join(
+            str(reply.get(field) or "")
+            for field in ("summary", "text", "body", "comment", "content", "message")
+        )
+        if round_key in text:
+            return True
+        return bool(rk and rk in _share_slot_token(text))
+
+    def _share_reply_summary(self, reply: Mapping[str, Any]) -> str:
+        for field in ("summary", "text", "body", "comment", "content", "message"):
+            val = reply.get(field)
+            if isinstance(val, str) and val.strip():
+                return redact_strategy_text(val.strip())
+        return ""
+
+    def read_share(self, share_key: str, *, principal: str = "") -> dict[str, Any]:
+        key = str(share_key or "").strip()
+        if not key:
+            raise StrategyWorkspaceError("A share is required.")
+        with self._lock:
+            state = self._load_locked()
+            share = state["shares"].get(key)
+            if not isinstance(share, dict):
+                raise StrategyWorkspaceNotFound("This share preview is no longer available.")
+            if self._principal(str(share.get("principal") or "")) != self._principal(principal):
+                raise StrategyWorkspaceForbidden("This share preview belongs to another principal.")
+            share_copy = dict(share)
+            current_revision = str(state.get("revision") or "")
+            confirmed = str(share.get("status") or "") == "confirmed"
+            stored_receipt = dict(share.get("receipt") or {}) if confirmed else {}
+        if not confirmed:
+            return {
+                "ok": True,
+                "share_key": key,
+                "shared": False,
+                "published": False,
+                "recipients": [str(x) for x in (share_copy.get("recipients") or [])],
+                "invited_to": [],
+                "delivered_to": [],
+                "answered_by": [],
+                "recipient_statuses": [],
+                "topic_id": str(share_copy.get("topic_id") or ""),
+                "round_key": "",
+                "capture_revision": "",
+                "standing_subscription": False,
+                "revision": current_revision,
+                "readback_available": False,
+                "readback_reason": "share_not_confirmed",
+            }
+        statuses = [
+            dict(x)
+            for x in (
+                stored_receipt.get("recipient_statuses")
+                or share_copy.get("recipient_statuses")
+                or []
+            )
+            if isinstance(x, Mapping)
+        ]
+        round_key = str(stored_receipt.get("round_key") or share_copy.get("round_key") or "")
+        topic_id = str(stored_receipt.get("topic_id") or share_copy.get("topic_id") or "")
+        invited_to = [
+            str(x)
+            for x in (
+                stored_receipt.get("invited_to")
+                or share_copy.get("invited_to")
+                or share_copy.get("recipients")
+                or []
+            )
+        ]
+        readback_available = self._share_reader is not None
+        readback_reason = "" if readback_available else "readback_unconfigured"
+        replies: list[dict[str, Any]] = []
+        if self._share_reader is not None:
+            context = {
+                "share_key": key,
+                "project": str(share_copy.get("project") or ""),
+                "topic_id": topic_id,
+                "round_key": round_key,
+                "recipients": [str(x) for x in (share_copy.get("recipients") or [])],
+                "invited_to": invited_to,
+            }
+            try:
+                raw_replies = self._share_reader(context)
+            except Exception as exc:
+                readback_available = False
+                readback_reason = redact_strategy_text(
+                    str(exc) or type(exc).__name__ or "readback_failed"
+                )
+                raw_replies = None
+            if isinstance(raw_replies, Mapping) and raw_replies.get("ok") is False:
+                readback_available = False
+                readback_reason = redact_strategy_text(
+                    str(raw_replies.get("reason") or "readback_failed")
+                )
+            else:
+                replies = self._normalize_share_replies(raw_replies)
+        changed = False
+        for row in statuses:
+            recipient = str(row.get("recipient") or row.get("role") or "").strip()
+            if not recipient or row.get("answered"):
+                continue
+            summary = ""
+            matched = False
+            for reply in replies:
+                if self._share_reply_matches(
+                    reply, recipient=recipient, round_key=round_key
+                ):
+                    matched = True
+                    summary = self._share_reply_summary(reply)
+                    break
+            if matched:
+                row["answered"] = True
+                row["status"] = "answered"
+                row["reply_summary"] = summary
+                row["reason"] = ""
+                row["error"] = ""
+                changed = True
+        answered_by = [
+            str(row.get("recipient") or row.get("role") or "")
+            for row in statuses
+            if row.get("answered")
+        ]
+        delivered_to = [
+            str(x)
+            for x in (
+                stored_receipt.get("delivered_to")
+                or share_copy.get("delivered_to")
+                or []
+            )
+        ]
+        published = bool(
+            stored_receipt.get("published", share_copy.get("published", True))
+        )
+        receipt_view = dict(stored_receipt)
+        receipt_view["recipient_statuses"] = statuses
+        receipt_view["answered_by"] = answered_by
+        if changed:
+            with self._lock:
+                fresh = self._load_locked()
+                fresh_share = fresh["shares"].get(key)
+                if isinstance(fresh_share, dict):
+                    fresh_receipt = dict(fresh_share.get("receipt") or {})
+                    fresh_receipt["recipient_statuses"] = statuses
+                    fresh_receipt["answered_by"] = answered_by
+                    fresh_share["receipt"] = fresh_receipt
+                    fresh_share["recipient_statuses"] = statuses
+                    fresh_share["answered_by"] = answered_by
+                    self._save_locked(fresh, bump_revision=False)
+                    share_copy = dict(fresh_share)
+                    stored_receipt = fresh_receipt
+                    current_revision = str(fresh.get("revision") or current_revision)
+        view = self._share_receipt_view(
+            key, share_copy, stored_receipt, idempotent_replay=False
+        )
+        view.update(
+            {
+                "ok": True,
+                "published": published,
+                "invited_to": invited_to,
+                "delivered_to": delivered_to,
+                "answered_by": answered_by,
+                "topic_id": topic_id,
+                "round_key": round_key,
+                "recipient_statuses": statuses,
+                "receipt": receipt_view,
+                "revision": current_revision,
+                "readback_available": readback_available,
+                "readback_reason": readback_reason,
+            }
+        )
+        return view
     # -- session delegation (opaque handle -> Wave 1 service) ------------
 
     def _handle_context(self, handle: str, principal: str = "") -> tuple[dict[str, Any], dict[str, Any]]:

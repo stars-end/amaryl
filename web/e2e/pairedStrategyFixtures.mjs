@@ -161,7 +161,17 @@ export function createFixtureState() {
     artifacts: [],
     topics: {},
     discussions: [],
-    share: { previews: 0, confirms: 0, duplicateConfirms: 0, deliveries: [], notifications: [], pending: {} },
+    share: {
+      previews: 0,
+      confirms: 0,
+      duplicateConfirms: 0,
+      readbacks: 0,
+      deliveries: [],
+      notifications: [],
+      pending: {},
+      failRecipients: [],
+      disconnectedRecipients: [],
+    },
     requests: [],
     allRequests: [],
     unknownCalls: [],
@@ -1067,6 +1077,42 @@ function handoffSnapshotPayload(state, key, handoff, query, extraMessages = []) 
   };
 }
 
+function shareRecipientStatuses(state, project, invitedTo) {
+  const fail = new Set((state.share.failRecipients || []).map((value) => String(value || "")));
+  const disconnected = new Set(
+    (state.share.disconnectedRecipients || []).map((value) => String(value || ""))
+  );
+  const setups = project && project.setups ? Object.values(project.setups).filter(Boolean) : [];
+  return invitedTo.map((recipient) => {
+    const setup = setups.find((s) => s.participant === recipient || s.client === recipient) || null;
+    const connected = Boolean(setup && (setup.session_handle || setup.handoff_key || setup.mode));
+    const row = {
+      recipient,
+      role: recipient,
+      status: "invited",
+      published: true,
+      invited: true,
+      delivered: false,
+      answered: false,
+      reason: "recipient_not_connected",
+      error: "",
+      slot: setup ? `${project.id}:${setup.client}` : "",
+      reply_summary: "",
+    };
+    if (fail.has(recipient)) {
+      row.status = "failed";
+      row.reason = "dispatch_failed";
+      row.error = "dispatch_failed";
+    } else if (connected && !disconnected.has(recipient)) {
+      row.status = "delivered";
+      row.delivered = true;
+      row.reason = "";
+      row.error = "";
+    }
+    return row;
+  });
+}
+
 export function handleStrategyRequest(state, { method, pathname, body, query }) {
   state.requests.push({ method, path: pathname, query, body });
   const fault = takeFault(state, method, pathname);
@@ -1457,6 +1503,10 @@ export function handleStrategyRequest(state, { method, pathname, body, query }) 
   if (method === "POST" && path === "/workspaces/share/preview") {
     const project = projectFor(state, body);
     if (!project) return { status: 404, json: { detail: "unknown project" } };
+    const position = String(body.position || "").trim().toLowerCase();
+    if (position && !["agree", "amend", "object", "uncertain"].includes(position)) {
+      return { status: 400, json: { detail: "unknown share stance", error: "invalid_position" } };
+    }
     state.share.previews += 1;
     const requested = Array.isArray(body.recipients)
       ? body.recipients.map((value) => String(value || "").trim()).filter(Boolean).slice(0, 6)
@@ -1481,6 +1531,10 @@ export function handleStrategyRequest(state, { method, pathname, body, query }) 
       title: body.title || "Shared finding",
       recipients,
       recipient_roles: recipientRoles,
+      position,
+      model: String(body.model || "").trim(),
+      sender_role: String(body.sender_role || "").trim(),
+      app: String(body.app || "").trim(),
     };
     state.share.pending[shareKey] = pending;
     return {
@@ -1495,6 +1549,7 @@ export function handleStrategyRequest(state, { method, pathname, body, query }) 
         finding: pending.finding,
         project: project.id,
         client: pending.client,
+        position: pending.position,
         recipients,
         recipient_roles: recipientRoles,
         preview: {
@@ -1519,7 +1574,8 @@ export function handleStrategyRequest(state, { method, pathname, body, query }) 
     const deliveryKey = shareKey || (pending && pending.finding_id) || body.finding_id || body.title || "finding";
     const already = state.share.deliveries.find((d) => d.key === deliveryKey);
     if (already) state.share.duplicateConfirms += 1;
-    if (!already) {
+    let delivery = already || null;
+    if (!delivery) {
       const recipients = pending
         ? pending.recipients
         : Array.isArray(body.recipients)
@@ -1536,14 +1592,27 @@ export function handleStrategyRequest(state, { method, pathname, body, query }) 
               display: clientMeta ? clientMeta.display : recipient,
             };
           });
-      const delivery = {
+      const projectId = (pending && pending.project) || project.id;
+      const deliveryProject = state.projects[projectId] || project;
+      const invitedTo = recipients.slice();
+      const statuses = shareRecipientStatuses(state, deliveryProject, invitedTo);
+      const deliveredTo = statuses.filter((row) => row.delivered).map((row) => row.recipient);
+      delivery = {
         key: deliveryKey,
-        project: (pending && pending.project) || project.id,
+        project: projectId,
         client: (pending && pending.client) || body.client || "",
         finding: (pending && pending.finding) || body.finding || "",
         finding_id: (pending && pending.finding_id) || body.finding_id || "",
         recipients,
         recipient_roles: recipientRoles,
+        position: (pending && pending.position) || "",
+        published: true,
+        invited_to: invitedTo,
+        delivered_to: deliveredTo,
+        answered_by: [],
+        topic_id: opaque("tp1", deliveryKey + "/share/topic"),
+        round_key: `${deliveryKey}-round`,
+        recipient_statuses: statuses,
         one_time: true,
         standing_subscription: false,
         consent: true,
@@ -1563,8 +1632,88 @@ export function handleStrategyRequest(state, { method, pathname, body, query }) 
         one_time: true,
         standing_subscription: false,
         share_key: shareKey,
-        delivery: already || state.share.deliveries[state.share.deliveries.length - 1],
+        published: delivery.published,
+        recipients: delivery.recipients.slice(),
+        invited_to: delivery.invited_to.slice(),
+        delivered_to: delivery.delivered_to.slice(),
+        answered_by: delivery.answered_by.slice(),
+        delivered: delivery.delivered_to.length,
+        topic_id: delivery.topic_id,
+        round_key: delivery.round_key,
+        recipient_statuses: delivery.recipient_statuses.map((row) => ({ ...row })),
+        idempotent_replay: Boolean(already),
+        delivery,
       }),
+    };
+  }
+
+  if (method === "GET" && path.startsWith("/workspaces/share/")) {
+    const shareKey = decodeURIComponent(path.slice("/workspaces/share/".length));
+    const delivery = state.share.deliveries.find((entry) => entry.key === shareKey) || null;
+    if (!delivery) {
+      const pending = state.share.pending[shareKey];
+      if (!pending) {
+        return { status: 404, json: { detail: "This share preview is no longer available." } };
+      }
+      return {
+        status: 200,
+        json: {
+          ok: true,
+          share_key: shareKey,
+          shared: false,
+          published: false,
+          recipients: pending.recipients.slice(),
+          invited_to: [],
+          delivered_to: [],
+          answered_by: [],
+          recipient_statuses: [],
+          topic_id: pending.topic_id || "",
+          round_key: "",
+          capture_revision: "",
+          standing_subscription: false,
+          revision: revisionOf(state),
+          readback_available: false,
+          readback_reason: "share_not_confirmed",
+        },
+      };
+    }
+    state.share.readbacks += 1;
+    const statuses = delivery.recipient_statuses.map((row) => ({ ...row }));
+    for (const row of statuses) {
+      if (row.delivered && !row.answered) {
+        row.answered = true;
+        row.status = "answered";
+        row.reply_summary = `Independent reply from ${row.recipient}.`;
+        row.reason = "";
+        row.error = "";
+        break;
+      }
+    }
+    delivery.recipient_statuses = statuses;
+    delivery.delivered_to = statuses.filter((row) => row.delivered).map((row) => row.recipient);
+    delivery.answered_by = statuses.filter((row) => row.answered).map((row) => row.recipient);
+    return {
+      status: 200,
+      json: {
+        ok: true,
+        share_key: shareKey,
+        shared: true,
+        published: delivery.published,
+        recipients: delivery.recipients.slice(),
+        invited_to: delivery.invited_to.slice(),
+        delivered_to: delivery.delivered_to.slice(),
+        answered_by: delivery.answered_by.slice(),
+        delivered: delivery.delivered_to.length,
+        recipient_statuses: statuses,
+        topic_id: delivery.topic_id,
+        round_key: delivery.round_key,
+        capture_revision: "",
+        idempotent_replay: false,
+        standing_subscription: false,
+        revision: revisionOf(state),
+        readback_available: true,
+        readback_reason: "",
+      },
     };
   }
 

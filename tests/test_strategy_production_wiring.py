@@ -486,8 +486,13 @@ if cmd == "list":
 elif cmd == "topic":
     alias = args[args.index("--alias") + 1] if "--alias" in args else ""
     print(json.dumps({"status": "created", "id": "topic-synthetic-1", "alias": alias}))
-elif cmd == "capture":
+elif cmd == "round":
     key = args[args.index("--key") + 1] if "--key" in args else ""
+    participants = args[args.index("--participants") + 1] if "--participants" in args else ""
+    invited = [p for p in participants.split(",") if p]
+    print(json.dumps({"status": "invited", "topic_id": "topic-synthetic-1", "round_key": key, "invited_to": invited, "revision": 2}))
+elif cmd == "capture":
+    key = next((arg.split("=", 1)[1] for arg in args if arg.startswith("--key=")), "")
     print(json.dumps({"status": "captured", "target": "topic-synthetic-1", "key": key, "revision": 3}))
 """,
         encoding="utf-8",
@@ -511,13 +516,17 @@ elif cmd == "capture":
     assert out1 == {
         "ok": True,
         "topic_id": "topic-synthetic-1",
-        "capture_key": "sk-synthetic-1",
-        "revision": "3",
+        "round_key": "sk-synthetic-1-round",
+        "invited_to": ["beta"],
+        "revision": "2",
     }
+    assert "capture_key" not in out1
     out2 = deliver({**base_share, "share_key": "sk_synthetic_2"})
     assert out2["ok"] is True
+    assert "capture_key" not in out2
     out3 = deliver({**base_share, "project": "domain-beta", "share_key": "sk_synthetic_3"})
     assert out3["ok"] is True
+    assert "capture_key" not in out3
     log_lines = [
         json.loads(line)
         for line in (tmp_path / "fake_strategy.log").read_text(encoding="utf-8").splitlines()
@@ -531,16 +540,163 @@ elif cmd == "capture":
     assert "--home" not in topics[2] and aliases[2].startswith("strategy-domain-beta-")
     assert all(a[a.index("--key") + 1].endswith("-topic") for a in topics)
     assert any(a and a[0] == "list" and "--json" in a for a in log_lines)
+    rounds = [a for a in log_lines if a and a[0] == "round"]
+    assert len(rounds) == 3
+    assert "--mode" in rounds[0] and rounds[0][rounds[0].index("--mode") + 1] == "named"
+    assert rounds[0][rounds[0].index("--participants") + 1] == "beta"
+    assert rounds[0][rounds[0].index("--question") + 1] == "Alpha finding"
+    assert rounds[0][rounds[0].index("--summary") + 1] == "Alpha finding"
+    assert rounds[0][rounds[0].index("--evidence") + 1] == "strategy-share:sk-synthetic-1"
+    assert rounds[0][rounds[0].index("--key") + 1] == "sk-synthetic-1-round"
+    assert rounds[0][rounds[0].index("--actor") + 1] == "alpha"
+    assert "--model" not in rounds[0]
+    assert "--" in rounds[0]
+    assert rounds[0][rounds[0].index("--") + 1] == "topic-synthetic-1"
     captures = [a for a in log_lines if a and a[0] == "capture"]
-    capture_keys = [
-        next((arg.split("=", 1)[1] for arg in a if arg.startswith("--key=")), "")
-        for a in captures
-    ]
-    assert len(captures) == 3 and capture_keys[0] == "sk-synthetic-1"
+    assert captures == []
     assert "--" in topics[0] and topics[0][-1] == "Alpha finding"
     assert "--actor" in topics[0] and topics[0][topics[0].index("--actor") + 1] == "alpha"
-    assert "--summary=Alpha finding" in captures[0]
 
+
+def test_share_deliverer_captures_only_explicit_position_with_truthful_metadata(
+    tmp_path: Path,
+) -> None:
+    script = tmp_path / "fake_strategy"
+    script.write_text(
+        """#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+args = sys.argv[1:]
+log = Path(__file__).with_suffix(".log")
+with log.open("a", encoding="utf-8") as fh:
+    fh.write(json.dumps(args) + "\\n")
+cmd = args[0] if args else ""
+if cmd == "list":
+    print(json.dumps({"homes": [], "topics": []}))
+elif cmd == "topic":
+    print(json.dumps({"status": "created", "id": "topic-meta-1", "alias": "strategy-meta"}))
+elif cmd == "round":
+    key = args[args.index("--key") + 1] if "--key" in args else ""
+    participants = args[args.index("--participants") + 1] if "--participants" in args else ""
+    print(json.dumps({"status": "invited", "topic_id": "topic-meta-1", "round_key": key, "invited_to": participants.split(","), "revision": 4}))
+elif cmd == "capture":
+    key = next((arg.split("=", 1)[1] for arg in args if arg.startswith("--key=")), "")
+    print(json.dumps({"status": "captured", "topic_id": "topic-meta-1", "key": key, "revision": 9}))
+""",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    cfg = _demo_cfg(tmp_path)
+    cfg.strategy_helper_cmd = [sys.executable, str(script)]
+    cfg.strategy_timeout_seconds = 10
+    app = create_app(cfg, unsafe_demo_auth=True, start_poller=False)
+    deliver = app.state.strategy_workspace._share_deliverer
+    assert callable(deliver)
+    base = {
+        "project": "asl",
+        "finding": "Meta finding",
+        "recipients": ["astra-asl", "neon-asl"],
+        "artifact_id": "art-9",
+        "topic_id": "topic-existing-1",
+        "principal": "alpha",
+    }
+    captured = deliver(
+        {
+            **base,
+            "share_key": "sk_meta_1",
+            "position": "amend",
+            "model": "gpt-actual",
+            "sender_role": "astra-asl",
+            "app": "opencode-desktop",
+        }
+    )
+    assert captured["capture_key"] == "sk-meta-1"
+    assert captured["revision"] == "9"
+    assert captured["round_key"] == "sk-meta-1-round"
+    assert captured["invited_to"] == ["astra-asl", "neon-asl"]
+    assert captured["topic_id"] == "topic-meta-1"
+    no_capture = deliver({**base, "share_key": "sk_meta_2", "position": ""})
+    assert "capture_key" not in no_capture
+    assert no_capture["revision"] == "4"
+    invalid_position = deliver({**base, "share_key": "sk_meta_3", "position": "bogus"})
+    assert "capture_key" not in invalid_position
+    unspecified_model = deliver(
+        {
+            **base,
+            "share_key": "sk_meta_4",
+            "position": "object",
+            "model": "unspecified",
+            "sender_role": "",
+            "app": "",
+        }
+    )
+    assert unspecified_model["capture_key"] == "sk-meta-4"
+    log_lines = [
+        json.loads(line)
+        for line in (tmp_path / "fake_strategy.log").read_text(encoding="utf-8").splitlines()
+    ]
+    rounds = [a for a in log_lines if a and a[0] == "round"]
+    assert len(rounds) == 4
+    assert rounds[0][rounds[0].index("--participants") + 1] == "astra-asl,neon-asl"
+    assert rounds[0][rounds[0].index("--evidence") + 1] == "art-9"
+    assert rounds[0][rounds[0].index("--model") + 1] == "gpt-actual"
+    assert rounds[1][rounds[1].index("--key") + 1] == "sk-meta-2-round"
+    assert "--model" not in rounds[1]
+    assert rounds[0][-1] == "topic-existing-1"
+    captures = [a for a in log_lines if a and a[0] == "capture"]
+    assert len(captures) == 2
+    assert "--position=amend" in captures[0]
+    assert "--position=agree" not in captures[0]
+    assert "--role=astra-asl" in captures[0]
+    assert "--actor=alpha" in captures[0]
+    assert "--app=opencode-desktop" in captures[0]
+    assert "--model=gpt-actual" in captures[0]
+    assert "--key=sk-meta-1" in captures[0]
+    assert "--summary=Meta finding" in captures[0]
+    assert "--position=object" in captures[1]
+    assert "--key=sk-meta-4" in captures[1]
+    assert all(not arg.startswith("--model=") for arg in captures[1])
+    assert all(not arg.startswith("--role=") for arg in captures[1])
+    assert all(not arg.startswith("--app=") for arg in captures[1])
+    assert all("--position=agree" not in arg for arg in captures)
+
+
+def test_share_reader_falls_back_to_comments_on_resume_failure(tmp_path: Path) -> None:
+    script = tmp_path / "fake_strategy"
+    script.write_text(
+        """#!/usr/bin/env python3
+import json, sys
+from pathlib import Path
+args = sys.argv[1:]
+log = Path(__file__).with_suffix(".log")
+with log.open("a", encoding="utf-8") as fh:
+    fh.write(json.dumps(args) + "\\n")
+cmd = args[0] if args else ""
+if cmd == "resume":
+    sys.exit(2)
+if cmd == "comments":
+    print(json.dumps({"comments": [
+        {"role": "astra-asl", "round_key": "round-1", "body": "Independent reply"},
+        {"role": "neon-asl", "body": "No round marker"},
+    ]}))
+""",
+        encoding="utf-8",
+    )
+    script.chmod(0o755)
+    cfg = _demo_cfg(tmp_path)
+    cfg.strategy_helper_cmd = [sys.executable, str(script)]
+    cfg.strategy_timeout_seconds = 10
+    app = create_app(cfg, unsafe_demo_auth=True, start_poller=False)
+    reader = app.state.strategy_workspace._share_reader
+    assert callable(reader)
+    rows = reader({"topic_id": "topic-1", "round_key": "round-1"})
+    assert [row["role"] for row in rows] == ["astra-asl", "neon-asl"]
+    log_lines = [
+        json.loads(line)
+        for line in (tmp_path / "fake_strategy.log").read_text(encoding="utf-8").splitlines()
+    ]
+    assert [a[:2] for a in log_lines] == [["resume", "topic-1"], ["comments", "topic-1"]]
+    assert all("--json" in a for a in log_lines)
 
 def test_scan_originals_keeps_global_originals_unscoped(tmp_path: Path) -> None:
     cfg = _demo_cfg(tmp_path)

@@ -19,6 +19,7 @@ import {
   formatStrategyTimestamp,
   getStrategyHandoffSnapshot,
   getStrategyOverview,
+  getStrategyShare,
   getStrategyWorkspace,
   getStrategyWorkspaceSupport,
   isStrategySessionHandle,
@@ -61,6 +62,28 @@ const SECTIONS: Array<{ id: StrategySection; label: string }> = [
   { id: 'decisions', label: 'Decisions' },
   { id: 'research', label: 'Research' },
 ]
+
+const SHARE_POSITION_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: '', label: 'None (non-voting)' },
+  { value: 'agree', label: 'Agree' },
+  { value: 'amend', label: 'Amend' },
+  { value: 'object', label: 'Object' },
+  { value: 'uncertain', label: 'Uncertain' },
+]
+
+const SHARE_STATUS_LABELS: Record<string, string> = {
+  published: 'Published',
+  invited: 'Invited',
+  delivered: 'Delivered',
+  answered: 'Answered',
+  failed: 'Failed',
+}
+
+function shareStatusLabel(status: string): string {
+  const code = String(status || '').trim().toLowerCase()
+  if (SHARE_STATUS_LABELS[code]) return SHARE_STATUS_LABELS[code]
+  return code ? code.charAt(0).toUpperCase() + code.slice(1) : 'Invited'
+}
 
 interface Props {
   section: StrategySection
@@ -492,7 +515,10 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
   const [shareClient, setShareClient] = useState('')
   const [shareFinding, setShareFinding] = useState('')
   const [shareRecipients, setShareRecipients] = useState<string[]>([])
+  const [sharePosition, setSharePosition] = useState('')
   const [sharePreview, setSharePreview] = useState<StrategySharePreviewResponse | null>(null)
+  const [shareResult, setShareResult] = useState<StrategySharePreviewResponse | null>(null)
+  const [shareReadbackBusy, setShareReadbackBusy] = useState(false)
   const [shareBusy, setShareBusy] = useState(false)
   const [shareError, setShareError] = useState('')
   const [shareNotice, setShareNotice] = useState('')
@@ -543,7 +569,9 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
     setShareFinding('')
     setShareRecipients([])
     setShareClient('')
+    setSharePosition('')
     setSharePreview(null)
+    setShareResult(null)
     setShareNotice('')
     setShareError('')
   }, [project?.id])
@@ -928,6 +956,7 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
     setImportError('')
     setUnlinkConfirm('')
     setSharePreview(null)
+    setShareResult(null)
     setShareError('')
   }
 
@@ -943,6 +972,7 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
     setImportNotice('')
     setUnlinkConfirm('')
     setSharePreview(null)
+    setShareResult(null)
     setShareError('')
     setShareNotice('')
     setContinueOpen(true)
@@ -1139,12 +1169,14 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
     setShareError('')
     setShareNotice('')
     setSharePreview(null)
+    setShareResult(null)
     try {
       const result = await previewStrategyShare({
         project: project.id,
         client,
         finding,
         recipients: shareRecipients,
+        position: sharePosition,
         expected_revision: snapshot.revision,
       })
       setSharePreview(result)
@@ -1161,14 +1193,30 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
     setShareBusy(true)
     setShareError('')
     try {
-      await confirmStrategyShare(preview.share_key, snapshot.revision)
+      const confirmed = await confirmStrategyShare(preview.share_key, snapshot.revision)
       setSharePreview(null)
+      setShareResult(confirmed)
       setShareNotice('Finding shared once. No standing subscription was created.')
       await refreshWorkspace()
     } catch (err: unknown) {
       setShareError(strategyErrorMessage(err, 'Could not confirm the share.'))
     } finally {
       setShareBusy(false)
+    }
+  }
+
+  const refreshShareStatus = async () => {
+    const key = shareResult?.share_key || sharePreview?.share_key || ''
+    if (!key || shareReadbackBusy) return
+    setShareReadbackBusy(true)
+    setShareError('')
+    try {
+      const next = await getStrategyShare(key)
+      setShareResult(next)
+    } catch (err: unknown) {
+      setShareError(strategyErrorMessage(err, 'Could not refresh the share status.'))
+    } finally {
+      setShareReadbackBusy(false)
     }
   }
 
@@ -2336,6 +2384,7 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
                     onChange={(event) => {
                       setShareFinding(event.target.value)
                       setSharePreview(null)
+                      setShareResult(null)
                     }}
                     placeholder="Describe the finding to share"
                     className="min-h-16 w-full resize-y rounded-md border border-border bg-background px-2 py-1.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
@@ -2348,6 +2397,7 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
                           checked={shareRecipients.includes(role)}
                           onChange={(event) => {
                             setSharePreview(null)
+                            setShareResult(null)
                             setShareRecipients((prev) =>
                               event.target.checked
                                 ? prev.includes(role)
@@ -2364,6 +2414,28 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
                   {recipientOptions.length === 0 ? (
                     <p className="text-[11px] text-muted-foreground">No recipients are available for this project.</p>
                   ) : null}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="flex items-center gap-1 text-[11px] text-muted-foreground">
+                      <span>Stance</span>
+                      <select
+                        aria-label="Share stance"
+                        data-testid="strategy-share-position"
+                        value={sharePosition}
+                        onChange={(event) => {
+                          setSharePosition(event.target.value)
+                          setSharePreview(null)
+                          setShareResult(null)
+                        }}
+                        className="min-h-8 cursor-pointer rounded-md border border-border bg-background px-2 text-[11px] text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                      >
+                        {SHARE_POSITION_OPTIONS.map((option) => (
+                          <option key={option.value || 'none'} value={option.value}>
+                            {option.label}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
                   {shareError ? (
                     <div role="alert" data-testid="strategy-share-error" className="text-[11px] text-foreground">
                       {shareError}
@@ -2397,6 +2469,9 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
                       <p className="break-words text-muted-foreground">
                         Finding: {sharePreview.finding || shareFinding}
                       </p>
+                      <p className="break-words text-muted-foreground">
+                        Stance: {sharePreview.position ? sharePreview.position : 'none (non-voting)'}
+                      </p>
                       {sharePreview.message ? (
                         <p className="break-words text-muted-foreground">{sharePreview.message}</p>
                       ) : null}
@@ -2424,6 +2499,59 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
                           Cancel
                         </button>
                       </div>
+                    </div>
+                  ) : null}
+                  {shareResult ? (
+                    <div
+                      data-testid="strategy-share-statuses"
+                      className="flex flex-col gap-1 rounded-md border border-border bg-background p-2 text-[11px]"
+                    >
+                      <div className="flex flex-wrap items-center gap-2">
+                        <p className="font-medium text-foreground">Share status</p>
+                        <span
+                          data-testid="strategy-share-published"
+                          className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-foreground"
+                        >
+                          {shareResult.published === false ? 'Unpublished' : 'Published'}
+                        </span>
+                        <button
+                          type="button"
+                          data-testid="strategy-share-refresh"
+                          className={PAIRED_BUTTON}
+                          disabled={shareReadbackBusy || !shareResult.share_key}
+                          onClick={() => void refreshShareStatus()}
+                        >
+                          {shareReadbackBusy ? 'Refreshing…' : 'Refresh status'}
+                        </button>
+                      </div>
+                      {(shareResult.recipient_statuses ?? []).map((row) => (
+                        <div
+                          key={row.recipient}
+                          data-testid="strategy-share-status-row"
+                          data-recipient={row.recipient}
+                          data-status={row.status}
+                          className="flex flex-col gap-0.5 rounded border border-border/60 px-1.5 py-1"
+                        >
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-medium text-foreground">{row.recipient}</span>
+                            <span
+                              data-testid="strategy-share-status-label"
+                              className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-foreground"
+                            >
+                              {shareStatusLabel(row.status)}
+                            </span>
+                            {row.slot ? (
+                              <span className="text-[10px] text-muted-foreground">{row.slot}</span>
+                            ) : null}
+                          </div>
+                          {row.reason && row.status !== 'delivered' && row.status !== 'answered' ? (
+                            <span className="break-words text-muted-foreground">{row.reason}</span>
+                          ) : null}
+                          {row.reply_summary ? (
+                            <span className="break-words text-muted-foreground">{row.reply_summary}</span>
+                          ) : null}
+                        </div>
+                      ))}
                     </div>
                   ) : null}
                 </section>
