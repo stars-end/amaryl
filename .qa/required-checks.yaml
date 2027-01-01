@@ -1,0 +1,97 @@
+{
+  "version": 1,
+  "unknown_prod_scope": "block",
+  "checks": {
+    "python-tests": {
+      "command": "pytest -q",
+      "description": "Python test suite for the amaryl backend, CLI, web server, packaging backend, and repository scripts (tests/)."
+    },
+    "web-build": {
+      "command": "npm --prefix web run build",
+      "description": "TypeScript project check and Vite production build of the web UI into the generated amaryl/web_dist bundle."
+    },
+    "web-unit": {
+      "command": "npm --prefix web test",
+      "description": "Web unit suite: colour lint plus node --test on web/tests TypeScript sources, including the founder-timezone variants under multiple time zones."
+    },
+    "web-e2e": {
+      "command": "npm --prefix web run e2e",
+      "description": "Playwright end-to-end behavioural gates (Sessions, model evals, fleet shipping speed, schemes) against the synthetic fixture backend."
+    },
+    "edge-worker-tests": {
+      "command": "npm --prefix deploy/cloudflare/amaryl-edge run typecheck && npm --prefix deploy/cloudflare/amaryl-edge test",
+      "description": "Cloudflare edge worker TypeScript check and Vitest suite covering fail-closed auth, Web Push relay, and Durable Object behaviour."
+    },
+    "public-tree-audit": {
+      "command": "python3 scripts/audit_public_tree.py",
+      "description": "Fail-closed public-tree privacy and secret audit over the working tree, the built web bundle, and git history."
+    }
+  },
+  "rules": [
+    {
+      "id": "python-backend",
+      "paths": [
+        "amaryl/**",
+        "tests/**",
+        "scripts/**",
+        "build_backend/**",
+        "constraints/**",
+        ".qa/lint-copy.json",
+        "pyproject.toml",
+        "MANIFEST.in"
+      ],
+      "scopes": [
+        "dev",
+        "prod"
+      ],
+      "required_checks": [
+        "python-tests"
+      ],
+      "prod_impact": true
+    },
+    {
+      "id": "web-frontend",
+      "paths": [
+        "web/**"
+      ],
+      "scopes": [
+        "dev",
+        "prod"
+      ],
+      "required_checks": [
+        "web-build",
+        "web-unit",
+        "web-e2e"
+      ],
+      "prod_impact": true
+    },
+    {
+      "id": "edge-worker",
+      "paths": [
+        "deploy/cloudflare/amaryl-edge/**"
+      ],
+      "scopes": [
+        "dev",
+        "prod"
+      ],
+      "required_checks": [
+        "edge-worker-tests"
+      ],
+      "prod_impact": true
+    },
+    {
+      "id": "repo-wide",
+      "paths": [
+        "**"
+      ],
+      "scopes": [
+        "dev",
+        "prod"
+      ],
+      "required_checks": [
+        "public-tree-audit"
+      ],
+      "prod_impact": false
+    }
+  ]
+}
