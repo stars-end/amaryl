@@ -644,6 +644,8 @@ export interface StrategyCompanionRailProps {
   index?: StrategyIndexResponse | null
   artifacts?: unknown[] | null
   initialTab?: StrategyCompanionTab
+  activeTab?: StrategyCompanionTab
+  onTabChange?: (tab: StrategyCompanionTab) => void
   defaultCollapsed?: boolean
   collapsed?: boolean
   onCollapsedChange?: (collapsed: boolean) => void
@@ -659,6 +661,8 @@ export function StrategyCompanionRail({
   index: indexProp,
   artifacts: artifactsProp,
   initialTab = 'discussions',
+  activeTab: activeTabProp,
+  onTabChange,
   defaultCollapsed = false,
   collapsed: collapsedProp,
   onCollapsedChange,
@@ -668,7 +672,12 @@ export function StrategyCompanionRail({
   topicTimeoutMs = TOPIC_TIMEOUT_MS,
   viewportWidth = 1024,
 }: StrategyCompanionRailProps) {
-  const [activeTab, setActiveTab] = useState<StrategyCompanionTab>(initialTab)
+  const [internalTab, setInternalTab] = useState<StrategyCompanionTab>(initialTab)
+  const activeTab = activeTabProp ?? internalTab
+  const handleTabChange = (next: StrategyCompanionTab) => {
+    if (activeTabProp === undefined) setInternalTab(next)
+    onTabChange?.(next)
+  }
   const [internalCollapsed, setInternalCollapsed] = useState(defaultCollapsed)
   const collapsed = collapsedProp ?? internalCollapsed
   const [overview, setOverview] = useState<StrategyOverviewResponse | null>(overviewProp ?? null)
@@ -876,7 +885,7 @@ export function StrategyCompanionRail({
   return (
     <StrategyCompanionRailView
       activeTab={activeTab}
-      onTabChange={setActiveTab}
+      onTabChange={handleTabChange}
       collapsed={collapsed}
       onToggleCollapsed={toggleCollapsed}
       discussions={{

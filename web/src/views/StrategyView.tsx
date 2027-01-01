@@ -438,8 +438,9 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
     initialViewportWidth() < 1024 ? 'opencode' : 'pair',
   )
   const [railCollapsed, setRailCollapsed] = useState(() => initialViewportWidth() < 1024)
-  const routeRailTab: StrategyRailTab = section === 'decisions' ? 'decisions' : 'discussions'
-  const [railTab, setRailTab] = useState<StrategyRailTab>(routeRailTab)
+  const explicitRailTab: StrategyRailTab | null =
+    section === 'decisions' ? 'decisions' : section === 'discussions' ? 'discussions' : null
+  const [railTab, setRailTab] = useState<StrategyRailTab>(() => explicitRailTab ?? 'discussions')
   const [agyDraft, setAgyDraft] = useState('')
   const [agySnapshot, setAgySnapshot] = useState<StrategyHandoffSnapshot | null>(null)
   const [agySnapshotKey, setAgySnapshotKey] = useState('')
@@ -449,7 +450,7 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
   const [agySending, setAgySending] = useState(false)
   const [agySendNotice, setAgySendNotice] = useState('')
   const [agySendError, setAgySendError] = useState('')
-  const [agyUncertain, setAgyUncertain] = useState<{ text: string; key: string } | null>(null)
+  const [uncertainByKey, setUncertainByKey] = useState<Record<string, { text: string; key: string }>>({})
   const [shortcutSaving, setShortcutSaving] = useState(false)
   const [shortcutNotice, setShortcutNotice] = useState('')
   const [shortcutError, setShortcutError] = useState('')
@@ -460,7 +461,7 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
   const agyPaneRef = useRef<HTMLDivElement | null>(null)
   const opencodePaneRef = useRef<HTMLDivElement | null>(null)
   const sharedPaneRef = useRef<HTMLDivElement | null>(null)
-  const pendingSendRef = useRef<{ text: string; key: string } | null>(null)
+  const pendingByKeyRef = useRef<Record<string, { text: string; key: string }>>({})
   const scrollTopRef = useRef(0)
   const scrollTimerRef = useRef<number | null>(null)
   const agyKeyRef = useRef('')
@@ -503,8 +504,17 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
   const agyHandoffKey = agySetup?.handoff_key ?? ''
   const agyNativeOnly = Boolean(agySetup && (agySetup.native_only || agySetup.mode === 'native_only'))
   const agyHasFallback = !agySetup || agyNativeOnly || !agyHandoffKey
+  const agySourceHandle =
+    agySetup && agySetup.source && typeof agySetup.source.original_handle === 'string'
+      ? agySetup.source.original_handle.trim()
+      : ''
+  const agyOriginalHandle = agySourceHandle || agySetup?.session_handle || ''
   const agyDest = agyHandoffKey || agySetup?.session_handle || (project?.id ? `${project.id}:agy` : '')
-  const agyKey = project && agyDest ? strategySetupKey(project.id, 'agy', agyDest) : ''
+  const agyKey =
+    project && agyDest
+      ? strategySetupKey(project.id, 'agy', agyDest) || strategySetupKey(project.id, 'agy', `${project.id}:agy`)
+      : ''
+  const agyUncertain = agyKey ? uncertainByKey[agyKey] ?? null : null
   const activeAgySnapshot = agySnapshotKey === agyHandoffKey && agyHandoffKey ? agySnapshot : null
   const agyBusy = !agyHasFallback && (agyLoading || (!activeAgySnapshot && !agyError))
   const agyComposerAvailable = Boolean(activeAgySnapshot?.available) && !agyHasFallback
@@ -561,8 +571,6 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
     setAgyDraft(record?.draft ?? '')
     setAgySendNotice('')
     setAgySendError('')
-    setAgyUncertain(null)
-    pendingSendRef.current = null
     scrollTopRef.current = typeof record?.scroll?.agy === 'number' ? record.scroll.agy : 0
     const nextFocus = focusForLayout(record?.focus, narrow)
     setFocusToken(nextFocus)
@@ -570,7 +578,7 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
     if (nextFocus === 'opencode' || nextFocus === 'agy') lastClientRef.current = nextFocus
     if (typeof record?.railCollapsed === 'boolean') setRailCollapsed(narrow ? true : record.railCollapsed)
     else setRailCollapsed(narrow)
-    setRailTab(record?.railTab ?? routeRailTab)
+    setRailTab(explicitRailTab ?? record?.railTab ?? 'discussions')
   }, [agyKey])
 
   useEffect(() => {
@@ -604,9 +612,10 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
   useEffect(() => {
     if (prevSectionRef.current === section) return
     prevSectionRef.current = section
-    setRailTab(routeRailTab)
-    saveSetup(agyKeyRef.current, { railTab: routeRailTab })
-  }, [section, routeRailTab])
+    const next = explicitRailTab ?? 'discussions'
+    setRailTab(next)
+    saveSetup(agyKeyRef.current, { railTab: next })
+  }, [section, explicitRailTab])
 
   useEffect(() => {
     if (!agyHandoffKey || agyNativeOnly) {
@@ -723,6 +732,11 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
     persistFocus(target)
   }
 
+  const handleRailTabChange = (next: StrategyRailTab) => {
+    setRailTab(next)
+    saveSetup(agyKey, { railTab: next })
+  }
+
   const handleRailCollapsedChange = (next: boolean) => {
     const patch: Partial<StrategySetupRecord> = { railCollapsed: next }
     if (narrow) {
@@ -738,7 +752,7 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
   }
 
   const saveAgyShortcut = async () => {
-    if (!snapshot || !project || !agySetup?.session_handle || shortcutSaving) return
+    if (!snapshot || !project || !agyOriginalHandle || shortcutSaving) return
     setShortcutSaving(true)
     setShortcutNotice('')
     setShortcutError('')
@@ -747,7 +761,7 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
       await addStrategyShortcut({
         project: project.id,
         client: 'agy',
-        original_handle: agySetup.session_handle,
+        original_handle: agyOriginalHandle,
         ...(title ? { title } : {}),
         expected_revision: snapshot.revision,
       })
@@ -759,60 +773,66 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
     }
   }
 
+  const clearUncertain = (setupKey: string) => {
+    setUncertainByKey((prev) => {
+      if (!(setupKey in prev)) return prev
+      const next = { ...prev }
+      delete next[setupKey]
+      return next
+    })
+  }
+
   const sendAgyPrompt = async (rawText: string) => {
     if (!agyHandoffKey || agySending) return
     const text = rawText.trim()
     if (!text) return
-    const existing = pendingSendRef.current
+    const setupKeyAtSend = agyKey
+    const existing = pendingByKeyRef.current[setupKeyAtSend]
     const key = existing && existing.text.trim() === text ? existing.key : newPromptIdempotencyKey()
     const pending = { text, key }
-    pendingSendRef.current = pending
+    pendingByKeyRef.current[setupKeyAtSend] = pending
     const handoffAtSend = agyHandoffKey
-    const setupKeyAtSend = agyKey
     const previousSnapshot = agySnapshotKey === handoffAtSend ? agySnapshot : null
     setAgySending(true)
     setAgySendError('')
     setAgySendNotice('')
-    setAgyUncertain(null)
     try {
       await sendStrategyHandoffPrompt(handoffAtSend, text, key)
-      pendingSendRef.current = null
+      delete pendingByKeyRef.current[setupKeyAtSend]
+      saveSetup(setupKeyAtSend, { draft: '' })
+      clearUncertain(setupKeyAtSend)
       if (agyKeyRef.current === setupKeyAtSend) {
-        setAgyUncertain(null)
         setAgyDraft('')
         setAgySendNotice('Prompt sent.')
-        saveSetup(setupKeyAtSend, { draft: '' })
         setAgyRefreshTick((value) => value + 1)
       }
     } catch (err: unknown) {
       const failure = strategyErrorMessage(err, 'Could not send the prompt.')
+      let reconciled: StrategyHandoffSnapshot | null = null
+      let delivered = false
       try {
-        const next = await getStrategyHandoffSnapshot(handoffAtSend)
-        const delivered =
-          countUserText(next, text) > countUserText(previousSnapshot, text) ||
-          (previousSnapshot !== null &&
-            ((next.updated_at !== '' && next.updated_at !== previousSnapshot.updated_at) ||
-              next.messages.length > previousSnapshot.messages.length))
+        reconciled = await getStrategyHandoffSnapshot(handoffAtSend)
+        delivered = countUserText(reconciled, text) > countUserText(previousSnapshot, text)
+      } catch {
+        delivered = false
+      }
+      if (delivered && reconciled) {
+        delete pendingByKeyRef.current[setupKeyAtSend]
+        saveSetup(setupKeyAtSend, { draft: '' })
+        clearUncertain(setupKeyAtSend)
         if (agyKeyRef.current === setupKeyAtSend) {
-          setAgySnapshot(next)
+          setAgySnapshot(reconciled)
           setAgySnapshotKey(handoffAtSend)
           setAgyError('')
           setAgyLoading(false)
-          if (delivered) {
-            pendingSendRef.current = null
-            setAgyUncertain(null)
-            setAgyDraft('')
-            saveSetup(setupKeyAtSend, { draft: '' })
-            setAgySendNotice('Prompt delivered.')
-          } else {
-            setAgyUncertain(pending)
-            setAgySendError(failure)
-          }
+          setAgyDraft('')
+          setAgySendNotice('Prompt delivered.')
         }
-      } catch {
+      } else {
+        setUncertainByKey((prev) => ({ ...prev, [setupKeyAtSend]: pending }))
         if (agyKeyRef.current === setupKeyAtSend) {
-          setAgyUncertain(pending)
           setAgySendError(failure)
+          setAgySendNotice('')
         }
       }
     } finally {
@@ -912,7 +932,7 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
       </header>
       {agyHasFallback ? (
         <div data-testid="strategy-agy-fallback" className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-3 text-xs">
-          {agySetup?.session_handle ? (
+          {agySetup && agyOriginalHandle ? (
             <>
               <p className="font-medium text-foreground">This conversation can only be opened in {agyLabel}.</p>
               {agySetup.reason ? <p className="text-[11px] text-muted-foreground">{agySetup.reason}</p> : null}
@@ -1344,9 +1364,11 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
           }
         >
           <StrategyCompanionRail
-            key={`${agyKey || 'none'}:${railTab}`}
+            key={agyKey || 'none'}
             overview={overview}
             initialTab={railTab}
+            activeTab={railTab}
+            onTabChange={handleRailTabChange}
             collapsed={narrow ? narrowPane !== 'shared' : railCollapsed}
             onCollapsedChange={handleRailCollapsedChange}
             onOpenTopic={(nextTopicId) =>

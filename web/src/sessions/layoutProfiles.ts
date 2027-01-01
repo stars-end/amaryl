@@ -348,7 +348,7 @@ export function withWorkspaceProfile(
 //
 //   amaryl.strategy.setups.v1 = { version: 1, setups: { [key]: StrategySetupRecord } }
 //
-// The destination reference is an opaque handle (`sh1_…`/`hk1_…`) or the private
+// The destination reference is an opaque handle (`sh1_…`/`hk1_…`/`agh1_…`) or the private
 // `project:client` token when no conversation is linked yet. Malformed keys and
 // values are dropped, never thrown.
 
@@ -382,10 +382,10 @@ export interface StrategySetupsDoc {
 
 const STRATEGY_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/
 const STRATEGY_CLIENT_RE = /^(opencode|agy)$/
-const STRATEGY_DEST_HANDLE_RE = /^(?:sh1|hk1)_[0-9a-f]{32}$/
+const STRATEGY_DEST_HANDLE_RE = /^(?:sh1|hk1|agh1)_[0-9a-f]{32}$/
 const STRATEGY_DEST_TOKEN_RE = /^[a-z0-9][a-z0-9-]{0,63}:(?:opencode|agy)$/
 const STRATEGY_SETUP_KEY_RE =
-  /^[a-z0-9][a-z0-9-]{0,63}:(?:opencode|agy):(?:(?:sh1|hk1)_[0-9a-f]{32}|[a-z0-9][a-z0-9-]{0,63}:(?:opencode|agy))$/
+  /^[a-z0-9][a-z0-9-]{0,63}:(?:opencode|agy):(?:(?:sh1|hk1|agh1)_[0-9a-f]{32}|[a-z0-9][a-z0-9-]{0,63}:(?:opencode|agy))$/
 const STRATEGY_FIELD_TOKEN_RE = /^[a-z][a-z0-9-]{0,31}$/
 const STRATEGY_MAX_DRAFT_CHARS = 20000
 const STRATEGY_MAX_MAP_KEYS = 24
