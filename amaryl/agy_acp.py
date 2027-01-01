@@ -1017,18 +1017,25 @@ class AgySessionRecord:
         self,
         *,
         limit: int | None = DEFAULT_SNAPSHOT_TAIL_MESSAGES,
+        before: int | None = None,
         queue_depth: int = 0,
         carry_over: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         total = len(self.messages)
-        if limit is None or limit <= 0:
-            window_offset = 0
+        if before is not None:
+            end = max(0, min(int(before), total))
+            start = 0 if limit is None or limit <= 0 else max(0, end - int(limit))
         else:
-            window_offset = max(0, total - int(limit))
+            end = total
+            if limit is None or limit <= 0:
+                start = 0
+            else:
+                start = max(0, total - int(limit))
+        window_offset = start
         recent_cutoff = max(0, total - TOOL_FULL_DIFF_RECENT_TURNS)
         serialized = [
             _compact_message(m, keep_full_diffs=(window_offset + i >= recent_cutoff))
-            for i, m in enumerate(self.messages[window_offset:])
+            for i, m in enumerate(self.messages[start:end])
         ]
         return {
             "target_name": self.target_name,
@@ -1049,6 +1056,7 @@ class AgySessionRecord:
             "messages": serialized,
             "total_messages": total,
             "window_offset": window_offset,
+            "end_offset": end,
             "has_more": window_offset > 0,
             "queue_depth": int(queue_depth),
             "config_options": list(self.config_options),
@@ -2113,9 +2121,11 @@ class AgyAcpManager:
         rec: AgySessionRecord,
         *,
         limit: int | None = DEFAULT_SNAPSHOT_TAIL_MESSAGES,
+        before: int | None = None,
     ) -> dict[str, Any]:
         return rec.to_snapshot(
             limit=limit,
+            before=before,
             queue_depth=self._queue.count_pending(rec.target_name),
             carry_over=self._carryover_preview(rec, include_messages=True),
         )
@@ -3605,6 +3615,8 @@ class AgyAcpManager:
         handoff: dict[str, Any],
         label: str = "",
         title: str = "",
+        limit: int | None = DEFAULT_SNAPSHOT_TAIL_MESSAGES,
+        before: int | None = None,
     ) -> dict[str, Any]:
         """Register an imported Strategy handoff target and load it fail-closed.
 
@@ -3677,7 +3689,7 @@ class AgyAcpManager:
         if staged.session_id:
             self._by_sid[staged.session_id] = clean_target
         await self._save_persisted_async()
-        return self._snapshot_for(staged)
+        return self._snapshot_for(staged, limit=limit, before=before)
 
     async def create_session(
         self,

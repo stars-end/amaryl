@@ -514,6 +514,7 @@ export interface StrategyOriginal {
   eligible: boolean
   reason: string
   created_at: string
+  updated_at: string
 }
 
 export interface StrategyOriginalList {
@@ -525,6 +526,12 @@ export interface StrategyOriginalList {
   message: string
 }
 
+export interface StrategyHandoffMessage {
+  id: string
+  role: string
+  text: string
+}
+
 export interface StrategyHandoffSnapshot {
   ok: boolean
   kind: string
@@ -534,7 +541,10 @@ export interface StrategyHandoffSnapshot {
   reason: string
   state: string
   title: string
-  messages: Array<{ id: string; role: string; text: string }>
+  messages: StrategyHandoffMessage[]
+  total_messages: number
+  window_offset: number
+  has_more: boolean
   responding_client: string
   responding_model: string
   imported: boolean
@@ -544,6 +554,8 @@ export interface StrategyHandoffSnapshot {
   no_sync_notice: string
   updated_at: string
 }
+
+const STRATEGY_SOURCE_PREFIX = '[source: strategy]\n'
 
 export interface StrategyWorkspaceSupport {
   checked: boolean
@@ -617,18 +629,28 @@ function parseStrategyOriginal(raw: unknown): StrategyOriginal | null {
     eligible: raw.eligible !== false,
     reason: wsString(raw.reason),
     created_at: wsString(raw.created_at),
+    updated_at: wsString(raw.updated_at),
   }
 }
 
-function parseStrategyHandoffSnapshot(raw: Record<string, unknown>): StrategyHandoffSnapshot {
-  const messages: Array<{ id: string; role: string; text: string }> = []
+function finiteNumber(raw: unknown): number | null {
+  return typeof raw === 'number' && Number.isFinite(raw) ? raw : null
+}
+
+export function parseStrategyHandoffSnapshot(raw: Record<string, unknown>): StrategyHandoffSnapshot {
+  const messages: StrategyHandoffMessage[] = []
   if (Array.isArray(raw.messages)) {
     for (const entry of raw.messages) {
       if (!isPlainRecord(entry)) continue
+      const role = wsString(entry.role) || 'assistant'
+      let text = wsString(entry.text)
+      if (role.trim().toLowerCase() === 'user' && text.startsWith(STRATEGY_SOURCE_PREFIX)) {
+        text = text.slice(STRATEGY_SOURCE_PREFIX.length).replace(/^\n+/, '')
+      }
       messages.push({
         id: wsString(entry.id) || `m${messages.length + 1}`,
-        role: wsString(entry.role) || 'assistant',
-        text: wsString(entry.text),
+        role,
+        text,
       })
     }
   }
@@ -642,6 +664,9 @@ function parseStrategyHandoffSnapshot(raw: Record<string, unknown>): StrategyHan
     state: wsString(raw.state),
     title: wsString(raw.title),
     messages,
+    total_messages: finiteNumber(raw.total_messages) ?? 0,
+    window_offset: finiteNumber(raw.window_offset) ?? 0,
+    has_more: raw.has_more === true,
     responding_client: wsString(raw.responding_client),
     responding_model: wsString(raw.responding_model),
     imported: raw.imported === true,
@@ -650,6 +675,72 @@ function parseStrategyHandoffSnapshot(raw: Record<string, unknown>): StrategyHan
     omissions: wsStringList(raw.omissions),
     no_sync_notice: wsString(raw.no_sync_notice),
     updated_at: wsString(raw.updated_at),
+  }
+}
+
+/** Render coverage disclosure entries, showing unknown values honestly instead of hiding them. */
+export function coverageSummary(coverage: Record<string, unknown>): string[] {
+  const parts: string[] = []
+  for (const [key, value] of Object.entries(coverage)) {
+    if (value === null || value === undefined) parts.push(`${key}: unknown`)
+    else if (typeof value === 'string' && value.trim()) parts.push(`${key}: ${value.trim()}`)
+    else if (typeof value === 'number' || typeof value === 'boolean') parts.push(`${key}: ${String(value)}`)
+    else if (Array.isArray(value)) {
+      const items = value.filter((item): item is string => typeof item === 'string' && item.trim() !== '')
+      if (items.length) parts.push(`${key}: ${items.join(', ')}`)
+    }
+  }
+  return parts
+}
+
+/** Compact timestamp for same-title original conversation pickers. */
+export function formatStrategyTimestamp(value: string): string {
+  const raw = (value || '').trim()
+  if (!raw) return ''
+  const match = raw.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/)
+  return match ? `${match[1]} ${match[2]}` : raw
+}
+
+function messageAbsoluteIndex(id: string): number | null {
+  const match = /^m(\d+)$/.exec(id)
+  if (!match) return null
+  const value = Number(match[1])
+  return Number.isFinite(value) && value > 0 ? value : null
+}
+
+/**
+ * Merge a fresh snapshot window with already-loaded earlier pages by stable message id.
+ * Earlier pages are preserved while the tail stays in sync with live updates.
+ */
+export function mergeAgySnapshot(
+  prev: StrategyHandoffSnapshot | null,
+  next: StrategyHandoffSnapshot,
+): StrategyHandoffSnapshot {
+  if (!prev || prev.handoff_key !== next.handoff_key) return next
+  const byId = new Map<string, StrategyHandoffMessage>()
+  for (const message of prev.messages) byId.set(message.id, message)
+  for (const message of next.messages) byId.set(message.id, message)
+  const merged = Array.from(byId.values()).sort((a, b) => {
+    const ai = messageAbsoluteIndex(a.id)
+    const bi = messageAbsoluteIndex(b.id)
+    if (ai != null && bi != null && ai !== bi) return ai - bi
+    return 0
+  })
+  if (!merged.length) return next
+  let earliest = Number.POSITIVE_INFINITY
+  for (const message of merged) {
+    const idx = messageAbsoluteIndex(message.id)
+    if (idx != null && idx - 1 < earliest) earliest = idx - 1
+  }
+  if (!Number.isFinite(earliest)) earliest = Math.min(prev.window_offset, next.window_offset)
+  const windowOffset = Math.max(0, earliest)
+  const hasMore = windowOffset > 0 || (next.has_more && windowOffset === next.window_offset)
+  return {
+    ...next,
+    messages: merged,
+    total_messages: Math.max(next.total_messages, prev.total_messages, merged.length),
+    window_offset: windowOffset,
+    has_more: hasMore,
   }
 }
 
@@ -1122,9 +1213,36 @@ export async function confirmStrategyShare(
   )
 }
 
-export async function getStrategyHandoffSnapshot(handoffKey: string): Promise<StrategyHandoffSnapshot> {
+export interface StrategyHandoffSnapshotOptions {
+  limit?: number
+  before?: number
+}
+
+export function strategyHandoffSnapshotUrl(
+  handoffKey: string,
+  opts: StrategyHandoffSnapshotOptions = {},
+): string {
+  const base = `/api/strategy/handoffs/${encodeURIComponent(handoffKey)}/snapshot`
+  const query: string[] = []
+  if (typeof opts.limit === 'number' && Number.isFinite(opts.limit)) {
+    query.push(`limit=${Math.trunc(opts.limit)}`)
+  }
+  if (typeof opts.before === 'number' && Number.isFinite(opts.before)) {
+    query.push(`before=${Math.max(0, Math.trunc(opts.before))}`)
+  }
+  return query.length ? `${base}?${query.join('&')}` : base
+}
+
+export function strategyHandoffEventsUrl(handoffKey: string): string {
+  return `/api/strategy/handoffs/${encodeURIComponent(handoffKey)}/events`
+}
+
+export async function getStrategyHandoffSnapshot(
+  handoffKey: string,
+  opts: StrategyHandoffSnapshotOptions = {},
+): Promise<StrategyHandoffSnapshot> {
   const raw = await strategyRead<Record<string, unknown>>(
-    `/api/strategy/handoffs/${encodeURIComponent(handoffKey)}/snapshot`,
+    strategyHandoffSnapshotUrl(handoffKey, opts),
     'Failed to load the Antigravity conversation',
   )
   return parseStrategyHandoffSnapshot(raw)

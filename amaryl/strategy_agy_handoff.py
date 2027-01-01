@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from .agy_acp import (
+    DEFAULT_SNAPSHOT_TAIL_MESSAGES,
     SESSION_ID_RE,
     AgyAcpManager,
     StrategyHandoffConflictError,
@@ -252,7 +253,25 @@ def _validate_source_thread(source_thread: Any) -> dict[str, Any]:
     return source_thread
 
 
-def _history_coverage(messages: list[Any]) -> dict[str, Any]:
+def _source_messages_known(source_thread: Mapping[str, Any]) -> bool:
+    """Pre-load discovery rows carry an empty message list that is unknown, not zero."""
+    if source_thread.get("messages_known") is False:
+        return False
+    if source_thread.get("messages_loaded") is False:
+        return False
+    return True
+
+
+def _history_coverage(messages: list[Any], *, known: bool = True) -> dict[str, Any]:
+    if not known:
+        return {
+            "total_messages": None,
+            "covered_messages": None,
+            "omitted_messages": None,
+            "complete": None,
+            "omissions": [],
+            "omitted_fields": [],
+        }
     covered: list[dict[str, Any]] = []
     omissions: list[dict[str, Any]] = []
     omitted_fields: set[str] = set()
@@ -300,7 +319,7 @@ def build_handoff_preview(
         source_thread_id=thread_id,
     )
     messages = list(thread.get("messages") or [])
-    coverage = _history_coverage(messages)
+    coverage = _history_coverage(messages, known=_source_messages_known(thread))
     target = str(destination_target or "").strip() or f"strategy-{key[-8:]}:agy"
     return {
         "handoff_key": key,
@@ -331,6 +350,24 @@ def build_handoff_preview(
             "instruction": NATIVE_TRANSFER_INSTRUCTION,
         },
     }
+
+
+_PERSIST_FORBIDDEN_KEYS = frozenset(
+    {"snapshot", "preview", "messages", "last_preview", "transcript", "raw_messages", "carry_over"}
+)
+
+
+def _metadata_only_record(value: Any) -> Any:
+    """Strip transcript-bearing fields so the registry never duplicates private history."""
+    if isinstance(value, Mapping):
+        return {
+            str(key): _metadata_only_record(item)
+            for key, item in value.items()
+            if str(key) not in _PERSIST_FORBIDDEN_KEYS
+        }
+    if isinstance(value, (list, tuple)):
+        return [_metadata_only_record(item) for item in value]
+    return value
 
 
 @dataclass
@@ -371,6 +408,7 @@ class StrategyHandoffStore:
         existing = data["handoffs"].get(handoff_key)
         merged = dict(existing) if isinstance(existing, dict) else {}
         merged.update(record)
+        merged = _metadata_only_record(merged)
         merged["handoff_key"] = handoff_key
         merged["updated_at"] = stamp_now()
         data["handoffs"][handoff_key] = merged
@@ -490,7 +528,6 @@ class StrategyAgyHandoff:
                 "native_session_id": native_session_id,
                 "error": error,
                 "fallback": fallback,
-                "preview": preview,
                 "handoff": handoff,
             },
         )
@@ -609,7 +646,8 @@ class StrategyAgyHandoff:
                     handoff.get("native_session_id") or existing.get("native_session_id") or rec.session_id
                 ),
                 "handoff": handoff,
-                "snapshot": snapshot,
+                "responding_client": str(handoff.get("responding_client") or ""),
+                "responding_model": str(handoff.get("responding_model") or ""),
                 "error": "",
                 "fallback": {},
             },
@@ -778,8 +816,9 @@ class StrategyAgyHandoff:
                 "target_name": target,
                 "session_id": clean_native_sid,
                 "native_session_id": clean_native_sid,
-                "preview": preview,
                 "handoff": handoff,
+                "responding_client": str(handoff.get("responding_client") or ""),
+                "responding_model": str(handoff.get("responding_model") or ""),
                 "error": "",
                 "fallback": {},
             },
@@ -804,12 +843,12 @@ class StrategyAgyHandoff:
                     "native_session_id": clean_native_sid,
                     "error": str(exc),
                     "fallback": fallback,
-                    "preview": preview,
                     "handoff": handoff,
                 },
             )
             raise StrategyHandoffLoadError(str(exc), fallback=fallback) from exc
 
+        saved_handoff = dict(snapshot.get("handoff") or handoff)
         updated = self.store.upsert(
             handoff_key,
             {
@@ -817,9 +856,9 @@ class StrategyAgyHandoff:
                 "target_name": target,
                 "session_id": snapshot.get("session_id") or clean_native_sid,
                 "native_session_id": clean_native_sid,
-                "preview": preview,
-                "handoff": dict(snapshot.get("handoff") or handoff),
-                "snapshot": snapshot,
+                "handoff": saved_handoff,
+                "responding_client": str(saved_handoff.get("responding_client") or ""),
+                "responding_model": str(saved_handoff.get("responding_model") or ""),
                 "error": "",
                 "fallback": {},
             },
@@ -859,7 +898,13 @@ class StrategyAgyHandoff:
             self._persist_live_snapshot(handoff_key, record, rec, snapshot)
         return res
 
-    def snapshot(self, handoff_key: str) -> dict[str, Any]:
+    def snapshot(
+        self,
+        handoff_key: str,
+        *,
+        limit: int | None = DEFAULT_SNAPSHOT_TAIL_MESSAGES,
+        before: int | None = None,
+    ) -> dict[str, Any]:
         record = self.store.get(handoff_key)
         if record is None:
             raise KeyError(f"Unknown strategy handoff: {handoff_key}")
@@ -867,7 +912,7 @@ class StrategyAgyHandoff:
         rec = self.manager._sessions.get(target)
         if rec is None:
             return {}
-        return self.manager._snapshot_for(rec)
+        return self.manager._snapshot_for(rec, limit=limit, before=before)
 
     def _snapshot_lock(self, handoff_key: str) -> asyncio.Lock:
         locks = getattr(self, "_snapshot_locks", None)
@@ -894,6 +939,8 @@ class StrategyAgyHandoff:
         rec: Any,
         snapshot: dict[str, Any],
     ) -> None:
+        # ADR 0002: only minimal reattachment metadata is persisted here. Message history is
+        # always served live from the native ACP session, never from a registry snapshot.
         handoff = dict(rec.handoff or record.get("handoff") or {})
         self.store.upsert(
             handoff_key,
@@ -907,13 +954,20 @@ class StrategyAgyHandoff:
                     or rec.session_id
                 ),
                 "handoff": handoff,
-                "snapshot": snapshot,
+                "responding_client": str(handoff.get("responding_client") or ""),
+                "responding_model": str(handoff.get("responding_model") or ""),
                 "error": "",
                 "fallback": {},
             },
         )
 
-    async def ensure_snapshot(self, handoff_key: str) -> dict[str, Any]:
+    async def ensure_snapshot(
+        self,
+        handoff_key: str,
+        *,
+        limit: int | None = DEFAULT_SNAPSHOT_TAIL_MESSAGES,
+        before: int | None = None,
+    ) -> dict[str, Any]:
         """Return a live snapshot, re-attaching an imported handoff after restart."""
         key = str(handoff_key or "").strip()
         lock = self._snapshot_lock(key)
@@ -944,14 +998,11 @@ class StrategyAgyHandoff:
                             },
                         )
                         raise StrategyHandoffLoadError(str(exc), fallback=fallback) from exc
-                snapshot = self.manager._snapshot_for(rec)
+                snapshot = self.manager._snapshot_for(rec, limit=limit, before=before)
                 if record.get("status") == "imported":
                     self._persist_live_snapshot(key, record, rec, snapshot)
                 return snapshot
             if record.get("status") != "imported":
-                persisted = record.get("snapshot")
-                if isinstance(persisted, Mapping) and persisted:
-                    return dict(persisted)
                 return {}
             stored_handoff = self._handoff_for_reattach(target, key, record)
             source_thread_id = self._source_thread_id(record, stored_handoff)
@@ -1002,6 +1053,8 @@ class StrategyAgyHandoff:
                     handoff=stored_handoff,
                     label=_handoff_label(title),
                     title=title,
+                    limit=limit,
+                    before=before,
                 )
             except StrategyHandoffLoadError as exc:
                 fallback = _handoff_fallback(str(exc), source_thread_id=source_thread_id)
@@ -1038,7 +1091,7 @@ class StrategyAgyHandoff:
                     },
                 )
                 raise StrategyHandoffLoadError(error, fallback=fallback)
-            snapshot = self.manager._snapshot_for(rec)
+            snapshot = self.manager._snapshot_for(rec, limit=limit, before=before)
             handoff = dict(rec.handoff or stored_handoff)
             self.store.upsert(
                 key,
@@ -1052,7 +1105,8 @@ class StrategyAgyHandoff:
                         or rec.session_id
                     ),
                     "handoff": handoff,
-                    "snapshot": snapshot,
+                    "responding_client": str(handoff.get("responding_client") or ""),
+                    "responding_model": str(handoff.get("responding_model") or ""),
                     "error": "",
                     "fallback": {},
                 },

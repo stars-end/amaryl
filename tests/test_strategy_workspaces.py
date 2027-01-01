@@ -36,6 +36,7 @@ from amaryl.strategy_handles import (
 )
 from amaryl.web.security import CallerIdentity, payload_sha256
 from amaryl.web.server import create_app
+from amaryl.strategy_agy_handoff import build_handoff_preview
 from amaryl.web.strategy_workspaces import (
     StrategyWorkspaceError,
     StrategyWorkspaceForbidden,
@@ -44,6 +45,7 @@ from amaryl.web.strategy_workspaces import (
     StrategyWorkspaceStaleRevision,
     StrategyWorkspaceUnavailable,
     WorkspaceStore,
+    discover_agy_originals,
     discover_desktop_cli_originals,
     discover_opencode_sessions,
 )
@@ -1811,6 +1813,7 @@ class _FakeAgyHandoff:
         self.turns: list[tuple[str, str, str]] = []
         self.snapshots: dict[str, dict[str, Any]] = {}
         self.ensure_snapshot_calls: list[str] = []
+        self.ensure_snapshot_pages: list[dict[str, Any]] = []
 
     def preview(
         self,
@@ -1874,14 +1877,30 @@ class _FakeAgyHandoff:
         )
         return {"ok": True, "imported": True}
 
-    def snapshot(self, handoff_key: str) -> dict[str, Any]:
+    def snapshot(
+        self, handoff_key: str, *, limit: int = 30, before: int | None = None
+    ) -> dict[str, Any]:
         if handoff_key not in self.snapshots:
             raise KeyError(handoff_key)
-        return dict(self.snapshots[handoff_key])
+        snap = dict(self.snapshots[handoff_key])
+        messages = snap.get("messages")
+        if isinstance(messages, list):
+            total = len(messages)
+            end = total if before is None else max(0, min(int(before), total))
+            start = 0 if limit is None or limit <= 0 else max(0, end - int(limit))
+            snap["messages"] = messages[start:end]
+            snap["total_messages"] = total
+            snap["window_offset"] = start
+            snap["end_offset"] = end
+            snap["has_more"] = start > 0
+        return snap
 
-    async def ensure_snapshot(self, handoff_key: str) -> dict[str, Any]:
+    async def ensure_snapshot(
+        self, handoff_key: str, *, limit: int = 30, before: int | None = None
+    ) -> dict[str, Any]:
         self.ensure_snapshot_calls.append(handoff_key)
-        return self.snapshot(handoff_key)
+        self.ensure_snapshot_pages.append({"limit": limit, "before": before})
+        return self.snapshot(handoff_key, limit=limit, before=before)
 
     async def send_turn(
         self, handoff_key: str, text: str, *, idempotency_key: str = ""
@@ -3338,6 +3357,440 @@ def test_strategy_agy_snapshot_route_rehydrates_after_cold_restart(
         assert len([c for c in calls if c["method"] == "session/load"]) == loads_before + 1
         record2 = handoff2.store.get(key)
         assert record2 is not None and record2["status"] == "imported"
-        assert record2["snapshot"]["messages"]
+        assert "snapshot" not in record2
+        assert "preview" not in record2
+        assert "messages" not in record2
+        registry_text = handoff2.scope.handoff_registry_file.read_text(encoding="utf-8")
+        assert "Prior strategy prompt" not in registry_text
+        assert "Strategy reply:" not in registry_text
+        assert "Private strategy follow-up" not in registry_text
         assert record2["native_session_id"] == main_sid
 
+
+
+class _FakeAgyEventManager:
+    """Minimal AgyAcpManager broadcast surface for SSE route tests."""
+
+    def __init__(self) -> None:
+        self.queues: dict[str, list[asyncio.Queue[Any]]] = {}
+        self.unsubscribed: list[tuple[str, Any]] = []
+        self.end_immediately = False
+
+    def subscribe(self, target_name: str) -> asyncio.Queue[Any]:
+        queue: asyncio.Queue[Any] = asyncio.Queue()
+        if self.end_immediately:
+            queue.put_nowait(None)
+        self.queues.setdefault(target_name, []).append(queue)
+        return queue
+
+    def unsubscribe(self, target_name: str, queue: Any) -> None:
+        self.unsubscribed.append((target_name, queue))
+        bucket = self.queues.get(target_name)
+        if bucket and queue in bucket:
+            bucket.remove(queue)
+
+
+class _FakeAgyStore:
+    def __init__(self, target_name: str) -> None:
+        self.target_name = target_name
+
+    def get(self, handoff_key: str) -> dict[str, Any]:
+        return {"handoff_key": handoff_key, "target_name": self.target_name}
+
+
+def _register_and_confirm_agy_handoff(
+    service: Any,
+    fake: _FakeAgyHandoff,
+    *,
+    thread: dict[str, Any],
+    title: str,
+) -> str:
+    registered = service.register_original(
+        client="agy",
+        app="antigravity-app",
+        title=title,
+        host="demo-host",
+        project="domain-alpha",
+        source_thread=thread,
+    )
+    preview = service.preview_import(
+        registered["original"]["handle"],
+        project="domain-alpha",
+        client="agy",
+        principal="demo",
+    )
+    key = preview["handoff_key"]
+    assert key == fake.handoff_key
+    service.confirm_import(key, principal="demo")
+    return key
+
+
+def test_strategy_agy_snapshot_route_pages_history_and_strips_source_prefix(tmp_path: Path) -> None:
+    app, client = _strategy_client(tmp_path)
+    service = app.state.strategy_workspace
+    fake = _FakeAgyHandoff(handoff_key="hk1_" + "d" * 32)
+    service._agy_handoff = fake
+    service._agy_factory = None
+    thread = {
+        "thread_id": "thread-long-route-001",
+        "title": "Long route history",
+        "messages": [
+            {"role": "user", "text": "Route question"},
+            {"role": "assistant", "text": "Route reply"},
+        ],
+    }
+    key = _register_and_confirm_agy_handoff(
+        service, fake, thread=thread, title="Long route history"
+    )
+    messages = [
+        {
+            "role": "user" if index % 2 == 0 else "assistant",
+            "text": (
+                f"[source: strategy]\nHistory message {index + 1:02d}"
+                if index % 2 == 0
+                else f"History message {index + 1:02d}"
+            ),
+        }
+        for index in range(40)
+    ]
+    fake.snapshots[key] = {
+        "handoff": {
+            "responding_client": "antigravity-cli",
+            "responding_model": "model-demo",
+        },
+        "messages": messages,
+        "title": "Long route history",
+        "state": "idle",
+        "updated_at": "2026-12-31T12:00:00Z",
+    }
+    resp = client.get(f"/api/strategy/handoffs/{key}/snapshot")
+    assert resp.status_code == 200, resp.text
+    assert fake.ensure_snapshot_pages[-1] == {"limit": 30, "before": None}
+    body = resp.json()
+    assert body["total_messages"] == 40
+    assert body["window_offset"] == 10
+    assert body["has_more"] is True
+    assert [m["id"] for m in body["messages"]] == [f"m{i}" for i in range(11, 41)]
+    assert [m["text"] for m in body["messages"]] == [
+        f"History message {i:02d}" for i in range(11, 41)
+    ]
+    assert "source: strategy" not in resp.text
+
+    first = client.get(
+        f"/api/strategy/handoffs/{key}/snapshot", params={"limit": 10, "before": 10}
+    )
+    assert first.status_code == 200, first.text
+    assert fake.ensure_snapshot_pages[-1] == {"limit": 10, "before": 10}
+    first_body = first.json()
+    assert first_body["total_messages"] == 40
+    assert first_body["window_offset"] == 0
+    assert first_body["has_more"] is False
+    assert [m["id"] for m in first_body["messages"]] == [f"m{i}" for i in range(1, 11)]
+    assert [m["text"] for m in first_body["messages"]] == [
+        f"History message {i:02d}" for i in range(1, 11)
+    ]
+    assert "source: strategy" not in first.text
+
+    for params in ({"limit": 0}, {"limit": 501}, {"before": -1}):
+        bad = client.get(f"/api/strategy/handoffs/{key}/snapshot", params=params)
+        assert bad.status_code == 422, (params, bad.text)
+
+
+def test_strategy_agy_original_timestamps_and_unknown_coverage_until_live_load(
+    tmp_path: Path,
+) -> None:
+    app, client = _strategy_client(tmp_path)
+    service = app.state.strategy_workspace
+    rows = [
+        {
+            "sessionId": "native-same-001",
+            "title": "Same title",
+            "cwd": "/work/strategy/alpha",
+            "updatedAt": "2026-12-31T09:30:00Z",
+        },
+        {
+            "sessionId": "native-same-002",
+            "title": "Same title",
+            "cwd": "/work/strategy/alpha",
+            "updatedAt": "2026-12-30T08:15:00Z",
+        },
+    ]
+    discovered = discover_agy_originals(rows)
+    assert [row["updated_at"] for row in discovered] == [
+        "2026-12-31T09:30:00Z",
+        "2026-12-30T08:15:00Z",
+    ]
+    for row in discovered:
+        assert row["source_thread"]["messages"] == []
+        assert row["source_thread"]["messages_known"] is False
+
+    class _RealPreviewAgy(_FakeAgyHandoff):
+        def preview(
+            self,
+            thread: Any,
+            *,
+            source_host: str = "",
+            source_app: str = "",
+            destination_target: str = "",
+        ) -> dict[str, Any]:
+            self.previews.append(
+                {
+                    "source_host": source_host,
+                    "source_app": source_app,
+                    "destination_target": destination_target,
+                }
+            )
+            return build_handoff_preview(
+                dict(thread),
+                source_host=source_host or "native",
+                source_app=source_app or "Antigravity App",
+            )
+
+    fake = _RealPreviewAgy(handoff_key="hk1_" + "f" * 32)
+    service._agy_handoff = fake
+    service._agy_factory = None
+    service._discovery = lambda **_kwargs: discovered
+    scanned = service.scan_originals(client="agy", project="domain-alpha")
+    originals = scanned["originals"]
+    assert len(originals) == 2
+    expected_timestamps = ["2026-12-30T08:15:00Z", "2026-12-31T09:30:00Z"]
+    assert sorted(row["updated_at"] for row in originals) == expected_timestamps
+    listed = client.get(
+        "/api/strategy/workspaces/originals",
+        params={"client": "agy", "project": "domain-alpha"},
+    )
+    assert listed.status_code == 200, listed.text
+    listed_originals = listed.json()["originals"]
+    assert len(listed_originals) == 2
+    assert sorted(row["updated_at"] for row in listed_originals) == expected_timestamps
+
+    handle = originals[0]["handle"]
+    preview = service.preview_import(
+        handle, project="domain-alpha", client="agy", principal="demo"
+    )
+    coverage = preview["coverage"]
+    assert coverage["total_messages"] is None
+    assert coverage["covered_messages"] is None
+    assert coverage["omitted_messages"] is None
+    assert coverage["complete"] is None
+    assert coverage["total_messages"] != 0
+    key = preview["handoff_key"]
+    confirmed = service.confirm_import(key, principal="demo")
+    assert confirmed["mode"] == "handoff_complete"
+    assert confirmed["coverage"]["total_messages"] is None
+
+    messages = [
+        {
+            "role": "user" if index % 2 == 0 else "assistant",
+            "text": f"Live message {index + 1:02d}",
+        }
+        for index in range(40)
+    ]
+    fake.snapshots[key] = {
+        "handoff": {
+            "responding_client": "antigravity-cli",
+            "responding_model": "model-demo",
+        },
+        "messages": messages,
+        "title": "Same title",
+        "state": "idle",
+        "updated_at": "2026-12-31T10:00:00Z",
+    }
+    snap = client.get(f"/api/strategy/handoffs/{key}/snapshot")
+    assert snap.status_code == 200, snap.text
+    body = snap.json()
+    assert body["total_messages"] == 40
+    assert body["window_offset"] == 10
+    assert body["has_more"] is True
+    assert len(body["messages"]) == 30
+    assert body["coverage"]["total_messages"] == 40
+    assert body["coverage"]["covered_messages"] == 40
+    assert body["coverage"]["omitted_messages"] == 0
+    assert body["coverage"]["complete"] is True
+
+
+def test_strategy_agy_events_streams_snapshot_and_sanitized_updates(tmp_path: Path) -> None:
+    app, client = _strategy_client(tmp_path)
+    service = app.state.strategy_workspace
+    fake = _FakeAgyHandoff(handoff_key="hk1_" + "e" * 32)
+    target = "strategy-events:agy"
+    fake.manager = _FakeAgyEventManager()
+    fake.store = _FakeAgyStore(target)
+    service._agy_handoff = fake
+    service._agy_factory = None
+    thread = {
+        "thread_id": "thread-events-001",
+        "title": "Events planning",
+        "messages": [
+            {"role": "user", "text": "Event question"},
+            {"role": "assistant", "text": "Event reply"},
+        ],
+    }
+    key = _register_and_confirm_agy_handoff(
+        service, fake, thread=thread, title="Events planning"
+    )
+    fake.snapshots[key] = {
+        "handoff": {
+            "responding_client": "antigravity-cli",
+            "responding_model": "model-demo",
+        },
+        "messages": [
+            {"role": "user", "text": "[source: strategy]\nEvent question"},
+            {"role": "assistant", "text": "Event reply"},
+        ],
+        "title": "Events planning",
+        "state": "idle",
+        "updated_at": "2026-12-31T12:00:00Z",
+    }
+
+    async def _run() -> list[str]:
+        shutdown = asyncio.Event()
+
+        async def _feed() -> None:
+            for _ in range(200):
+                if fake.manager.queues.get(target):
+                    break
+                await asyncio.sleep(0.01)
+            queue = fake.manager.queues[target][0]
+            await queue.put(
+                (
+                    "snapshot",
+                    {
+                        "handoff": {
+                            "responding_client": "antigravity-cli",
+                            "responding_model": "model-demo",
+                        },
+                        "messages": [
+                            {"role": "user", "text": "[source: strategy]\nEvent question"},
+                            {"role": "assistant", "text": "Event reply"},
+                            {"role": "assistant", "text": "Live follow-up"},
+                        ],
+                        "title": "Events planning",
+                        "state": "working",
+                        "updated_at": "2026-12-31T12:00:05Z",
+                    },
+                )
+            )
+            await queue.put(
+                (
+                    "state_update",
+                    {
+                        "state": "working",
+                        "queue_depth": 1,
+                        "target": target,
+                        "cwd": "/home/yourname/private/workspace",
+                        "error": "raw ses_native123 /home/yourname/private/workspace",
+                    },
+                )
+            )
+            await queue.put(("schedules_changed", {"target": target}))
+            await queue.put(None)
+
+        feeder = asyncio.create_task(_feed())
+        frames: list[str] = []
+        async for frame in service.agy_events(key, principal="demo", shutdown_event=shutdown):
+            frames.append(frame)
+        await feeder
+        return frames
+
+    frames = asyncio.run(_run())
+    assert len(frames) == 4
+    assert frames[0].startswith("event: snapshot\ndata: ")
+    initial = json.loads(frames[0].split("data: ", 1)[1])
+    assert initial["available"] is True
+    assert initial["handoff_key"] == key
+    assert initial["state"] == "idle"
+    assert [m["id"] for m in initial["messages"]] == ["m1", "m2"]
+    assert initial["messages"][0]["text"] == "Event question"
+    assert initial["messages"][1]["text"] == "Event reply"
+    assert frames[1].startswith("event: snapshot\ndata: ")
+    live = json.loads(frames[1].split("data: ", 1)[1])
+    assert live["state"] == "working"
+    assert live["total_messages"] == 3
+    assert [m["text"] for m in live["messages"]] == [
+        "Event question",
+        "Event reply",
+        "Live follow-up",
+    ]
+    assert frames[2].startswith("event: update\ndata: ")
+    update = json.loads(frames[2].split("data: ", 1)[1])
+    assert update["kind"] == "state_update"
+    assert update["state"] == "working"
+    assert update["queue_depth"] == 1
+    assert "target" not in update
+    assert "cwd" not in update
+    assert "ses_native123" not in frames[2]
+    assert "/home/yourname/private" not in frames[2]
+    assert "[redacted-session]" in update["error"]
+    assert "[redacted-path]" in update["error"]
+    assert frames[3].startswith("event: update\ndata: ")
+    schedule_update = json.loads(frames[3].split("data: ", 1)[1])
+    assert schedule_update["kind"] == "schedules_changed"
+    assert "target" not in schedule_update
+    combined = "".join(frames)
+    for raw in (target, "ses_native123", "/home/yourname/private", "strategy-events"):
+        assert raw not in combined
+    assert fake.manager.unsubscribed
+    assert fake.manager.unsubscribed[0][0] == target
+
+
+def test_strategy_agy_events_route_streams_snapshot_and_unknown_error_frame(
+    tmp_path: Path,
+) -> None:
+    app, client = _strategy_client(tmp_path)
+    service = app.state.strategy_workspace
+    fake = _FakeAgyHandoff(handoff_key="hk1_" + "a" * 32)
+    target = "strategy-route-events:agy"
+    manager = _FakeAgyEventManager()
+    manager.end_immediately = True
+    fake.manager = manager
+    fake.store = _FakeAgyStore(target)
+    service._agy_handoff = fake
+    service._agy_factory = None
+    thread = {
+        "thread_id": "thread-route-events-001",
+        "title": "Route events",
+        "messages": [
+            {"role": "user", "text": "Route event question"},
+            {"role": "assistant", "text": "Route event reply"},
+        ],
+    }
+    key = _register_and_confirm_agy_handoff(
+        service, fake, thread=thread, title="Route events"
+    )
+    fake.snapshots[key] = {
+        "handoff": {
+            "responding_client": "antigravity-cli",
+            "responding_model": "model-demo",
+        },
+        "messages": [
+            {"role": "user", "text": "[source: strategy]\nRoute event question"},
+            {"role": "assistant", "text": "Route event reply"},
+        ],
+        "title": "Route events",
+        "state": "idle",
+        "updated_at": "2026-12-31T12:00:00Z",
+    }
+    resp = client.get(f"/api/strategy/handoffs/{key}/events")
+    assert resp.status_code == 200
+    assert resp.headers["content-type"].startswith("text/event-stream")
+    assert resp.headers.get("cache-control") == "no-cache"
+    assert resp.headers.get("x-accel-buffering") == "no"
+    assert "event: snapshot" in resp.text
+    assert "source: strategy" not in resp.text
+    for raw in ("native-route-secret", target, "/home/yourname"):
+        assert raw not in resp.text
+    payload = json.loads(resp.text.split("data: ", 1)[1].split("\n\n", 1)[0])
+    assert payload["available"] is True
+    assert payload["handoff_key"] == key
+    assert payload["messages"][0]["text"] == "Route event question"
+    assert payload["messages"][0]["role"] == "user"
+    assert manager.unsubscribed and manager.unsubscribed[0][0] == target
+
+    unknown_key = "hk1_" + "b" * 32
+    denied = client.get(f"/api/strategy/handoffs/{unknown_key}/events")
+    assert denied.status_code == 200
+    assert denied.headers["content-type"].startswith("text/event-stream")
+    assert "event: error" in denied.text
+    assert unknown_key not in denied.text
+    assert "not available" in denied.text.lower()

@@ -1964,12 +1964,34 @@ def create_app(
     @app.get("/api/strategy/handoffs/{handoff_key}/snapshot")
     async def api_strategy_handoff_snapshot(
         handoff_key: str,
+        limit: int = Query(default=30, ge=1, le=500),
+        before: int | None = Query(default=None, ge=0),
         caller: CallerIdentity = Depends(require_caller),
     ) -> JSONResponse:
         return await _strategy_workspace_call(
             strategy_workspace_service.agy_snapshot,
             handoff_key,
             principal=_caller_principal(caller),
+            limit=limit,
+            before=before,
+        )
+
+    @app.get("/api/strategy/handoffs/{handoff_key}/events")
+    async def api_strategy_handoff_events(
+        handoff_key: str,
+        request: Request,
+        caller: CallerIdentity = Depends(require_caller),
+    ) -> Response:
+        gen = strategy_workspace_service.agy_events(
+            handoff_key,
+            principal=_caller_principal(caller),
+            is_disconnected=request.is_disconnected,
+            shutdown_event=shutdown_event,
+        )
+        return StreamingResponse(
+            gen,
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
     _handoff_forbidden_fields = frozenset(

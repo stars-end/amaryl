@@ -28,6 +28,7 @@ from amaryl.strategy_agy_handoff import (
     NATIVE_TRANSFER_INSTRUCTION,
     NO_SYNC_NOTICE,
     StrategyAgyHandoff,
+    StrategyHandoffStore,
     build_handoff_preview,
     handoff_key_for,
     isolated_strategy_config,
@@ -1393,7 +1394,13 @@ def test_ensure_snapshot_rehydrates_after_restart_and_fails_closed(tmp_path: Pat
             assert record["target_name"] == target
             assert record["session_id"] == main_sid
             assert record["native_session_id"] == main_sid
-            assert record["snapshot"]["messages"]
+            # ADR 0002: the registry stores reattachment metadata only, never transcripts.
+            assert "snapshot" not in record
+            assert "preview" not in record
+            assert "messages" not in record
+            raw_registry = restarted.scope.handoff_registry_file.read_text(encoding="utf-8")
+            assert "Prior strategy prompt" not in raw_registry
+            assert "Prior strategy reply" not in raw_registry
             assert record["error"] == ""
             assert record["fallback"] == {}
 
@@ -1430,3 +1437,246 @@ def test_ensure_snapshot_rehydrates_after_restart_and_fails_closed(tmp_path: Pat
 
     asyncio.run(_run())
 
+
+
+def test_handoff_preview_reports_unknown_coverage_for_unloaded_source_thread():
+    thread = {
+        "thread_id": "thread-unknown-001",
+        "title": "Unknown history",
+        "messages": [],
+        "messages_known": False,
+    }
+    preview = build_handoff_preview(
+        thread,
+        source_host="strategy.example.com",
+        source_app="Antigravity App",
+    )
+    history = preview["history"]
+    assert history["total_messages"] is None
+    assert history["covered_messages"] is None
+    assert history["omitted_messages"] is None
+    assert history["complete"] is None
+    assert history["omissions"] == []
+    assert history["omitted_fields"] == []
+    assert history["total_messages"] != 0
+
+
+def test_handoff_store_upsert_strips_transcript_bearing_fields(tmp_path: Path):
+    store = StrategyHandoffStore(tmp_path / "strategy-handoffs.json")
+    key = "hk1_" + "a" * 32
+    record = store.upsert(
+        key,
+        {
+            "status": "imported",
+            "target_name": "strategy-demo:agy",
+            "preview": {"messages": [{"role": "user", "text": "Nested secret preview"}]},
+            "snapshot": {"messages": [{"role": "assistant", "text": "Nested secret snapshot"}]},
+            "messages": [{"role": "user", "text": "Top secret messages"}],
+            "last_preview": "Last preview secret",
+            "transcript": "Transcript secret",
+            "raw_messages": [{"text": "Raw secret"}],
+            "carry_over": {"messages": [{"text": "Carry over secret"}]},
+            "handoff": {
+                "source": {"thread_id": "thread-1", "title": "Visible title"},
+                "messages": [{"text": "Handoff nested secret"}],
+                "preview": "Handoff preview secret",
+            },
+            "responding_client": "antigravity-cli",
+        },
+    )
+    assert record["handoff_key"] == key
+    assert record["status"] == "imported"
+    assert record["target_name"] == "strategy-demo:agy"
+    assert record["responding_client"] == "antigravity-cli"
+    assert record["handoff"]["source"]["thread_id"] == "thread-1"
+    forbidden = {
+        "snapshot",
+        "preview",
+        "messages",
+        "last_preview",
+        "transcript",
+        "raw_messages",
+        "carry_over",
+    }
+
+    def _assert_no_forbidden(value):
+        if isinstance(value, dict):
+            assert not (set(value) & forbidden), set(value) & forbidden
+            for item in value.values():
+                _assert_no_forbidden(item)
+        elif isinstance(value, list):
+            for item in value:
+                _assert_no_forbidden(item)
+
+    _assert_no_forbidden(record)
+    raw = (tmp_path / "strategy-handoffs.json").read_text(encoding="utf-8")
+    for secret in (
+        "Nested secret",
+        "Top secret",
+        "Last preview secret",
+        "Transcript secret",
+        "Raw secret",
+        "Carry over secret",
+        "Handoff nested secret",
+        "Handoff preview secret",
+    ):
+        assert secret not in raw
+
+
+def test_handoff_registry_persists_metadata_only_across_lifecycle(tmp_path: Path):
+    fake_script = _write_fake_script(tmp_path)
+    cfg = _base_cfg(tmp_path, agy_bin=str(fake_script))
+    scope_root = tmp_path / "strategy-scope"
+    main_thread = {
+        "thread_id": "thread-registry-001",
+        "title": "Registry privacy check",
+        "messages": [
+            {"role": "user", "text": "Registry secret prompt"},
+            {"role": "assistant", "text": "Registry secret reply"},
+        ],
+    }
+    main_sid = "native-registry-0001"
+    _place_native_session(scope_root, main_sid, main_thread)
+
+    async def _run():
+        handoff = StrategyAgyHandoff(cfg, scope_root=scope_root)
+        await handoff.start()
+        try:
+            preview = handoff.preview(
+                main_thread,
+                source_host="strategy.example.com",
+                source_app="Antigravity App",
+            )
+            key = preview["handoff_key"]
+            await handoff.confirm(preview, source_thread=main_thread, native_session_id=main_sid)
+            await handoff.send_turn(key, "Registry secret follow-up")
+            for _ in range(100):
+                cur = handoff.snapshot(key)
+                if cur.get("state") == "idle" and any(
+                    "Registry secret follow-up" in m.get("text", "")
+                    for m in cur.get("messages", [])
+                ):
+                    break
+                await asyncio.sleep(0.05)
+            await handoff.ensure_snapshot(key)
+        finally:
+            await handoff.stop()
+
+    asyncio.run(_run())
+
+    registry_file = strategy_scope_paths(scope_root).handoff_registry_file
+    raw = registry_file.read_text(encoding="utf-8")
+    data = json.loads(raw)
+    assert data["handoffs"]
+    for secret in (
+        "Registry secret prompt",
+        "Registry secret reply",
+        "Registry secret follow-up",
+        "Strategy reply: Registry secret follow-up",
+    ):
+        assert secret not in raw
+    forbidden = {
+        "snapshot",
+        "preview",
+        "messages",
+        "last_preview",
+        "transcript",
+        "raw_messages",
+        "carry_over",
+    }
+
+    def _assert_no_transcript_keys(value):
+        if isinstance(value, dict):
+            assert not (set(value) & forbidden), set(value) & forbidden
+            for item in value.values():
+                _assert_no_transcript_keys(item)
+        elif isinstance(value, list):
+            for item in value:
+                _assert_no_transcript_keys(item)
+
+    _assert_no_transcript_keys(data)
+    for record in data["handoffs"].values():
+        assert record["status"] == "imported"
+        assert record["native_session_id"] == main_sid
+        assert record["target_name"].endswith(":agy")
+
+
+def test_handoff_snapshot_paginates_long_history_with_stable_windows(tmp_path: Path):
+    fake_script = _write_fake_script(tmp_path)
+    cfg = _base_cfg(tmp_path, agy_bin=str(fake_script))
+    scope_root = tmp_path / "strategy-scope"
+    messages = [
+        {"role": "user" if index % 2 == 0 else "assistant", "text": f"Message {index + 1:02d}"}
+        for index in range(40)
+    ]
+    thread = {
+        "thread_id": "thread-long-001",
+        "title": "Long strategy history",
+        "messages": messages,
+    }
+    main_sid = "native-long-0001"
+    _place_native_session(scope_root, main_sid, thread)
+
+    async def _run():
+        handoff = StrategyAgyHandoff(cfg, scope_root=scope_root)
+        await handoff.start()
+        try:
+            preview = handoff.preview(
+                thread,
+                source_host="strategy.example.com",
+                source_app="Antigravity App",
+            )
+            key = preview["handoff_key"]
+            await handoff.confirm(preview, source_thread=thread, native_session_id=main_sid)
+            tail = handoff.snapshot(key)
+            assert tail["total_messages"] == 40
+            assert tail["window_offset"] == 10
+            assert tail["end_offset"] == 40
+            assert tail["has_more"] is True
+            assert len(tail["messages"]) == 30
+            assert [m["text"] for m in tail["messages"]] == [
+                f"Message {i:02d}" for i in range(11, 41)
+            ]
+            first_page = handoff.snapshot(key, limit=10, before=10)
+            assert first_page["total_messages"] == 40
+            assert first_page["window_offset"] == 0
+            assert first_page["end_offset"] == 10
+            assert first_page["has_more"] is False
+            assert [m["text"] for m in first_page["messages"]] == [
+                f"Message {i:02d}" for i in range(1, 11)
+            ]
+            middle = handoff.snapshot(key, limit=10, before=35)
+            assert middle["window_offset"] == 25
+            assert middle["end_offset"] == 35
+            assert middle["has_more"] is True
+            assert [m["text"] for m in middle["messages"]] == [
+                f"Message {i:02d}" for i in range(26, 36)
+            ]
+        finally:
+            await handoff.stop()
+
+        strategy_scope_paths(scope_root).sessions_file.unlink(missing_ok=True)
+        restarted = StrategyAgyHandoff(cfg, scope_root=scope_root)
+        await restarted.start()
+        try:
+            assert restarted.snapshot(key) == {}
+            first_page = await restarted.ensure_snapshot(key, limit=10, before=10)
+            assert first_page["total_messages"] == 40
+            assert first_page["window_offset"] == 0
+            assert first_page["end_offset"] == 10
+            assert first_page["has_more"] is False
+            assert [m["text"] for m in first_page["messages"]] == [
+                f"Message {i:02d}" for i in range(1, 11)
+            ]
+            tail = await restarted.ensure_snapshot(key)
+            assert tail["total_messages"] == 40
+            assert tail["window_offset"] == 10
+            assert tail["end_offset"] == 40
+            assert tail["has_more"] is True
+            assert [m["text"] for m in tail["messages"]] == [
+                f"Message {i:02d}" for i in range(11, 41)
+            ]
+        finally:
+            await restarted.stop()
+
+    asyncio.run(_run())

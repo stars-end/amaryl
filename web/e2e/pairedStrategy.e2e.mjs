@@ -212,6 +212,17 @@ async function textOf(page, testId) {
   return page.locator(`[data-testid="${testId}"]`).first().innerText();
 }
 
+async function openAgyProvenance(page) {
+  const details = page.locator('[data-testid="strategy-agy-provenance"]').first();
+  await details.waitFor({ state: "visible", timeout: 15000 });
+  assertEqual(await details.evaluate((el) => el.open), false, "provenance details collapsed by default");
+  const closedText = await textOf(page, "strategy-agy-attribution");
+  assert(!closedText.includes("Coverage:"), "collapsed provenance hides coverage details: " + closedText);
+  await details.locator("summary").click();
+  await poll(async () => details.evaluate((el) => el.open), { label: "provenance details opened" });
+  return details;
+}
+
 async function takeShot(page, name) {
   if (!SHOTS_DIR) return;
   await mkdir(SHOTS_DIR, { recursive: true });
@@ -255,6 +266,8 @@ async function main() {
     ["continue-desktop", scenarioContinueDesktop],
     ["continue-companion-app", scenarioContinueCompanionApp],
     ["handoff-method", scenarioHandoffMethod],
+    ["agy-live-reply", scenarioAgyLiveReply],
+    ["agy-history-pagination", scenarioAgyHistoryPagination],
     ["cancel-retry", scenarioCancelRetry],
     ["native-only-shortcut", scenarioNativeOnlyShortcut],
     ["ad-hoc-thread", scenarioAdHocThread],
@@ -606,6 +619,20 @@ async function scenarioContinueCompanionApp({ context, state }) {
   const rowSelector = `[data-original-handle="${HANDLES.alphaAgyOriginal}"]`;
   await page.waitForSelector(rowSelector, { timeout: 15000 });
   const row = page.locator(rowSelector);
+  const archiveRow = page.locator(`[data-original-handle="${HANDLES.alphaAgyArchiveOriginal}"]`);
+  await archiveRow.waitFor({ state: "visible", timeout: 15000 });
+  const archiveText = await archiveRow.innerText();
+  assert(archiveText.includes("Alpha companion original"), "same-title original listed: " + archiveText);
+  assertEqual(
+    (await row.locator('[data-testid="strategy-original-updated"]').innerText()).trim(),
+    "2026-12-30 11:05",
+    "original picker timestamp"
+  );
+  assertEqual(
+    (await archiveRow.locator('[data-testid="strategy-original-updated"]').innerText()).trim(),
+    "2026-12-30 11:20",
+    "same-title original timestamp differs"
+  );
   await row.locator('[data-testid="strategy-original-import"]').click();
   await page.waitForSelector('[data-testid="strategy-import-preview"]', { state: "visible", timeout: 15000 });
   const previewText = await textOf(page, "strategy-import-preview");
@@ -613,6 +640,9 @@ async function scenarioContinueCompanionApp({ context, state }) {
   assert(previewText.includes("Coverage: messages: 3 · artifacts: 1"), "preview coverage: " + previewText);
   assert(previewText.includes("tool_calls"), "preview omissions: " + previewText);
   assert(previewText.includes("Summary only for older turns."), "preview no-sync notice: " + previewText);
+  const transferNote = await textOf(page, "strategy-import-transfer-note");
+  assert(transferNote.includes("One-time transfer"), "transfer copy: " + transferNote);
+  assert(transferNote.includes("Nothing is saved until you confirm."), "transfer confirmation copy: " + transferNote);
   assertEqual(state.importConfirms, 0, "preview does not import");
   assert(
     !state.requests.some((entry) => entry.path === "/api/strategy/workspaces/import/confirm"),
@@ -671,6 +701,7 @@ async function scenarioContinueCompanionApp({ context, state }) {
   });
   if (narrow) await selectPane(page, "agy");
   await waitForPaneText(page, "strategy-agy-attribution", "Responding: agy · fixture-model");
+  await openAgyProvenance(page);
   const attribution = await textOf(page, "strategy-agy-attribution");
   assert(attribution.includes("Imported: Yes"), "imported attribution: " + attribution);
   assert(
@@ -689,6 +720,7 @@ async function scenarioHandoffMethod({ context, state }) {
   const narrow = await isNarrow(page);
   if (narrow) await selectPane(page, "agy");
   await waitForPaneText(page, "strategy-agy-attribution", "Responding: agy · fixture-model");
+  await openAgyProvenance(page);
   const attribution = await textOf(page, "strategy-agy-attribution");
   assert(attribution.includes("Imported: Yes"), "handoff imported attribution: " + attribution);
   assert(
@@ -729,14 +761,148 @@ async function scenarioHandoffMethod({ context, state }) {
   await waitForPaneText(page, "strategy-agy-transcript", "Acknowledged: Handoff route check");
   const transcript = await textOf(page, "strategy-agy-transcript");
   assert(transcript.includes("Handoff route check"), "transcript shows sent prompt");
+  assert(!transcript.includes("[source: strategy]"), "source prefix stripped from handoff transcript");
   assertEqual(
     (transcript.match(/Acknowledged: Handoff route check/g) || []).length,
     1,
     "reply appears once"
   );
+  const handoffUserBubbles = await page
+    .locator('[data-testid="strategy-agy-transcript"] article[data-role="user"]')
+    .allInnerTexts();
+  assert(
+    handoffUserBubbles.some((text) => text.includes("Handoff route check") && !text.includes("[source: strategy]")),
+    "user bubble shows stripped prompt: " + handoffUserBubbles.join(" | ")
+  );
   assertEqual(state.unknownCalls.length, 0, "unknown fixture calls");
 }
 
+async function scenarioAgyLiveReply({ context, state }) {
+  state.agySseExtra[HANDLES.alphaAgyHandoff] = [
+    { id: "m1000", role: "assistant", text: "Live SSE reply: checkpoint ready." },
+  ];
+  const page = await openPage(context, "#/w/strategy");
+  await waitForProjectsReady(page);
+  const narrow = await isNarrow(page);
+  if (narrow) await selectPane(page, "agy");
+  await waitForPaneText(page, "strategy-agy-transcript", "Tradeoffs summarized for review.");
+  await poll(
+    () =>
+      state.requests.some(
+        (entry) =>
+          entry.method === "GET" &&
+          entry.path === `/api/strategy/handoffs/${HANDLES.alphaAgyHandoff}/events`
+      ),
+    { label: "handoff events stream requested" }
+  );
+  await waitForPaneText(page, "strategy-agy-transcript", "Live SSE reply: checkpoint ready.");
+  const transcriptBefore = await textOf(page, "strategy-agy-transcript");
+  assert(
+    transcriptBefore.includes("Live SSE reply: checkpoint ready."),
+    "SSE snapshot frame applied without reload"
+  );
+  assert(!transcriptBefore.includes("[source: strategy]"), "SSE snapshot strips source prefix");
+  const snapshotGetsBeforeSend = state.requests.filter(
+    (entry) =>
+      entry.method === "GET" &&
+      entry.path === `/api/strategy/handoffs/${HANDLES.alphaAgyHandoff}/snapshot`
+  ).length;
+  state.agyDelayedReply = true;
+  const composer = page.locator('[data-testid="strategy-agy-composer"]');
+  await composer.fill("Live prompt after SSE");
+  await page.locator('[data-testid="strategy-agy-send"]').click();
+  await poll(() => state.promptCalls.length === 1, { label: "live prompt recorded" });
+  assertEqual(state.promptCalls[0].prompt, "Live prompt after SSE", "live prompt text");
+  await waitForPaneText(page, "strategy-agy-transcript", "Acknowledged: Live prompt after SSE");
+  const transcript = await textOf(page, "strategy-agy-transcript");
+  assert(transcript.includes("Live prompt after SSE"), "transcript shows sent prompt");
+  assert(!transcript.includes("[source: strategy]"), "source prefix stripped from live transcript");
+  assertEqual(
+    (transcript.match(/Acknowledged: Live prompt after SSE/g) || []).length,
+    1,
+    "delayed reply appears once"
+  );
+  const userBubbles = await page
+    .locator('[data-testid="strategy-agy-transcript"] article[data-role="user"]')
+    .allInnerTexts();
+  assert(
+    userBubbles.some((text) => text.includes("Live prompt after SSE") && !text.includes("[source: strategy]")),
+    "live user bubble shows stripped prompt: " + userBubbles.join(" | ")
+  );
+  await poll(
+    () =>
+      state.requests.filter(
+        (entry) =>
+          entry.method === "GET" &&
+          entry.path === `/api/strategy/handoffs/${HANDLES.alphaAgyHandoff}/snapshot`
+      ).length > snapshotGetsBeforeSend,
+    { label: "snapshot refresh after live prompt" }
+  );
+  assertEqual(state.unknownCalls.length, 0, "unknown fixture calls");
+}
+
+async function scenarioAgyHistoryPagination({ context, state }) {
+  const page = await openPage(context, "#/w/strategy");
+  await waitForProjectsReady(page);
+  await waitForPaneText(page, "strategy-agy-transcript", "Tradeoffs summarized for review.");
+  const narrow = await isNarrow(page);
+  if (narrow) await selectPane(page, "agy");
+  const rowSelector = `[data-original-handle="${HANDLES.alphaAgyLongOriginal}"]`;
+  await page.locator('[data-testid="strategy-import-open"]').click();
+  await page.waitForSelector('[data-testid="strategy-continue-modal"]', { state: "visible", timeout: 15000 });
+  await page.waitForSelector(rowSelector, { timeout: 15000 });
+  const row = page.locator(rowSelector);
+  await row.locator('[data-testid="strategy-original-import"]').click();
+  await page.waitForSelector('[data-testid="strategy-import-preview"]', { state: "visible", timeout: 15000 });
+  const previewText = await textOf(page, "strategy-import-preview");
+  assert(previewText.includes("total_messages: unknown"), "unknown total coverage in preview: " + previewText);
+  assert(previewText.includes("covered_messages: unknown"), "unknown covered coverage in preview: " + previewText);
+  assert(previewText.includes("complete: unknown"), "unknown complete coverage in preview: " + previewText);
+  const transferNote = await textOf(page, "strategy-import-transfer-note");
+  assert(transferNote.includes("One-time transfer"), "import transfer copy: " + transferNote);
+  await page.locator('[data-testid="strategy-import-confirm"]').click();
+  await poll(() => state.importConfirms === 1, { label: "long history import confirmed" });
+  await poll(async () => (await page.locator('[data-testid="strategy-import-preview"]').count()) === 0, {
+    label: "preview cleared after long history import",
+  });
+  await page.locator('[data-testid="strategy-continue-close"]').click();
+  await poll(async () => (await page.locator('[data-testid="strategy-continue-modal"]').count()) === 0, {
+    label: "modal closed after long history import",
+  });
+  if (narrow) await selectPane(page, "agy");
+  await waitForPaneText(page, "strategy-agy-transcript", "Long history reply 40");
+  await page.waitForSelector('[data-testid="strategy-agy-load-earlier"]', { state: "visible", timeout: 15000 });
+  const transcript = page.locator('[data-testid="strategy-agy-transcript"]');
+  const initialText = await transcript.innerText();
+  assert(initialText.includes("Long history reply 40"), "latest history window shown");
+  assert(!initialText.includes("Long history question 01"), "earliest message not in initial window");
+  assert(!initialText.includes("[source: strategy]"), "source prefix stripped in initial window");
+  const scrollBefore = await transcript.evaluate((el) => el.scrollTop);
+  await page.locator('[data-testid="strategy-agy-load-earlier"]').click();
+  await waitForPaneText(page, "strategy-agy-transcript", "Long history question 01");
+  await poll(async () => (await page.locator('[data-testid="strategy-agy-load-earlier"]').count()) === 0, {
+    label: "load earlier control hidden after earliest page",
+  });
+  await page.waitForTimeout(150);
+  const mergedText = await transcript.innerText();
+  assert(mergedText.includes("Long history reply 40"), "latest message kept after loading earlier");
+  assert(!mergedText.includes("[source: strategy]"), "source prefix stripped after loading earlier");
+  const articles = await transcript.locator("article").allInnerTexts();
+  assert(articles.length >= 40, "all history messages loaded: " + articles.length);
+  assert(articles[0].includes("Long history question 01"), "earliest message first: " + articles[0]);
+  assert(
+    articles[articles.length - 1].includes("Long history reply 40"),
+    "latest message last: " + articles[articles.length - 1]
+  );
+  const scrollAfter = await transcript.evaluate((el) => el.scrollTop);
+  assert(scrollAfter > scrollBefore, "scroll position kept after loading earlier: " + scrollBefore + " -> " + scrollAfter);
+  await openAgyProvenance(page);
+  const attribution = await textOf(page, "strategy-agy-attribution");
+  assert(attribution.includes("total_messages: 40"), "known coverage after live load: " + attribution);
+  assert(attribution.includes("covered_messages: 40"), "covered coverage after live load: " + attribution);
+  assert(attribution.includes("complete: true"), "complete coverage after live load: " + attribution);
+  assertEqual(state.unknownCalls.length, 0, "unknown fixture calls");
+}
 async function scenarioCancelRetry({ context, state }) {
   const page = await openPage(context, "#/w/strategy");
   await waitForProjectsReady(page);

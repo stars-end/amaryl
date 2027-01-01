@@ -73,6 +73,7 @@ export const HANDLES = {
   gammaAgyHandoff: opaque("hk1", "gamma/agy/handoff"),
   alphaAgyShortcut: opaque("sc1", "alpha/agy/shortcut"),
   alphaAgyOriginal: opaque("agh1", "alpha/agy/original"),
+  alphaAgyLongOriginal: opaque("agh1", "alpha/agy/long"),
   alphaOpencodeOriginal: opaque("agh1", "alpha/opencode/original"),
   alphaAgyArchiveOriginal: opaque("agh1", "alpha/agy/archive"),
   gammaOpencodeOriginal: opaque("agh1", "gamma/opencode/original"),
@@ -168,6 +169,8 @@ export function createFixtureState() {
     indexEntries: [],
     faults: [],
     promptCalls: [],
+    agySseExtra: {},
+    agyDelayedReply: false,
     importConfirms: 0,
     rawCanaries: [...RAW_CANARIES],
     counters: { message: 1, shortcut: 1 },
@@ -436,6 +439,22 @@ export function createFixtureState() {
       )
     );
   }
+  state.messages[HANDLES.alphaAgyLongOriginal] = [];
+  for (let i = 1; i <= 40; i += 1) {
+    const role = i % 2 === 1 ? "user" : "assistant";
+    const padded = String(i).padStart(2, "0");
+    state.messages[HANDLES.alphaAgyLongOriginal].push(
+      message(
+        "m-long-" + i,
+        role,
+        role === "user" ? "Analyst Two" : "Companion Client",
+        role === "user" ? "[source: strategy]\nLong history question " + padded : "Long history reply " + padded,
+        role === "user"
+          ? { participant: "analyst-two", display: "Analyst Two", client: "agy" }
+          : { client: "agy", model: "comp-model-1" }
+      )
+    );
+  }
 
   state.originals = [
     {
@@ -489,7 +508,7 @@ export function createFixtureState() {
       original_handle: HANDLES.alphaAgyArchiveOriginal,
       client: "agy",
       project: "domain-alpha",
-      title: "Alpha companion archive",
+      title: "Alpha companion original",
       app: "Companion App",
       mode: "native_only",
       eligible: false,
@@ -499,6 +518,27 @@ export function createFixtureState() {
       omissions: [],
       no_sync_notice: "",
       updated_at: "2026-12-30T11:20:00Z",
+    },
+    {
+      id: HANDLES.alphaAgyLongOriginal,
+      original_handle: HANDLES.alphaAgyLongOriginal,
+      client: "agy",
+      project: "domain-alpha",
+      title: "Alpha long history",
+      app: "Companion App",
+      mode: "handoff_preview",
+      eligible: true,
+      source: "companion",
+      coverage: {
+        total_messages: null,
+        covered_messages: null,
+        omitted_messages: null,
+        complete: null,
+        omitted_fields: [],
+      },
+      omissions: [],
+      no_sync_notice: "",
+      updated_at: "2026-12-30T11:25:00Z",
     },
     {
       id: HANDLES.betaAgyOriginal,
@@ -952,6 +992,78 @@ function previewPayload(state, original, extra = {}) {
     original: { ...original, messages: messagesForOriginal(state, original) },
     ...extra,
     strategy_sessions: snapshotFor(state),
+  };
+}
+
+function snapshotCoverage(coverage, totalMessages) {
+  const base = coverage && typeof coverage === "object" ? { ...coverage } : {};
+  if (Object.prototype.hasOwnProperty.call(base, "total_messages") && base.total_messages == null) {
+    base.total_messages = totalMessages;
+  }
+  if (Object.prototype.hasOwnProperty.call(base, "covered_messages") && base.covered_messages == null) {
+    base.covered_messages = totalMessages;
+  }
+  if (Object.prototype.hasOwnProperty.call(base, "omitted_messages") && base.omitted_messages == null) {
+    base.omitted_messages = 0;
+  }
+  if (Object.prototype.hasOwnProperty.call(base, "complete") && base.complete == null) {
+    base.complete = true;
+  }
+  return base;
+}
+
+function handoffSnapshotPayload(state, key, handoff, query, extraMessages = []) {
+  const all = Array.isArray(handoff.messages) ? handoff.messages : [];
+  const total = all.length;
+  let limit = 30;
+  let before = total;
+  if (query) {
+    const rawLimit = query.get("limit");
+    if (rawLimit != null && rawLimit !== "") {
+      const parsed = Number(rawLimit);
+      if (Number.isFinite(parsed) && parsed > 0) limit = Math.min(500, Math.floor(parsed));
+    }
+    const rawBefore = query.get("before");
+    if (rawBefore != null && rawBefore !== "") {
+      const parsed = Number(rawBefore);
+      if (Number.isFinite(parsed)) before = Math.max(0, Math.min(total, Math.floor(parsed)));
+    }
+  }
+  const start = Math.max(0, before - limit);
+  const windowMessages = all.slice(start, before).map((item, index) => ({
+    ...item,
+    id: "m" + (start + index + 1),
+  }));
+  const extras = (Array.isArray(extraMessages) ? extraMessages : []).map((item, index) => ({
+    ...item,
+    id: item.id || "m" + (total + index + 1),
+  }));
+  const messages = windowMessages.concat(extras);
+  const totalMessages = total + extras.length;
+  return {
+    ok: true,
+    revision: revisionOf(state),
+    kind: "strategy",
+    available: handoff.available !== false,
+    reason: handoff.reason || "",
+    state: handoff.state || "ready",
+    handoff_key: handoff.handoff_key || key,
+    original_handle: handoff.original_handle || "",
+    client: handoff.client || "",
+    project: handoff.project || "",
+    title: handoff.title || "",
+    messages,
+    total_messages: totalMessages,
+    window_offset: start,
+    has_more: start > 0,
+    responding_client: handoff.responding_client || handoff.client || "",
+    responding_model: handoff.responding_model || "fixture-model",
+    imported: Boolean(handoff.imported),
+    source: handoff.source && typeof handoff.source === "object" ? handoff.source : {},
+    coverage: snapshotCoverage(handoff.coverage, totalMessages),
+    omissions: handoff.omissions || [],
+    no_sync_notice: handoff.no_sync_notice || "",
+    updated_at: handoff.updated_at || "2026-12-30T12:00:00Z",
   };
 }
 
@@ -1620,32 +1732,18 @@ export function handleStrategyRequest(state, { method, pathname, body, query }) 
     }
     const handoff = state.handoffs[key];
     if (!handoff) return { status: 404, json: { detail: "unknown handoff" } };
+    if (action === "events") {
+      const payload = handoffSnapshotPayload(state, key, handoff, null, state.agySseExtra[key] || []);
+      return {
+        status: 200,
+        headers: { "content-type": "text/event-stream", "cache-control": "no-cache" },
+        raw: "retry: 60000\n\nevent: snapshot\ndata: " + JSON.stringify(payload) + "\n\n",
+      };
+    }
     if (action === "snapshot") {
       return {
         status: 200,
-        json: {
-          ok: true,
-          revision: revisionOf(state),
-          kind: "strategy",
-          available: handoff.available !== false,
-          reason: handoff.reason || "",
-          state: handoff.state || "ready",
-          handoff_key: handoff.handoff_key || key,
-          original_handle: handoff.original_handle || "",
-          client: handoff.client || "",
-          project: handoff.project || "",
-          title: handoff.title || "",
-          messages: handoff.messages || [],
-          responding_client: handoff.responding_client || handoff.client || "",
-          responding_model: handoff.responding_model || "fixture-model",
-          imported: Boolean(handoff.imported),
-          source: handoff.source && typeof handoff.source === "object" ? handoff.source : {},
-          coverage: handoff.coverage || {},
-          omissions: handoff.omissions || [],
-          no_sync_notice: handoff.no_sync_notice || "",
-          updated_at: handoff.updated_at || "2026-12-30T12:00:00Z",
-          handoff,
-        },
+        json: handoffSnapshotPayload(state, key, handoff, query),
       };
     }
     if (action === "prompt") {
@@ -1801,7 +1899,7 @@ export function handleStrategyRequest(state, { method, pathname, body, query }) 
         opaque("msg1", key + "/prompt/" + state.counters.message++),
         "user",
         clientMeta.display,
-        text,
+        "[source: strategy]\n" + text,
         { participant: clientMeta.participant, display: clientMeta.display, client: handoff.client, created_at: "2026-12-30T15:00:00Z" }
       );
       const replyMessage = message(
@@ -1812,14 +1910,23 @@ export function handleStrategyRequest(state, { method, pathname, body, query }) 
         { client: handoff.client, model: "fixture-model", created_at: "2026-12-30T15:00:01Z" }
       );
       if (!Array.isArray(handoff.messages)) handoff.messages = [];
-      handoff.messages.push(userMessage, replyMessage);
-      const match = setupForHandle(state, key);
-      if (match) {
+      handoff.messages.push(userMessage);
+      const appendSessionMessage = (msg) => {
+        const match = setupForHandle(state, key);
+        if (!match) return;
         const sh = match.setup.session_handle;
         if (sh && state.messages[sh] !== handoff.messages) {
           if (!state.messages[sh]) state.messages[sh] = [];
-          state.messages[sh].push(userMessage, replyMessage);
+          state.messages[sh].push(msg);
         }
+      };
+      appendSessionMessage(userMessage);
+      const delayed = Boolean(state.agyDelayedReply) && handoff.client === "agy";
+      if (delayed) {
+        handoff.state = "working";
+      } else {
+        handoff.messages.push(replyMessage);
+        appendSessionMessage(replyMessage);
       }
       state.promptCalls.push({
         handle: key,
@@ -1832,6 +1939,24 @@ export function handleStrategyRequest(state, { method, pathname, body, query }) 
         at: "2026-12-30T15:00:00Z",
       });
       bump(state);
+      if (delayed) {
+        setTimeout(() => {
+          if (!Array.isArray(handoff.messages)) handoff.messages = [];
+          handoff.messages.push(replyMessage);
+          appendSessionMessage(replyMessage);
+          handoff.state = "idle";
+          bump(state);
+        }, 2600);
+        return {
+          status: 200,
+          json: mutation(state, {
+            handoff_key: key,
+            message: userMessage,
+            messages: handoff.messages,
+            idempotency_key: keyIdem,
+          }),
+        };
+      }
       return {
         status: 200,
         json: mutation(state, {

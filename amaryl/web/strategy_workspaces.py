@@ -1113,6 +1113,53 @@ def _sanitize_public(value: Any) -> Any:
     return value
 
 
+_STRATEGY_SOURCE_PREFIX = "[source: strategy]\n"
+_AGY_EVENT_TIMEOUT = object()
+
+
+def _accepts_paging_kwargs(fn: Any) -> bool:
+    """True when a handoff ensure_snapshot accepts limit/before keyword paging."""
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    params = sig.parameters
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return True
+    return "limit" in params and "before" in params
+
+
+async def _await_agy_event(
+    queue: "asyncio.Queue[Any]", shutdown_event: Any = None, *, timeout: float = 25.0
+) -> Any:
+    """Wait for one agy broadcast item, returning the timeout sentinel or None on shutdown."""
+    getter = asyncio.ensure_future(queue.get())
+    waiter = None
+    if shutdown_event is not None and hasattr(shutdown_event, "wait"):
+        waiter = asyncio.ensure_future(shutdown_event.wait())
+    try:
+        tasks = [getter] + ([waiter] if waiter is not None else [])
+        done, _pending = await asyncio.wait(
+            tasks, timeout=timeout, return_when=asyncio.FIRST_COMPLETED
+        )
+        if not done:
+            return _AGY_EVENT_TIMEOUT
+        if waiter is not None and waiter in done:
+            return None
+        return getter.result()
+    finally:
+        for task in (getter, waiter):
+            if task is not None and not task.done():
+                task.cancel()
+        for task in (getter, waiter):
+            if task is None:
+                continue
+            try:
+                await task
+            except BaseException:
+                pass
+
+
 def _sse_error_frame(exc: "StrategyWorkspaceError") -> str:
     """Sanitized SSE error frame emitted after a 200 text/event-stream response."""
     payload = json.dumps(
@@ -1370,11 +1417,13 @@ def discover_agy_originals(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, 
                 "title": title,
                 "directory": cwd,
                 "host": "native",
+                "updated_at": str(row.get("updatedAt") or "").strip(),
                 "source_thread": {
                     "thread_id": sid,
                     "title": title,
                     "cwd": cwd,
                     "messages": [],
+                    "messages_known": False,
                 },
                 "verified": True,
                 "eligible": True,
@@ -1658,6 +1707,7 @@ class StrategyWorkspaceService:
             "eligible": bool(item.get("eligible", True)),
             "reason": redact_strategy_text(str(item.get("reason") or "")),
             "created_at": str(item.get("created_at") or ""),
+            "updated_at": str(item.get("updated_at") or ""),
         }
 
     def _public_snapshot(self, state: Mapping[str, Any]) -> dict[str, Any]:
@@ -2004,6 +2054,7 @@ class StrategyWorkspaceService:
         verified: bool = True,
         eligible: bool = True,
         reason: str = "",
+        updated_at: str = "",
     ) -> dict[str, Any]:
         cid = str(client or "").strip()
         if cid not in self.client_ids:
@@ -2052,6 +2103,7 @@ class StrategyWorkspaceService:
                 "reason": str(reason or ""),
                 "raw": raw,
                 "created_at": _now_iso(),
+                "updated_at": str(updated_at or "").strip(),
             }
             state["originals"][handle] = item
             return {"original": self._public_original(handle, item), "duplicate": False}
@@ -2112,6 +2164,7 @@ class StrategyWorkspaceService:
                     verified=bool(row.get("verified", True)),
                     eligible=bool(row.get("eligible", True)),
                     reason=str(row.get("reason") or ""),
+                    updated_at=str(row.get("updated_at") or row.get("updatedAt") or ""),
                 )
             except StrategyWorkspaceError:
                 continue
@@ -3652,6 +3705,12 @@ class StrategyWorkspaceService:
     ) -> dict[str, Any]:
         messages: list[dict[str, Any]] = []
         raw_messages = snap.get("messages") if isinstance(snap.get("messages"), list) else []
+        raw_offset = snap.get("window_offset")
+        window_offset = (
+            int(raw_offset)
+            if isinstance(raw_offset, (int, float)) and not isinstance(raw_offset, bool)
+            else 0
+        )
         for index, msg in enumerate(raw_messages):
             if not isinstance(msg, Mapping):
                 continue
@@ -3663,7 +3722,27 @@ class StrategyWorkspaceService:
                     for part in msg["parts"]
                     if isinstance(part, Mapping) and str(part.get("type") or "text") == "text"
                 ).strip()
-            messages.append({"id": f"m{index + 1}", "role": role, "text": redact_strategy_text(text)})
+            if role == "user" and text.startswith(_STRATEGY_SOURCE_PREFIX):
+                text = text[len(_STRATEGY_SOURCE_PREFIX):].lstrip("\n")
+            messages.append(
+                {
+                    "id": f"m{window_offset + index + 1}",
+                    "role": role,
+                    "text": redact_strategy_text(text),
+                }
+            )
+        raw_total = snap.get("total_messages")
+        if isinstance(raw_total, (int, float)) and not isinstance(raw_total, bool):
+            total_messages = int(raw_total)
+        else:
+            total_messages = len(messages)
+        raw_has_more = snap.get("has_more")
+        has_more = bool(raw_has_more) if isinstance(raw_has_more, bool) else window_offset > 0
+        raw_end = snap.get("end_offset")
+        if isinstance(raw_end, (int, float)) and not isinstance(raw_end, bool):
+            end_offset = int(raw_end)
+        else:
+            end_offset = window_offset + len(messages)
         loaded = bool(snap)
         handoff_info = snap.get("handoff") if isinstance(snap.get("handoff"), Mapping) else {}
         responding_client = str(
@@ -3677,6 +3756,24 @@ class StrategyWorkspaceService:
             or snap.get("model")
             or ""
         ).strip()
+        coverage = _sanitize_public(
+            setup.get("coverage") if isinstance(setup.get("coverage"), Mapping) else {}
+        )
+        if loaded:
+            for count_key, fallback in (
+                ("total_messages", total_messages),
+                ("covered_messages", total_messages),
+                ("omitted_messages", 0),
+            ):
+                if coverage.get(count_key) is None:
+                    coverage[count_key] = fallback
+            if (
+                "complete" in coverage
+                and coverage.get("complete") is None
+                and not coverage.get("omissions")
+                and not coverage.get("omitted_fields")
+            ):
+                coverage["complete"] = True
         return {
             "ok": True,
             "kind": "strategy",
@@ -3687,17 +3784,28 @@ class StrategyWorkspaceService:
             "state": str(snap.get("state") or ("idle" if loaded else "unloaded")),
             "title": redact_strategy_text(str(snap.get("title") or setup.get("title") or "")),
             "messages": messages,
+            "total_messages": total_messages,
+            "window_offset": window_offset,
+            "end_offset": end_offset,
+            "has_more": has_more,
             "responding_client": redact_strategy_text(responding_client),
             "responding_model": redact_strategy_text(responding_model),
             "imported": True,
             "source": _sanitize_public(setup.get("source") if isinstance(setup.get("source"), Mapping) else {}),
-            "coverage": _sanitize_public(setup.get("coverage") if isinstance(setup.get("coverage"), Mapping) else {}),
+            "coverage": coverage,
             "omissions": _sanitize_public(list(setup.get("omissions") or [])),
             "no_sync_notice": redact_strategy_text(str(setup.get("no_sync_notice") or NO_SYNC_NOTICE)),
             "updated_at": str(snap.get("updated_at") or setup.get("updated_at") or ""),
         }
 
-    def agy_snapshot(self, handoff_key: str, *, principal: str = "") -> dict[str, Any]:
+    def agy_snapshot(
+        self,
+        handoff_key: str,
+        *,
+        principal: str = "",
+        limit: int = 30,
+        before: int | None = None,
+    ) -> dict[str, Any]:
         key, setup = self._agy_setup(handoff_key, principal)
         agy = self._agy()
         if agy is None:
@@ -3708,7 +3816,10 @@ class StrategyWorkspaceService:
         try:
             rehydrate = getattr(agy, "ensure_snapshot", None)
             if callable(rehydrate):
-                snap = self._run_agy(rehydrate(key))
+                if _accepts_paging_kwargs(rehydrate):
+                    snap = self._run_agy(rehydrate(key, limit=limit, before=before))
+                else:
+                    snap = self._run_agy(rehydrate(key))
             else:
                 snap = agy.snapshot(key)
         except KeyError:
@@ -3718,6 +3829,132 @@ class StrategyWorkspaceService:
                 "The Antigravity session could not be read.", payload={"reason": type(exc).__name__}
             ) from None
         return self._public_agy_snapshot(key, setup, snap if isinstance(snap, Mapping) else {})
+
+    def _agy_target_name(self, agy: Any, key: str) -> str:
+        store = getattr(agy, "store", None)
+        getter = getattr(store, "get", None)
+        if callable(getter):
+            try:
+                record = getter(key)
+            except Exception:
+                record = None
+            if isinstance(record, Mapping):
+                target = str(record.get("target_name") or "").strip()
+                if target:
+                    return target
+        manager = getattr(agy, "manager", None)
+        sessions = getattr(manager, "_sessions", None)
+        if isinstance(sessions, Mapping):
+            for name, rec in sessions.items():
+                handoff = getattr(rec, "handoff", None)
+                if isinstance(handoff, Mapping) and str(handoff.get("handoff_key") or "") == key:
+                    return str(name)
+        return ""
+
+    def _public_agy_event(self, ev_name: str, payload: Any) -> dict[str, Any]:
+        data = payload if isinstance(payload, Mapping) else {}
+        out: dict[str, Any] = {
+            "kind": redact_strategy_text(str(ev_name or "update")),
+            "state": redact_strategy_text(str(data.get("state") or "")),
+            "at": redact_strategy_text(str(data.get("at") or data.get("updated_at") or _now_iso())),
+        }
+        total = data.get("total_messages")
+        if isinstance(total, int) and not isinstance(total, bool):
+            out["total_messages"] = total
+        queue_depth = data.get("queue_depth")
+        if isinstance(queue_depth, int) and not isinstance(queue_depth, bool):
+            out["queue_depth"] = queue_depth
+        if data.get("error"):
+            out["error"] = redact_strategy_text(str(data.get("error")))
+        if data.get("quota_exhausted") is True:
+            out["quota_exhausted"] = True
+        return out
+
+    async def _agy_ensure_snapshot_async(
+        self, agy: Any, key: str, *, limit: int = 30, before: int | None = None
+    ) -> Mapping[str, Any]:
+        rehydrate = getattr(agy, "ensure_snapshot", None)
+        if callable(rehydrate):
+            if _accepts_paging_kwargs(rehydrate):
+                snap = await rehydrate(key, limit=limit, before=before)
+            else:
+                snap = await rehydrate(key)
+        else:
+            snap = agy.snapshot(key)
+        return snap if isinstance(snap, Mapping) else {}
+
+    async def agy_events(
+        self,
+        handoff_key: str,
+        *,
+        principal: str = "",
+        is_disconnected: Any = None,
+        shutdown_event: Any = None,
+    ) -> Any:
+        try:
+            key, setup = self._agy_setup(handoff_key, principal)
+            agy = self._agy()
+            if agy is None:
+                raise StrategyWorkspaceUnavailable(
+                    "Antigravity handoff is not available.",
+                    payload={"reason": self._agy_error or "agy_handoff_unavailable"},
+                )
+        except StrategyHandleError as exc:
+            yield _sse_error_frame(self._map_handle_error(exc))
+            return
+        except StrategyWorkspaceError as exc:
+            yield _sse_error_frame(exc)
+            return
+        try:
+            snap = await self._agy_ensure_snapshot_async(agy, key)
+        except KeyError:
+            yield _sse_error_frame(StrategyHandleNotFound("This strategy conversation is not available."))
+            return
+        except StrategyWorkspaceError as exc:
+            yield _sse_error_frame(exc)
+            return
+        except Exception as exc:
+            yield _sse_error_frame(
+                StrategyWorkspaceUnavailable(
+                    "The Antigravity session could not be read.", payload={"reason": type(exc).__name__}
+                )
+            )
+            return
+        yield f"event: snapshot\ndata: {json.dumps(self._public_agy_snapshot(key, setup, snap), default=str)}\n\n"
+
+        manager = getattr(agy, "manager", None)
+        target = self._agy_target_name(agy, key)
+        if manager is None or not target or not hasattr(manager, "subscribe"):
+            return
+        sub = manager.subscribe(target)
+        try:
+            while True:
+                if shutdown_event is not None and getattr(shutdown_event, "is_set", lambda: False)():
+                    break
+                if is_disconnected is not None and await is_disconnected():
+                    break
+                item = await _await_agy_event(sub, shutdown_event, timeout=25.0)
+                if item is _AGY_EVENT_TIMEOUT:
+                    if shutdown_event is not None and getattr(shutdown_event, "is_set", lambda: False)():
+                        break
+                    yield f"event: heartbeat\ndata: {json.dumps({'at': _now_iso()})}\n\n"
+                    continue
+                if item is None:
+                    break
+                ev_name, payload = item
+                if ev_name == "snapshot" and isinstance(payload, Mapping):
+                    public = self._public_agy_snapshot(key, setup, payload)
+                    yield f"event: snapshot\ndata: {json.dumps(public, default=str)}\n\n"
+                    continue
+                update = self._public_agy_event(ev_name, payload)
+                yield f"event: update\ndata: {json.dumps(update, default=str)}\n\n"
+        except asyncio.CancelledError:
+            raise
+        finally:
+            try:
+                manager.unsubscribe(target, sub)
+            except Exception:
+                pass
 
     def agy_prompt(
         self,

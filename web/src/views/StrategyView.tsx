@@ -15,12 +15,16 @@ import {
   cancelStrategyImport,
   confirmStrategyImport,
   confirmStrategyShare,
+  coverageSummary,
+  formatStrategyTimestamp,
   getStrategyHandoffSnapshot,
   getStrategyOverview,
   getStrategyWorkspace,
   getStrategyWorkspaceSupport,
   isStrategySessionHandle,
   listStrategyOriginals,
+  mergeAgySnapshot,
+  parseStrategyHandoffSnapshot,
   previewStrategyImport,
   previewStrategyShare,
   removeStrategyShortcut,
@@ -28,6 +32,7 @@ import {
   scanStrategyOriginals,
   selectStrategyProject,
   sendStrategyHandoffPrompt,
+  strategyHandoffEventsUrl,
   subscribeStrategyWorkspaceSupport,
   unlinkStrategySetup,
   type StrategyHandoffSnapshot,
@@ -410,19 +415,6 @@ function countUserText(snapshot: StrategyHandoffSnapshot | null, text: string): 
   }).length
 }
 
-function coverageSummary(coverage: Record<string, unknown>): string[] {
-  const parts: string[] = []
-  for (const [key, value] of Object.entries(coverage)) {
-    if (typeof value === 'string' && value.trim()) parts.push(`${key}: ${value.trim()}`)
-    else if (typeof value === 'number' || typeof value === 'boolean') parts.push(`${key}: ${String(value)}`)
-    else if (Array.isArray(value)) {
-      const items = value.filter((item): item is string => typeof item === 'string' && item.trim() !== '')
-      if (items.length) parts.push(`${key}: ${items.join(', ')}`)
-    }
-  }
-  return parts
-}
-
 function sourceSummary(source: Record<string, unknown>): string[] {
   const parts: string[] = []
   for (const key of ['app', 'host']) {
@@ -469,6 +461,8 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
   const [agyLoading, setAgyLoading] = useState(false)
   const [agyError, setAgyError] = useState('')
   const [agyRefreshTick, setAgyRefreshTick] = useState(0)
+  const [agyLoadingEarlier, setAgyLoadingEarlier] = useState(false)
+  const [agyPolling, setAgyPolling] = useState(false)
   const [agySending, setAgySending] = useState(false)
   const [agySendNotice, setAgySendNotice] = useState('')
   const [agySendError, setAgySendError] = useState('')
@@ -710,15 +704,21 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
       setAgySnapshotKey('')
       setAgyLoading(false)
       setAgyError('')
+      setAgyPolling(false)
+      setAgyLoadingEarlier(false)
       return
     }
     let cancelled = false
     setAgyLoading(true)
     setAgyError('')
+    setAgyPolling(false)
+    setAgyLoadingEarlier(false)
     getStrategyHandoffSnapshot(agyHandoffKey)
       .then((next) => {
         if (cancelled) return
-        setAgySnapshot(next)
+        setAgySnapshot((prev) =>
+          mergeAgySnapshot(prev && prev.handoff_key === agyHandoffKey ? prev : null, next),
+        )
         setAgySnapshotKey(agyHandoffKey)
       })
       .catch((err: unknown) => {
@@ -734,6 +734,96 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
       cancelled = true
     }
   }, [agyHandoffKey, agyNativeOnly, agyRefreshTick])
+
+  // Live Neon replies: subscribe to the opaque handoff event stream while this
+  // imported AGY handoff is active. Snapshot frames merge with earlier pages.
+  useEffect(() => {
+    if (!agyHandoffKey || agyNativeOnly) return
+    if (typeof EventSource === 'undefined') return
+    let cancelled = false
+    let refreshTimer: ReturnType<typeof setTimeout> | null = null
+    const applySnapshot = (next: StrategyHandoffSnapshot) => {
+      if (cancelled) return
+      setAgySnapshot((prev) =>
+        mergeAgySnapshot(prev && prev.handoff_key === agyHandoffKey ? prev : null, next),
+      )
+      setAgySnapshotKey(agyHandoffKey)
+      setAgyLoading(false)
+      setAgyError('')
+      if (next.state && next.state !== 'working' && next.state !== 'loading') setAgyPolling(false)
+    }
+    const refresh = () => {
+      void getStrategyHandoffSnapshot(agyHandoffKey)
+        .then((next) => {
+          if (!cancelled) applySnapshot(next)
+        })
+        .catch(() => {})
+    }
+    const scheduleRefresh = () => {
+      if (refreshTimer != null) return
+      refreshTimer = setTimeout(() => {
+        refreshTimer = null
+        refresh()
+      }, 250)
+    }
+    const es = new EventSource(strategyHandoffEventsUrl(agyHandoffKey))
+    const onSnapshot = (ev: MessageEvent) => {
+      if (typeof ev.data !== 'string' || !ev.data) return
+      try {
+        const raw = JSON.parse(ev.data) as unknown
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return
+        applySnapshot(parseStrategyHandoffSnapshot(raw as Record<string, unknown>))
+      } catch {
+        // ignore malformed snapshot frame
+      }
+    }
+    const onUpdate = () => scheduleRefresh()
+    es.addEventListener('snapshot', onSnapshot)
+    es.addEventListener('update', onUpdate)
+    return () => {
+      cancelled = true
+      if (refreshTimer != null) clearTimeout(refreshTimer)
+      es.removeEventListener('snapshot', onSnapshot)
+      es.removeEventListener('update', onUpdate)
+      es.close()
+    }
+  }, [agyHandoffKey, agyNativeOnly])
+
+  // Bounded fallback poll only while a turn is working/loading or a reply is expected.
+  useEffect(() => {
+    const state = activeAgySnapshot?.state
+    if (state === 'working' || state === 'loading') setAgyPolling(true)
+  }, [activeAgySnapshot?.state])
+
+  useEffect(() => {
+    if (!agyHandoffKey || agyNativeOnly || !agyPolling) return
+    let cancelled = false
+    const startedAt = Date.now()
+    const tick = () => {
+      if (cancelled) return
+      if (Date.now() - startedAt > 60000) {
+        setAgyPolling(false)
+        return
+      }
+      getStrategyHandoffSnapshot(agyHandoffKey)
+        .then((next) => {
+          if (cancelled) return
+          setAgySnapshot((prev) =>
+            mergeAgySnapshot(prev && prev.handoff_key === agyHandoffKey ? prev : null, next),
+          )
+          setAgySnapshotKey(agyHandoffKey)
+          setAgyError('')
+          if (next.state && next.state !== 'working' && next.state !== 'loading') setAgyPolling(false)
+        })
+        .catch(() => {})
+    }
+    const timer = setInterval(tick, 1500)
+    tick()
+    return () => {
+      cancelled = true
+      clearInterval(timer)
+    }
+  }, [agyHandoffKey, agyNativeOnly, agyPolling])
 
   useEffect(() => {
     if (!showAgy || agyHasFallback) return
@@ -1176,6 +1266,7 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
       if (agyKeyRef.current === setupKeyAtSend) {
         setAgyDraft('')
         setAgySendNotice('Prompt sent.')
+        setAgyPolling(true)
         setAgyRefreshTick((value) => value + 1)
       }
     } catch (err: unknown) {
@@ -1199,6 +1290,7 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
           setAgyLoading(false)
           setAgyDraft('')
           setAgySendNotice('Prompt delivered.')
+          setAgyPolling(true)
         }
       } else {
         setUncertainByKey((prev) => ({ ...prev, [setupKeyAtSend]: pending }))
@@ -1223,6 +1315,39 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
       scrollTimerRef.current = null
       persistAgyScroll(agyKeyRef.current, scrollTopRef.current)
     }, 150)
+  }
+
+  const loadEarlierAgy = async () => {
+    if (!agyHandoffKey || agyLoadingEarlier || !activeAgySnapshot) return
+    const before =
+      activeAgySnapshot.window_offset > 0
+        ? activeAgySnapshot.window_offset
+        : activeAgySnapshot.messages.length
+    if (before <= 0) return
+    const el = agyTranscriptRef.current
+    const prevHeight = el ? el.scrollHeight : 0
+    const prevTop = el ? el.scrollTop : 0
+    setAgyLoadingEarlier(true)
+    try {
+      const page = await getStrategyHandoffSnapshot(agyHandoffKey, { before, limit: 30 })
+      setAgySnapshot((prev) =>
+        mergeAgySnapshot(prev && prev.handoff_key === agyHandoffKey ? prev : null, page),
+      )
+      setAgySnapshotKey(agyHandoffKey)
+      setAgyError('')
+      if (el && typeof window !== 'undefined') {
+        const adjust = () => {
+          const delta = el.scrollHeight - prevHeight
+          if (delta > 0) el.scrollTop = prevTop + delta
+        }
+        if (typeof window.requestAnimationFrame === 'function') window.requestAnimationFrame(adjust)
+        else window.setTimeout(adjust, 0)
+      }
+    } catch (err: unknown) {
+      setAgyError(strategyErrorMessage(err, 'Could not load earlier messages.'))
+    } finally {
+      setAgyLoadingEarlier(false)
+    }
   }
 
   const opencodeHandle = opencodeSetup?.session_handle ?? ''
@@ -1412,29 +1537,36 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
           >
             <p className="text-foreground">Responding: {agyResponding}</p>
             <p>Imported: {agyImported ? 'Yes' : 'No'}</p>
-            {activeAgySnapshot?.state ? <p>State: {activeAgySnapshot.state}</p> : null}
-            {agySourceParts.length ? <p className="break-words">Source: {agySourceParts.join(' · ')}</p> : null}
-            <p className="break-words">
-              Coverage: {agyCoverageParts.length ? agyCoverageParts.join(' · ') : 'not reported'}
-            </p>
-            <div>
-              <p>Omissions: {agyAttributionOmissions.length ? '' : 'none'}</p>
-              {agyAttributionOmissions.length ? (
-                <ul className="list-disc pl-4">
-                  {agyAttributionOmissions.map((item, index) => (
-                    <li key={`omission-${index}`} className="break-words">
-                      {item}
-                    </li>
-                  ))}
-                </ul>
-              ) : null}
-            </div>
-            {agyNoSyncNotice ? <p className="break-words">{agyNoSyncNotice}</p> : null}
             {activeAgySnapshot && activeAgySnapshot.available !== true ? (
               <p role="status" className="text-foreground">
                 Conversation unavailable: {activeAgySnapshot.reason || 'not available'}
               </p>
             ) : null}
+            <details data-testid="strategy-agy-provenance" className="group">
+              <summary className="cursor-pointer select-none text-[11px] text-muted-foreground">
+                Provenance &amp; coverage details
+              </summary>
+              <div className="flex flex-col gap-0.5 pt-1">
+                {activeAgySnapshot?.state ? <p>State: {activeAgySnapshot.state}</p> : null}
+                {agySourceParts.length ? <p className="break-words">Source: {agySourceParts.join(' · ')}</p> : null}
+                <p className="break-words">
+                  Coverage: {agyCoverageParts.length ? agyCoverageParts.join(' · ') : 'not reported'}
+                </p>
+                <div>
+                  <p>Omissions: {agyAttributionOmissions.length ? '' : 'none'}</p>
+                  {agyAttributionOmissions.length ? (
+                    <ul className="list-disc pl-4">
+                      {agyAttributionOmissions.map((item, index) => (
+                        <li key={`omission-${index}`} className="break-words">
+                          {item}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
+                </div>
+                {agyNoSyncNotice ? <p className="break-words">{agyNoSyncNotice}</p> : null}
+              </div>
+            </details>
           </div>
           <div
             ref={agyTranscriptRef}
@@ -1442,6 +1574,18 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
             onScroll={handleAgyTranscriptScroll}
             className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-3 text-xs"
           >
+            {activeAgySnapshot &&
+            (activeAgySnapshot.has_more || activeAgySnapshot.window_offset > 0) ? (
+              <button
+                type="button"
+                data-testid="strategy-agy-load-earlier"
+                className={`${PAIRED_BUTTON} self-center`}
+                disabled={agyLoadingEarlier}
+                onClick={() => void loadEarlierAgy()}
+              >
+                {agyLoadingEarlier ? 'Loading earlier…' : 'Load earlier messages'}
+              </button>
+            ) : null}
             {agyBusy ? (
               <p role="status" className="text-muted-foreground">
                 Loading conversation…
@@ -1966,6 +2110,14 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
                           <span className="font-medium text-foreground">
                             {original.title || 'Untitled conversation'}
                           </span>
+                          {formatStrategyTimestamp(original.updated_at || original.created_at) ? (
+                            <span
+                              data-testid="strategy-original-updated"
+                              className="text-[11px] text-muted-foreground"
+                            >
+                              {formatStrategyTimestamp(original.updated_at || original.created_at)}
+                            </span>
+                          ) : null}
                           <span className="text-[11px] text-muted-foreground">
                             {clientLabel(original.client) || original.client}
                           </span>
@@ -2062,8 +2214,10 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
                   {importPreview.no_sync_notice ? (
                     <p className="break-words text-[11px] text-muted-foreground">{importPreview.no_sync_notice}</p>
                   ) : null}
-                  <p className="text-[11px] text-foreground">
-                    Nothing is saved until you confirm. Confirming imports this conversation once.
+                  <p data-testid="strategy-import-transfer-note" className="text-[11px] text-foreground">
+                    One-time transfer: transfer the conversation from the App into the isolated CLI scope
+                    first; Amaryl then re-attaches that native CLI session. Nothing is saved until you
+                    confirm.
                   </p>
                   <div className="flex flex-wrap items-center gap-2">
                     <button
