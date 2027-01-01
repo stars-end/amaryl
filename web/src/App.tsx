@@ -65,7 +65,7 @@ import { partitionInbox } from './lib/inboxModel'
 import { buildAwaySnapshot } from './lib/awayDigest'
 import { actionableNeeds, nextIdAfterAnswer, nextNeedsItem, nextNeedsPreview } from './lib/needsNext'
 import { IssuesView } from './views/IssuesView'
-import { StrategyView } from './views/StrategyView'
+import { PairedStrategyView, StrategyView } from './views/StrategyView'
 import {
   decisionToContextChip,
   dedupeContextChips,
@@ -301,6 +301,7 @@ export function App() {
   const workspaceKind = workspaceKindForRoute(workspaceSnapshot, route)
   const customWorkspace = route.name === 'workspace' && route.workspace !== 'execution' && route.workspace !== STRATEGY_WORKSPACE
   const mainCanvasRoute = route.name === 'session' || (route.name === 'workspace' && route.workspace === 'execution')
+  const strategyWindow = route.name === 'strategy' || (route.name === 'workspace' && route.workspace === STRATEGY_WORKSPACE)
   const activeConfiguredWorkspace = route.name === 'workspace' ? workspaceById(workspaceSnapshot, route.workspace) : null
   const routeTabRef = useRef(route.name === 'fleet' ? route.tab || 'activity' : 'activity')
   routeTabRef.current = route.name === 'fleet' ? route.tab || 'activity' : 'activity'
@@ -3836,8 +3837,15 @@ export function App() {
         onResolveGate={onResolveReviewGate}
       />
     )
-  else if (route.name === 'strategy' || (route.name === 'workspace' && route.workspace === STRATEGY_WORKSPACE))
-    view = renderStrategyPanel(route.section || 'overview', route.topicId)
+  else if (route.name === 'strategy') view = renderStrategyPanel(route.section || 'overview', route.topicId)
+  else if (route.name === 'workspace' && route.workspace === STRATEGY_WORKSPACE)
+    view = (
+      <PairedStrategyView
+        section={route.section}
+        topicId={route.topicId}
+        onNavigate={(next) => navigate(workspaceRouteFor(route, next))}
+      />
+    )
   else if (customWorkspace) {
     view = activeConfiguredWorkspace ? (
       <WorkspacePanels
@@ -4030,7 +4038,7 @@ export function App() {
         )}
       </main>
 
-      {railOpen && (
+      {railOpen && !strategyWindow && (
         <InboxRail
           overlay={railOverlay}
           tab={railPane}
