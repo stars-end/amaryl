@@ -1714,32 +1714,32 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
           <div className={showAgy ? paneWrapperClass : 'hidden'}>{agyPane}</div>
         </div>
 
-        <div
-          ref={sharedPaneRef}
-          tabIndex={narrow && narrowPane === 'shared' ? -1 : undefined}
-          data-testid={narrow && narrowPane === 'shared' ? 'strategy-shared-pane' : undefined}
-          className={
-            narrow
-              ? narrowPane === 'shared'
+        {!narrow || narrowPane === 'shared' ? (
+          <div
+            ref={sharedPaneRef}
+            tabIndex={narrow ? -1 : undefined}
+            data-testid={narrow ? 'strategy-shared-pane' : undefined}
+            className={
+              narrow
                 ? 'flex min-h-0 min-w-0 flex-1 flex-col p-2 focus-visible:outline-none'
                 : 'flex min-h-0 min-w-0 shrink-0 flex-col py-2 pr-2'
-              : 'flex min-h-0 min-w-0 shrink-0 flex-col py-2 pr-2'
-          }
-        >
-          <StrategyCompanionRail
-            key={agyKey || 'none'}
-            overview={overview}
-            initialTab={railTab}
-            activeTab={railTab}
-            onTabChange={handleRailTabChange}
-            collapsed={narrow ? narrowPane !== 'shared' : railCollapsed}
-            onCollapsedChange={handleRailCollapsedChange}
-            onOpenTopic={(nextTopicId) =>
-              onNavigate({ name: 'strategy', section: 'discussions', topicId: nextTopicId })
             }
-            viewportWidth={viewportWidth}
-          />
-        </div>
+          >
+            <StrategyCompanionRail
+              key={agyKey || 'none'}
+              overview={overview}
+              initialTab={railTab}
+              activeTab={railTab}
+              onTabChange={handleRailTabChange}
+              collapsed={narrow ? false : railCollapsed}
+              onCollapsedChange={handleRailCollapsedChange}
+              onOpenTopic={(nextTopicId) =>
+                onNavigate({ name: 'strategy', section: 'discussions', topicId: nextTopicId })
+              }
+              viewportWidth={viewportWidth}
+            />
+          </div>
+        ) : null}
       </div>
 
       {continueOpen ? (

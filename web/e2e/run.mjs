@@ -147,6 +147,8 @@ const SPECS = [
   'strategyDestination.e2e.mjs',
   // Appended last so every earlier spec keeps its CI shard.
   'workspaces.e2e.mjs',
+  // Appended last so every earlier spec keeps its CI shard.
+  'strategyRailNarrow.e2e.mjs',
 ]
 for (const spec of shard(SPECS)) {
   console.log(`\n== ${spec} ==`)
