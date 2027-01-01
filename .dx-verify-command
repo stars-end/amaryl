@@ -1,0 +1,1 @@
+pytest tests/test_strategy_workspaces.py && npm --prefix web test && npm --prefix web run build

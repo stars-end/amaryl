@@ -447,32 +447,32 @@ describe('layoutProfiles: which saved URLs the session list may clear', () => {
 describe('layoutProfiles: paired strategy setups', () => {
   const handle = 'sh1_' + 'a'.repeat(32)
   const handoff = 'hk1_' + 'b'.repeat(32)
-  const key = strategySetupKey('affordabot-v3', 'opencode', handle)
-  const railKey = strategySetupKey('prime', 'opencode', 'prime:opencode')
+  const key = strategySetupKey('domain-alpha', 'opencode', handle)
+  const railKey = strategySetupKey('domain-beta', 'opencode', 'domain-beta:opencode')
 
   it('keys a private setup by project, client and opaque destination, never pane position', () => {
     assert.equal(STRATEGY_SETUPS_KEY, 'amaryl.strategy.setups.v1')
     assert.equal(STRATEGY_SETUPS_VERSION, 1)
     assert.deepEqual(
       STRATEGY_PROJECTS.map((p) => p.id),
-      ['affordabot-v3', 'prime', 'asl'],
+      ['domain-alpha', 'domain-beta', 'domain-gamma'],
     )
-    assert.deepEqual(STRATEGY_PROJECT_IDS, ['affordabot-v3', 'prime', 'asl'])
-    assert.equal(key, 'affordabot-v3:opencode:' + handle)
-    assert.equal(strategySetupKey('asl', 'agy', handoff), 'asl:agy:' + handoff)
-    assert.equal(railKey, 'prime:opencode:prime:opencode')
+    assert.deepEqual(STRATEGY_PROJECT_IDS, ['domain-alpha', 'domain-beta', 'domain-gamma'])
+    assert.equal(key, 'domain-alpha:opencode:' + handle)
+    assert.equal(strategySetupKey('domain-gamma', 'agy', handoff), 'domain-gamma:agy:' + handoff)
+    assert.equal(railKey, 'domain-beta:opencode:domain-beta:opencode')
     assert.equal(isStrategySetupKey(key), true)
     assert.equal(isStrategySetupKey(railKey), true)
     // Unsafe or mismatched references never become a key.
-    assert.equal(strategySetupKey('affordabot-v3', 'opencode', ''), '')
-    assert.equal(strategySetupKey('affordabot-v3', 'opencode', 'ses_abc123'), '')
-    assert.equal(strategySetupKey('affordabot-v3', 'opencode', 'sh1_' + 'A'.repeat(32)), '')
-    assert.equal(strategySetupKey('affordabot-v3', 'opencode', 'sh1_short'), '')
-    assert.equal(strategySetupKey('affordabot-v3', 'opencode', 'prime:opencode'), '')
-    assert.equal(strategySetupKey('affordabot-v3', 'opencode', 'affordabot-v3:agy'), '')
+    assert.equal(strategySetupKey('domain-alpha', 'opencode', ''), '')
+    assert.equal(strategySetupKey('domain-alpha', 'opencode', 'ses_abc123'), '')
+    assert.equal(strategySetupKey('domain-alpha', 'opencode', 'sh1_' + 'A'.repeat(32)), '')
+    assert.equal(strategySetupKey('domain-alpha', 'opencode', 'sh1_short'), '')
+    assert.equal(strategySetupKey('domain-alpha', 'opencode', 'domain-beta:opencode'), '')
+    assert.equal(strategySetupKey('domain-alpha', 'opencode', 'domain-alpha:agy'), '')
     assert.equal(strategySetupKey('../etc', 'opencode', handle), '')
-    assert.equal(strategySetupKey('affordabot-v3', 'other', handle), '')
-    assert.equal(strategySetupKey('affordabot-v3', 'opencode', 'affordabot-v3:opencode:extra'), '')
+    assert.equal(strategySetupKey('domain-alpha', 'other', handle), '')
+    assert.equal(strategySetupKey('domain-alpha', 'opencode', 'domain-alpha:opencode:extra'), '')
     assert.equal(isStrategySetupKey('not a key'), false)
     assert.equal(isStrategySetupKey(''), false)
     assert.equal(isStrategySetupKey(42), false)
@@ -483,7 +483,7 @@ describe('layoutProfiles: paired strategy setups', () => {
     fc.assert(
       fc.property(
         fc.string({ maxLength: 80 }),
-        fc.constantFrom('affordabot-v3', 'prime', 'asl', '', 'bad id', 'x:y'),
+        fc.constantFrom('domain-alpha', 'domain-beta', 'domain-gamma', '', 'bad id', 'x:y'),
         fc.constantFrom('opencode', 'agy', 'other', ''),
         fc.string({ maxLength: 80 }),
         (ref, project, client, extra) => {
@@ -521,7 +521,7 @@ describe('layoutProfiles: paired strategy setups', () => {
         },
         [railKey]: { railTab: 'bogus', focus: 'Bad Focus', scroll: {} },
         'not-a-key': { draft: 'kept out' },
-        ['prime:agy:sh1_' + 'c'.repeat(32)]: { railCollapsed: 'yes' },
+        ['domain-beta:agy:sh1_' + 'c'.repeat(32)]: { railCollapsed: 'yes' },
       },
     })
     assert.equal(cleaned.version, STRATEGY_SETUPS_VERSION)
@@ -537,7 +537,7 @@ describe('layoutProfiles: paired strategy setups', () => {
     assert.equal('unexpected' in (record as object), false)
     assert.equal(cleaned.setups[railKey], undefined)
     assert.equal(cleaned.setups['not-a-key'], undefined)
-    assert.equal(cleaned.setups['prime:agy:sh1_' + 'c'.repeat(32)], undefined)
+    assert.equal(cleaned.setups['domain-beta:agy:sh1_' + 'c'.repeat(32)], undefined)
   })
 
   it('withStrategySetup merges, preserves other keys and stays immutable', () => {
@@ -572,7 +572,7 @@ describe('layoutProfiles: paired strategy setups', () => {
     assert.equal(removed.setups[key], undefined)
     assert.deepEqual(removed.setups[railKey], { railCollapsed: false })
     assert.equal(removeStrategySetup(doc, 'bad'), doc)
-    assert.equal(removeStrategySetup(doc, 'prime:agy:sh1_' + 'd'.repeat(32)), doc)
+    assert.equal(removeStrategySetup(doc, 'domain-beta:agy:sh1_' + 'd'.repeat(32)), doc)
   })
 
   it('persists and reads back the versioned document; malformed storage reads as empty', () => {

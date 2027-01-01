@@ -867,30 +867,91 @@ class WorkspaceStore:
 # Paired Strategy workspace: persistent setups, opaque handles, consent shares
 # ---------------------------------------------------------------------------
 
-STRATEGY_WORKSPACE_PROJECTS: tuple[tuple[str, str], ...] = (
-    ("affordabot-v3", "Affordabot V3"),
-    ("prime", "Prime"),
-    ("asl", "ASL"),
+DEFAULT_STRATEGY_PROJECTS: tuple[tuple[str, str], ...] = (
+    ("domain-alpha", "Alpha"),
+    ("domain-beta", "Beta"),
+    ("domain-gamma", "Gamma"),
 )
-STRATEGY_WORKSPACE_CLIENTS: tuple[dict[str, str], ...] = (
+DEFAULT_STRATEGY_CLIENTS: tuple[dict[str, str], ...] = (
     {
         "id": "opencode",
         "label": "OpenCode",
-        "participant": "astra",
-        "display": "Astra",
+        "participant": "opencode",
+        "display": "OpenCode",
         "app": "opencode-desktop",
     },
     {
         "id": "agy",
         "label": "Antigravity",
-        "participant": "neon",
-        "display": "Neon",
+        "participant": "agy",
+        "display": "Antigravity",
         "app": "antigravity-app",
     },
 )
-PROJECT_IDS = tuple(pid for pid, _ in STRATEGY_WORKSPACE_PROJECTS)
-PROJECT_LABELS = dict(STRATEGY_WORKSPACE_PROJECTS)
-CLIENT_BY_ID = {row["id"]: row for row in STRATEGY_WORKSPACE_CLIENTS}
+
+
+def strategy_workspace_projects(cfg: Any = None) -> tuple[tuple[str, str], ...]:
+    """Strategy projects derived from config workspaces (kind='strategy').
+
+    Falls back to generic synthetic project ids when the config declares none so
+    public defaults never carry private product names.
+    """
+    rows: list[tuple[int, str, str]] = []
+    workspaces = getattr(cfg, "workspaces", None) if cfg is not None else None
+    if isinstance(workspaces, Mapping):
+        for key, ws in workspaces.items():
+            kind = str(getattr(ws, "kind", "") or "").strip().lower()
+            if kind != "strategy":
+                continue
+            pid = str(getattr(ws, "id", "") or key or "").strip()
+            if not pid:
+                continue
+            label = str(getattr(ws, "title", "") or "").strip() or pid
+            try:
+                order = int(getattr(ws, "order", 0) or 0)
+            except (TypeError, ValueError):
+                order = 0
+            rows.append((order, pid, label))
+    if not rows:
+        return DEFAULT_STRATEGY_PROJECTS
+    rows.sort(key=lambda item: (item[0], item[1]))
+    return tuple((pid, label) for _, pid, label in rows)
+
+
+def strategy_workspace_clients(cfg: Any = None) -> tuple[dict[str, str], ...]:
+    """Strategy client rows with participant labels from config participants.
+
+    A strategy participant names a client when its id, target or an alias is the
+    client id. Without matching config the generic defaults apply.
+    """
+    defaults = {row["id"]: dict(row) for row in DEFAULT_STRATEGY_CLIENTS}
+    participants = getattr(cfg, "participants", None) if cfg is not None else None
+    if isinstance(participants, Mapping):
+        for key in sorted(participants):
+            p = participants[key]
+            if str(getattr(p, "kind", "") or "").strip().lower() != "strategy":
+                continue
+            pid = str(getattr(p, "id", "") or key or "").strip()
+            tokens = {pid.lower(), str(getattr(p, "target", "") or "").strip().lower()}
+            aliases = getattr(p, "aliases", None) or []
+            if isinstance(aliases, (list, tuple)):
+                tokens.update(str(a or "").strip().lower() for a in aliases)
+            display = str(getattr(p, "display", "") or "").strip()
+            for cid in ("opencode", "agy"):
+                row = defaults[cid]
+                if row["participant"] != DEFAULT_STRATEGY_CLIENTS[0 if cid == "opencode" else 1]["participant"]:
+                    continue
+                if cid in tokens and pid:
+                    row["participant"] = pid
+                    row["display"] = display or pid
+    return tuple(defaults[cid] for cid in ("opencode", "agy"))
+
+
+STRATEGY_WORKSPACE_PROJECTS = DEFAULT_STRATEGY_PROJECTS
+STRATEGY_WORKSPACE_CLIENTS = DEFAULT_STRATEGY_CLIENTS
+PROJECT_IDS = tuple(pid for pid, _ in DEFAULT_STRATEGY_PROJECTS)
+PROJECT_LABELS = dict(DEFAULT_STRATEGY_PROJECTS)
+CLIENT_BY_ID = {row["id"]: row for row in DEFAULT_STRATEGY_CLIENTS}
 CLIENT_IDS = tuple(CLIENT_BY_ID)
 STRATEGY_BINDING_REVISION = "strategy-workspace-v1"
 _STRATEGY_WORKSPACE_INITIAL_REVISION = hashlib.sha256(
@@ -1021,6 +1082,12 @@ class StrategyWorkspaceService:
         discovery: Callable[..., Iterable[Mapping[str, Any]]] | None = None,
     ) -> None:
         self.cfg = cfg
+        self.projects = strategy_workspace_projects(cfg)
+        self.project_ids = tuple(pid for pid, _ in self.projects)
+        self.project_labels = dict(self.projects)
+        self.clients = strategy_workspace_clients(cfg)
+        self.client_by_id = {row["id"]: row for row in self.clients}
+        self.client_ids = tuple(self.client_by_id)
         if state_dir is not None:
             base = Path(state_dir).expanduser()
         elif cfg is not None and getattr(cfg, "state_dir", None) is not None:
@@ -1058,8 +1125,8 @@ class StrategyWorkspaceService:
         return {
             "version": 1,
             "revision": _STRATEGY_WORKSPACE_INITIAL_REVISION,
-            "selected_project": PROJECT_IDS[0],
-            "projects": {pid: self._empty_project() for pid in PROJECT_IDS},
+            "selected_project": self.project_ids[0],
+            "projects": {pid: self._empty_project() for pid in self.project_ids},
             "originals": {},
             "pending_imports": {},
             "shares": {},
@@ -1078,24 +1145,24 @@ class StrategyWorkspaceService:
         if rev:
             state["revision"] = rev
         selected = str(data.get("selected_project") or "")
-        if selected in PROJECT_IDS:
+        if selected in self.project_ids:
             state["selected_project"] = selected
         projects = data.get("projects")
         if isinstance(projects, dict):
-            for pid in PROJECT_IDS:
+            for pid in self.project_ids:
                 row = projects.get(pid)
                 if not isinstance(row, dict):
                     continue
                 target = state["projects"][pid]
                 setups = row.get("setups")
                 if isinstance(setups, dict):
-                    for cid in CLIENT_IDS:
+                    for cid in self.client_ids:
                         entry = setups.get(cid)
                         if isinstance(entry, dict):
                             target["setups"][cid] = dict(entry)
                 pref = row.get("preferred")
                 if isinstance(pref, dict):
-                    for cid in CLIENT_IDS:
+                    for cid in self.client_ids:
                         if isinstance(pref.get(cid), str):
                             target["preferred"][cid] = pref[cid]
                 if isinstance(row.get("shortcuts"), list):
@@ -1161,7 +1228,7 @@ class StrategyWorkspaceService:
         return False, "agy_handoff_unavailable"
 
     def _client_public(self, cid: str) -> dict[str, Any]:
-        meta = CLIENT_BY_ID[cid]
+        meta = self.client_by_id[cid]
         ready, reason = self._opencode_ready() if cid == "opencode" else self._agy_ready()
         return {
             "id": cid,
@@ -1174,7 +1241,7 @@ class StrategyWorkspaceService:
         }
 
     def _public_setup(self, project: str, client: str, setup: Mapping[str, Any] | None) -> dict[str, Any]:
-        meta = CLIENT_BY_ID[client]
+        meta = self.client_by_id[client]
         out: dict[str, Any] = {
             "client": client,
             "project": project,
@@ -1254,12 +1321,12 @@ class StrategyWorkspaceService:
     def _public_snapshot(self, state: Mapping[str, Any]) -> dict[str, Any]:
         selected = str(state.get("selected_project") or "")
         projects: list[dict[str, Any]] = []
-        for pid, label in STRATEGY_WORKSPACE_PROJECTS:
+        for pid, label in self.projects:
             row = state.get("projects", {}).get(pid) or self._empty_project()
             setups = row.get("setups") or {}
             preferred = row.get("preferred") or {}
             public_setups: dict[str, Any] = {}
-            for cid in CLIENT_IDS:
+            for cid in self.client_ids:
                 entry = self._public_setup(pid, cid, setups.get(cid))
                 handle = str(entry.get("session_handle") or "")
                 entry["preferred"] = bool(handle and preferred.get(cid) == handle)
@@ -1270,12 +1337,12 @@ class StrategyWorkspaceService:
                     "label": label,
                     "selected": pid == selected,
                     "setups": public_setups,
-                    "preferred": {cid: str(preferred.get(cid) or "") for cid in CLIENT_IDS},
+                    "preferred": {cid: str(preferred.get(cid) or "") for cid in self.client_ids},
                     "shortcuts": [self._public_shortcut(item) for item in row.get("shortcuts") or []],
                     "authorship": [self._public_authorship(item) for item in row.get("authorship") or []],
                 }
             )
-        clients = [self._client_public(cid) for cid in CLIENT_IDS]
+        clients = [self._client_public(cid) for cid in self.client_ids]
         available = any(row["capability"] == "paired" for row in clients)
         return {
             "ok": True,
@@ -1301,9 +1368,9 @@ class StrategyWorkspaceService:
     def _validate_project_client(self, project: str, client: str) -> tuple[str, str]:
         pid = str(project or "").strip()
         cid = str(client or "").strip()
-        if pid not in PROJECT_IDS:
+        if pid not in self.project_ids:
             raise StrategyWorkspaceError("Unknown strategy project.")
-        if cid not in CLIENT_IDS:
+        if cid not in self.client_ids:
             raise StrategyWorkspaceError("Unknown strategy client.")
         return pid, cid
 
@@ -1357,7 +1424,7 @@ class StrategyWorkspaceService:
         participant: str = "",
         app: str = "",
     ) -> dict[str, Any]:
-        meta = CLIENT_BY_ID[client]
+        meta = self.client_by_id[client]
         p = self._principal(principal)
         return {
             "kind": "strategy",
@@ -1387,9 +1454,9 @@ class StrategyWorkspaceService:
     def _find_setup_by_handle(
         self, state: Mapping[str, Any], handle: str
     ) -> tuple[str, str, dict[str, Any]] | None:
-        for pid in PROJECT_IDS:
+        for pid in self.project_ids:
             row = state.get("projects", {}).get(pid) or {}
-            for cid in CLIENT_IDS:
+            for cid in self.client_ids:
                 setup = (row.get("setups") or {}).get(cid)
                 if isinstance(setup, dict) and str(setup.get("session_handle") or "") == handle:
                     return pid, cid, setup
@@ -1398,9 +1465,9 @@ class StrategyWorkspaceService:
     def _find_setup_by_handoff(
         self, state: Mapping[str, Any], handoff_key: str
     ) -> tuple[str, str, dict[str, Any]] | None:
-        for pid in PROJECT_IDS:
+        for pid in self.project_ids:
             row = state.get("projects", {}).get(pid) or {}
-            for cid in CLIENT_IDS:
+            for cid in self.client_ids:
                 setup = (row.get("setups") or {}).get(cid)
                 if isinstance(setup, dict) and str(setup.get("handoff_key") or "") == handoff_key:
                     return pid, cid, setup
@@ -1420,7 +1487,7 @@ class StrategyWorkspaceService:
 
     def select_project(self, project: str, *, expected_revision: str = "", principal: str = "") -> dict[str, Any]:
         pid = str(project or "").strip()
-        if pid not in PROJECT_IDS:
+        if pid not in self.project_ids:
             raise StrategyWorkspaceError("Unknown strategy project.")
 
         def apply(state: dict[str, Any]) -> dict[str, Any]:
@@ -1470,7 +1537,7 @@ class StrategyWorkspaceService:
                         "id": "",
                         "client": cid,
                         "title": redact_strategy_text(str(original.get("title") or "")),
-                        "app": str(original.get("app") or CLIENT_BY_ID[cid]["app"]),
+                        "app": str(original.get("app") or self.client_by_id[cid]["app"]),
                         "original_handle": handle,
                         "created_at": "",
                         "verified": True,
@@ -1482,7 +1549,7 @@ class StrategyWorkspaceService:
                 "id": new_opaque_handle(HANDOFF_KEY_PREFIX),
                 "client": cid,
                 "title": str(title or original.get("title") or "").strip() or "Private shortcut",
-                "app": str(original.get("app") or CLIENT_BY_ID[cid]["app"]),
+                "app": str(original.get("app") or self.client_by_id[cid]["app"]),
                 "original_handle": handle,
                 "created_at": _now_iso(),
                 "verified": True,
@@ -1501,7 +1568,7 @@ class StrategyWorkspaceService:
         principal: str = "",
     ) -> dict[str, Any]:
         pid = str(project or "").strip()
-        if pid not in PROJECT_IDS:
+        if pid not in self.project_ids:
             raise StrategyWorkspaceError("Unknown strategy project.")
         sid = str(shortcut_id or "").strip()
         if not sid:
@@ -1564,9 +1631,9 @@ class StrategyWorkspaceService:
         reason: str = "",
     ) -> dict[str, Any]:
         cid = str(client or "").strip()
-        if cid not in CLIENT_IDS:
+        if cid not in self.client_ids:
             raise StrategyWorkspaceError("Unknown strategy client.")
-        meta = CLIENT_BY_ID[cid]
+        meta = self.client_by_id[cid]
         app_value = str(app or meta["app"]).strip()
         raw: dict[str, Any] = {
             "raw_session_id": str(raw_session_id or "").strip(),
@@ -1682,14 +1749,14 @@ class StrategyWorkspaceService:
         }
 
     def _assert_original_not_elsewhere(self, state: Mapping[str, Any], project: str, handle: str) -> None:
-        for other_pid in PROJECT_IDS:
+        for other_pid in self.project_ids:
             if other_pid == project:
                 continue
             other = state.get("projects", {}).get(other_pid) or {}
             for item in other.get("shortcuts") or []:
                 if str(item.get("original_handle") or "") == handle:
                     raise StrategyWorkspaceForbidden("The selected original is already linked to another project.")
-            for cid2 in CLIENT_IDS:
+            for cid2 in self.client_ids:
                 entry = (other.get("setups") or {}).get(cid2)
                 if isinstance(entry, dict) and str(entry.get("original_handle") or "") == handle:
                     raise StrategyWorkspaceForbidden("The selected original is already linked to another project.")
@@ -1702,7 +1769,7 @@ class StrategyWorkspaceService:
             "directory": str(raw.get("directory") or ""),
             "raw_target_name": str(raw.get("target_name") or self._opencode_target),
             "upstream_ref": str(raw.get("upstream_ref") or ""),
-            "app": str(original.get("app") or CLIENT_BY_ID["opencode"]["app"]),
+            "app": str(original.get("app") or self.client_by_id["opencode"]["app"]),
         }
 
     def _public_agy_preview(self, preview: Mapping[str, Any], original_handle: str) -> dict[str, Any]:
@@ -1755,7 +1822,7 @@ class StrategyWorkspaceService:
         original: Mapping[str, Any],
         principal: str,
     ) -> dict[str, Any]:
-        meta = CLIENT_BY_ID[client]
+        meta = self.client_by_id[client]
         return {
             "client": client,
             "project": project,
@@ -1930,9 +1997,9 @@ class StrategyWorkspaceService:
                         "no_sync_notice": pending["no_sync_notice"],
                         "project": pid,
                         "client": cid,
-                        "participant": CLIENT_BY_ID[cid]["participant"],
-                        "display": CLIENT_BY_ID[cid]["display"],
-                        "app": CLIENT_BY_ID[cid]["app"],
+                        "participant": self.client_by_id[cid]["participant"],
+                        "display": self.client_by_id[cid]["display"],
+                        "app": self.client_by_id[cid]["app"],
                         "title": redact_strategy_text(str(original_copy.get("title") or "")),
                         "original_handle": handle,
                     }
@@ -1957,7 +2024,7 @@ class StrategyWorkspaceService:
             preview = agy.preview(
                 thread,
                 source_host=str(original_copy.get("host") or "native"),
-                source_app=str(original_copy.get("app") or CLIENT_BY_ID[cid]["app"]),
+                source_app=str(original_copy.get("app") or self.client_by_id[cid]["app"]),
                 destination_target="",
             )
         except Exception as exc:
@@ -2012,9 +2079,9 @@ class StrategyWorkspaceService:
                 "native_transfer": public["native_transfer"],
                 "project": pid,
                 "client": cid,
-                "participant": CLIENT_BY_ID[cid]["participant"],
-                "display": CLIENT_BY_ID[cid]["display"],
-                "app": CLIENT_BY_ID[cid]["app"],
+                "participant": self.client_by_id[cid]["participant"],
+                "display": self.client_by_id[cid]["display"],
+                "app": self.client_by_id[cid]["app"],
                 "title": redact_strategy_text(str(original_copy.get("title") or "")),
                 "original_handle": handle,
             }
@@ -2220,9 +2287,9 @@ class StrategyWorkspaceService:
         setup = {
             "client": "agy",
             "project": pid,
-            "participant": CLIENT_BY_ID["agy"]["participant"],
-            "display": CLIENT_BY_ID["agy"]["display"],
-            "app": CLIENT_BY_ID["agy"]["app"],
+            "participant": self.client_by_id["agy"]["participant"],
+            "display": self.client_by_id["agy"]["display"],
+            "app": self.client_by_id["agy"]["app"],
             "mode": "handoff_complete",
             "session_handle": "",
             "handoff_key": key,
@@ -2340,8 +2407,8 @@ class StrategyWorkspaceService:
                     error="replacement_confirmation_required",
                 )
             auth = {
-                "participant": active_previous.get("participant") or CLIENT_BY_ID[client]["participant"],
-                "display": active_previous.get("display") or CLIENT_BY_ID[client]["display"],
+                "participant": active_previous.get("participant") or self.client_by_id[client]["participant"],
+                "display": active_previous.get("display") or self.client_by_id[client]["display"],
                 "client": client,
                 "title": active_previous.get("title") or "",
                 "session_handle": active_previous.get("session_handle") or "",

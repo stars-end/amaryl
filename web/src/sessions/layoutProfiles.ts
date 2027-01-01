@@ -355,9 +355,9 @@ export function withWorkspaceProfile(
 export const STRATEGY_SETUPS_KEY = 'amaryl.strategy.setups.v1'
 export const STRATEGY_SETUPS_VERSION = 1
 export const STRATEGY_PROJECTS: ReadonlyArray<{ id: string; label: string }> = [
-  { id: 'affordabot-v3', label: 'Affordabot V3' },
-  { id: 'prime', label: 'Prime' },
-  { id: 'asl', label: 'ASL' },
+  { id: 'domain-alpha', label: 'Alpha' },
+  { id: 'domain-beta', label: 'Beta' },
+  { id: 'domain-gamma', label: 'Gamma' },
 ]
 export const STRATEGY_PROJECT_IDS: ReadonlyArray<string> = STRATEGY_PROJECTS.map((p) => p.id)
 export const STRATEGY_CLIENTS = ['opencode', 'agy'] as const
