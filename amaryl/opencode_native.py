@@ -47,6 +47,27 @@ from .async_utils import await_or_shutdown
 PERM_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 ALLOWED_PERMISSION_DECISIONS = frozenset({"once", "always", "reject"})
 
+
+def normalize_opencode_prompt_id(raw: str) -> str:
+    """Normalize a prompt idempotency key to the OpenCode V2 `msg_` schema.
+
+    Empty ids stay empty (omitted from payloads). Ids that already carry the
+    `msg_` prefix are preserved verbatim. Any other valid id is prefixed once
+    so the mapping stays deterministic and 1:1 for idempotency.
+    """
+    clean = str(raw or "").strip()
+    if not clean:
+        return ""
+    if not PERM_ID_RE.fullmatch(clean):
+        raise OpenCodeBadRequestError("Invalid OpenCode prompt id.")
+    if clean.startswith("msg_"):
+        return clean
+    candidate = f"msg_{clean}"
+    if not PERM_ID_RE.fullmatch(candidate):
+        raise OpenCodeBadRequestError("Invalid OpenCode prompt id.")
+    return candidate
+
+
 DEFAULT_MESSAGE_LIMIT = 50
 MAX_MESSAGE_LIMIT = 200
 TOOL_INPUT_MAX_CHARS = 800
@@ -1814,9 +1835,7 @@ async def send_opencode_prompt(
     if not clean_text:
         raise OpenCodeBadRequestError("Prompt text is required.")
     clean_delivery = "queue" if str(delivery or "").strip().lower() == "queue" else "steer"
-    clean_id = str(id or message_id or "").strip()
-    if clean_id and not PERM_ID_RE.fullmatch(clean_id):
-        raise OpenCodeBadRequestError("Invalid OpenCode prompt id.")
+    clean_id = normalize_opencode_prompt_id(str(id or message_id or ""))
     headers = basic_auth_headers(
         target.password_file,
         base_headers={"accept": "application/json", "content-type": "application/json"},

@@ -1746,7 +1746,7 @@ def test_opencode_strategy_adapter_mocktransport_methods(tmp_path: Path) -> None
 
     asyncio.run(run())
     prompt_call = next(item for item in seen if item["path"].endswith("/prompt"))
-    assert prompt_call["json"]["id"] == "hk1_testkey"
+    assert prompt_call["json"]["id"] == "msg_hk1_testkey"
     assert prompt_call["json"]["delivery"] == "queue"
     asset_call = next(item for item in seen if item["path"].endswith("/asset"))
     assert asset_call["params"]["order"] == "asc"
