@@ -142,7 +142,9 @@ const settle = async (page) => {
 const spyWindowOpen = () => {
   window.__opens = []
   window.__openHandles = []
+  window.__blockOpen = false
   window.open = function (url, name) {
+    if (window.__blockOpen) return null
     const handle = {
       opener: window,
       closed: false,
@@ -239,6 +241,28 @@ async function withPage(opts, fn) {
   const ctx = await browser.newContext({ viewport: { width: opts.width, height: opts.height }, deviceScaleFactor: 1 })
   try {
     await ctx.addInitScript(spyWindowOpen)
+    if (opts.standalone) {
+      await ctx.addInitScript(() => {
+        const realMatchMedia = window.matchMedia.bind(window)
+        window.matchMedia = (query) => {
+          if (/display-mode:\s*standalone/.test(String(query))) {
+            return {
+              matches: true,
+              media: String(query),
+              onchange: null,
+              addEventListener() {},
+              removeEventListener() {},
+              addListener() {},
+              removeListener() {},
+              dispatchEvent() {
+                return false
+              },
+            }
+          }
+          return realMatchMedia(query)
+        }
+      })
+    }
     if (opts.collapsed) {
       await ctx.addInitScript(() => {
         try {
@@ -447,6 +471,89 @@ async function scenarioA4() {
       JSON.stringify(state),
     )
     await verifyClean('A4 reciprocal', page, errors, nonGet)
+  })
+
+  await withPage({ width: 1440, height: 900, standalone: true }, async ({ page, errors, nonGet }) => {
+    await open(page, '#/w/execution')
+    await page.locator('.oc-session').waitFor({ state: 'visible', timeout: 15000 })
+    const control = page.locator('[data-testid="open-strategy-window"]')
+    await control.waitFor({ state: 'visible', timeout: 15000 })
+    const composer = page.locator('textarea[data-composer="opencode"]').first()
+    await composer.waitFor({ state: 'visible', timeout: 15000 })
+    await composer.fill('standalone-draft-456')
+    await control.click()
+    await page.waitForTimeout(200)
+    const state = await page.evaluate(() => ({
+      hash: location.hash,
+      standalone: window.matchMedia('(display-mode: standalone)').matches,
+      session: Boolean(document.querySelector('.oc-session')),
+      draft: document.querySelector('textarea[data-composer="opencode"]')?.value || '',
+      opens: window.__opens,
+      handles: window.__openHandles.map((h) => ({ opener: h.opener === null ? null : 'not-null', focus: h.__focusCalls })),
+    }))
+    check(
+      'A4 desktop standalone: keeps the Open Strategy window control and the unsent draft',
+      state.standalone && state.session && state.hash === '#/w/execution' && state.draft === 'standalone-draft-456',
+      JSON.stringify({ standalone: state.standalone, session: state.session, hash: state.hash, draft: state.draft }),
+    )
+    check(
+      'A4 desktop standalone: opens/focuses one named Strategy window',
+      state.opens.length === 1 &&
+        state.opens[0].name === 'amaryl-strategy-window' &&
+        /#\/w\/strategy$/.test(state.opens[0].url) &&
+        state.handles[0]?.opener === null &&
+        state.handles[0]?.focus >= 1,
+      JSON.stringify(state),
+    )
+    await verifyClean('A4 desktop standalone', page, errors, nonGet)
+  })
+
+  await withPage({ width: 1440, height: 900 }, async ({ page, errors, nonGet }) => {
+    await open(page, '#/w/execution')
+    await page.locator('.oc-session').waitFor({ state: 'visible', timeout: 15000 })
+    const control = page.locator('[data-testid="open-strategy-window"]')
+    await control.waitFor({ state: 'visible', timeout: 15000 })
+    const composer = page.locator('textarea[data-composer="opencode"]').first()
+    await composer.waitFor({ state: 'visible', timeout: 15000 })
+    await composer.fill('blocked-draft-789')
+    await page.evaluate(() => {
+      window.__blockOpen = true
+    })
+    await control.click()
+    const toast = page.locator('[data-testid="app-toast"]')
+    await toast.waitFor({ state: 'visible', timeout: 5000 })
+    const blocked = await page.evaluate(() => ({
+      hash: location.hash,
+      session: Boolean(document.querySelector('.oc-session')),
+      draft: document.querySelector('textarea[data-composer="opencode"]')?.value || '',
+      opens: window.__opens,
+      toast: document.querySelector('[data-testid="app-toast"]')?.textContent || '',
+      buttons: Array.from(document.querySelectorAll('[data-testid="app-toast"] button')).map((b) => b.textContent.trim()),
+    }))
+    check(
+      'A4 popup blocked: Execution stays mounted with its unsent draft and no window opens',
+      blocked.hash === '#/w/execution' && blocked.session && blocked.draft === 'blocked-draft-789' && blocked.opens.length === 0,
+      JSON.stringify({ hash: blocked.hash, session: blocked.session, draft: blocked.draft, opens: blocked.opens }),
+    )
+    check(
+      'A4 popup blocked: toast offers the Open here recovery action',
+      /blocked/i.test(blocked.toast) && blocked.buttons.includes('Open here'),
+      JSON.stringify({ toast: blocked.toast, buttons: blocked.buttons }),
+    )
+    await toast.locator('button', { hasText: 'Open here' }).click()
+    if (!(await waitForPaired(page, 'A4 popup blocked recovery'))) return
+    const recovered = await page.evaluate(() => ({
+      hash: location.hash,
+      view: Boolean(document.querySelector('[data-testid="strategy-view"]')),
+      rail: Boolean(document.querySelector('[data-testid="strategy-companion-rail"]')),
+      toast: Boolean(document.querySelector('[data-testid="app-toast"]')),
+    }))
+    check(
+      'A4 popup blocked: Open here navigates in-app to the paired Strategy view',
+      recovered.hash === '#/w/strategy' && recovered.view && recovered.rail && !recovered.toast,
+      JSON.stringify(recovered),
+    )
+    await verifyClean('A4 popup blocked', page, errors, nonGet)
   })
 
   await withPage({ width: 390, height: 844 }, async ({ page, errors, nonGet }) => {
