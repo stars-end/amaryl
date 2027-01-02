@@ -45,6 +45,8 @@
  *        EVALS_SHOTS_DIR   write Model Evals review PNGs here (CI artifact), default: none
  *        SHARD=<i>/<n>   run only the specs at positions i, i+n, i+2n... (CI runs
  *        the gates as parallel shards); unset runs every spec
+ *   args: --only <a,b,...>  run just the named specs (names with or without
+ *        `.e2e.mjs`); an unknown name fails loudly instead of silently skipping
  */
 import { spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync } from 'node:fs'
@@ -190,7 +192,28 @@ const SPECS = [
   // Appended last so every earlier spec keeps its CI shard.
   'strategyForum.e2e.mjs',
 ]
-for (const spec of shard(SPECS)) {
+function selectedSpecs(argv) {
+  const flag = argv.findIndex((a) => a === '--only' || a.startsWith('--only='))
+  if (flag === -1) return shard(SPECS)
+  const raw = argv[flag].includes('=')
+    ? argv[flag].slice(argv[flag].indexOf('=') + 1)
+    : argv[flag + 1] || ''
+  const names = raw.split(',').map((s) => s.trim()).filter(Boolean)
+  if (!names.length) {
+    console.error('--only needs a comma-separated list of spec names')
+    process.exit(2)
+  }
+  const wanted = names.map((name) => (name.endsWith('.e2e.mjs') ? name : `${name}.e2e.mjs`))
+  const unknown = wanted.filter((name) => !SPECS.includes(name))
+  if (unknown.length) {
+    console.error(`unknown spec(s) for --only: ${unknown.join(', ')}`)
+    process.exit(2)
+  }
+  const keep = new Set(wanted)
+  return SPECS.filter((spec) => keep.has(spec))
+}
+
+for (const spec of selectedSpecs(process.argv.slice(2))) {
   console.log(`\n== ${spec} ==`)
   const run = spawn(process.execPath, [path.join(HERE, spec)], {
     env: { ...process.env, FIXTURE_URL: BASE, ...(SHOTS ? { SHOTS_DIR: SHOTS } : {}) },
