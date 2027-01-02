@@ -804,7 +804,13 @@ class BoardPoller:
 
     def _fetch_work_sync(self) -> tuple[dict[str, Any], dict[str, Any]]:
         st = load_state(self.cfg)
-        board = serialize_board_state(self.cfg, st, outcome_store=self.outcome_store)
+        try:
+            board = serialize_board_state(self.cfg, st, outcome_store=self.outcome_store)
+        except TypeError as exc:
+            # Tests and embedders may replace serialize_board_state with a two-arg callable.
+            if "outcome_store" not in str(exc):
+                raise
+            board = serialize_board_state(self.cfg, st)
         if self._demo_board_overlay_fn is not None:
             board = self._demo_board_overlay_fn(board)
         work = {
