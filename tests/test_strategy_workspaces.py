@@ -3329,7 +3329,7 @@ service_json = "service.json"
     assert row["updated_at"] == "2026-01-01T00:00:00Z"
     assert row["eligible"] is True
     assert row["verified"] is True
-    assert row["upstream_ref"] == "http://127.0.0.1:4100"
+    assert row["upstream_ref"] == ""
     assert row["target_name"] == "strategy-analyst"
     assert meta["excluded_ids"] == ["ses_worker1"]
     assert "ses_child1" not in meta["server_ids"]
@@ -3362,6 +3362,328 @@ def test_workspace_snapshot_preserves_service_json_internally_and_redacts_api(
     assert api_snap["ok"] is True
     assert "service_json" not in api_snap["targets"]["strategy-analyst"]
     assert "service_json" not in json.dumps(api_snap)
+
+
+def test_service_json_rotation_keeps_established_session_and_original_handle(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import base64
+
+    from amaryl.opencode_native import opencode_target_from_ref
+    from amaryl.strategy_handles import StrategySessionService
+
+    config = tmp_path / "config.toml"
+    config.write_text(
+        """
+[participants.strategy-analyst]
+kind = "strategy"
+display = "Strategy Analyst"
+
+[targets.strategy-analyst]
+kind = "strategy"
+service_json = "service.json"
+""",
+        encoding="utf-8",
+    )
+    service_path = tmp_path / "service.json"
+
+    def _write_service(url: str, password: str) -> None:
+        service_path.write_text(
+            json.dumps(
+                {
+                    "id": "svc-1",
+                    "version": "2.6.7",
+                    "url": url,
+                    "pid": 1234,
+                    "password": password,
+                }
+            ),
+            encoding="utf-8",
+        )
+
+    _write_service("http://127.0.0.1:4100", "pw-one")
+    cfg = load_config(config, demo=True)
+    cfg.demo = False
+    cfg.state_dir = tmp_path / "state"
+    cfg.web_session_server = "http://127.0.0.1:4096"
+    payload = {
+        "data": [
+            {
+                "id": "ses_rot1",
+                "title": "Rotation chat",
+                "location": {"directory": "/work/rotation"},
+                "time": {"updated": 1767225600000},
+                "parentID": None,
+                "agent": "build",
+            }
+        ]
+    }
+
+    class _Resp:
+        def __enter__(self) -> "_Resp":
+            return self
+
+        def __exit__(self, *a: Any) -> bool:
+            return False
+
+        def read(self) -> bytes:
+            return json.dumps(payload).encode("utf-8")
+
+    monkeypatch.setattr(
+        "amaryl.web.strategy_workspaces.urllib.request.urlopen",
+        lambda *a, **k: _Resp(),
+    )
+    meta = discover_opencode_sessions(cfg)
+    assert meta["originals"][0]["upstream_ref"] == ""
+
+    workspace = StrategyWorkspaceService(
+        cfg=cfg,
+        state_dir=tmp_path / "workspace",
+        discovery=lambda **kwargs: discover_opencode_sessions(cfg)["originals"],
+    )
+    first = workspace.scan_originals(client="opencode")
+    handle = first["originals"][0]["handle"]
+
+    class _FakeAdapter:
+        def probe_session(self, ref: Any, sid: str) -> dict[str, Any]:
+            return {"id": sid, "title": "Rotation chat", "directory": "/work/rotation"}
+
+    sessions = StrategySessionService(
+        _FakeAdapter(), cfg=cfg, state_dir=tmp_path / "sessions"
+    )
+    binding = {
+        "kind": "strategy",
+        "principal": "founder",
+        "client": "browser",
+        "account": "acct-alpha",
+        "project": "proj-alpha",
+        "destination": "desk-alpha",
+        "revision": "rev1",
+        "participant": "strategy-analyst",
+        "app": "opencode-desktop",
+    }
+    established = sessions.establish_session(
+        binding,
+        raw_session_id="ses_rot1",
+        title="Rotation chat",
+        directory="/work/rotation",
+        raw_target_name="strategy-analyst",
+        upstream_ref="",
+    )
+    assert established["mode"] == "direct_resume"
+    resolved = sessions.registry.resolve_session(
+        established["session_handle"], binding, operation="read"
+    ).raw
+    assert resolved.upstream_ref == ""
+    before = opencode_target_from_ref(resolved, cfg)
+    assert before.upstream_base == "http://127.0.0.1:4100"
+    assert before.password == "pw-one"
+
+    # Rotate both the dynamic port and the password; persisted refs must resolve
+    # the live service.json origin instead of failing on the old port.
+    _write_service("http://127.0.0.1:4101", "pw-two")
+    after = opencode_target_from_ref(resolved, cfg)
+    assert after.upstream_base == "http://127.0.0.1:4101"
+    assert after.password == "pw-two"
+    assert after.auth_headers()["Authorization"] == "Basic " + base64.b64encode(
+        b"opencode:pw-two"
+    ).decode("ascii")
+
+    rescan = workspace.scan_originals(client="opencode")
+    assert [row["handle"] for row in rescan["originals"]] == [handle]
+    listed = workspace.list_originals(client="opencode")["originals"]
+    assert [row["handle"] for row in listed] == [handle]
+
+
+def test_register_original_refreshes_mutable_metadata_on_rescan(tmp_path: Path) -> None:
+    service = StrategyWorkspaceService(
+        cfg=_demo_cfg(tmp_path), state_dir=tmp_path / "workspace-meta"
+    )
+    first = service.register_original(
+        client="opencode",
+        app="opencode-server",
+        raw_session_id="ses_meta1",
+        title="Old title",
+        directory="/work/meta",
+        target_name="strategy-analyst",
+        upstream_ref="",
+        host="",
+        project="",
+        verified=False,
+        eligible=False,
+        reason="pending",
+        updated_at="",
+    )
+    handle = first["original"]["handle"]
+    created_at = first["original"]["created_at"]
+    assert first["duplicate"] is False
+    assert first["original"]["host"] == ""
+    assert first["original"]["updated_at"] == ""
+    assert first["original"]["eligible"] is False
+
+    refreshed = service.register_original(
+        client="opencode",
+        app="opencode-server",
+        raw_session_id="ses_meta1",
+        title="New title",
+        directory="/work/meta",
+        target_name="strategy-analyst",
+        upstream_ref="",
+        host="host-alpha",
+        project="domain-alpha",
+        verified=True,
+        eligible=True,
+        reason="",
+        updated_at="2026-01-02T00:00:00Z",
+    )
+    assert refreshed["duplicate"] is True
+    original = refreshed["original"]
+    assert original["handle"] == handle
+    assert original["created_at"] == created_at
+    assert original["title"] == "New title"
+    assert original["host"] == "host-alpha"
+    assert original["updated_at"] == "2026-01-02T00:00:00Z"
+    assert original["verified"] is True
+    assert original["eligible"] is True
+    assert original["reason"] == ""
+    assert [
+        row["handle"]
+        for row in service.list_originals(project="domain-alpha")["originals"]
+    ] == [handle]
+
+    revision_before = service.snapshot()["revision"]
+    repeat = service.register_original(
+        client="opencode",
+        app="opencode-server",
+        raw_session_id="ses_meta1",
+        title="New title",
+        directory="/work/meta",
+        target_name="strategy-analyst",
+        upstream_ref="",
+        host="host-alpha",
+        project="domain-beta",
+        verified=True,
+        eligible=True,
+        reason="",
+        updated_at="2026-01-02T00:00:00Z",
+    )
+    assert repeat["duplicate"] is True
+    assert repeat["original"]["handle"] == handle
+    assert service.snapshot()["revision"] == revision_before
+    assert [
+        row["handle"]
+        for row in service.list_originals(project="domain-alpha")["originals"]
+    ] == [handle]
+    assert service.list_originals(project="domain-beta")["originals"] == []
+
+
+def test_strategy_target_selection_prefers_service_json_target(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from amaryl.web.strategy_workspaces import (
+        _strategy_service_json_path,
+        _strategy_target_name,
+    )
+
+    config = tmp_path / "config.toml"
+    config.write_text(
+        """
+[participants.antigravity-strategy]
+kind = "strategy"
+display = "Antigravity Strategy"
+
+[participants.strategy-analyst]
+kind = "strategy"
+display = "Strategy Analyst"
+
+[targets.antigravity-strategy]
+kind = "strategy"
+
+[targets.strategy-analyst]
+kind = "strategy"
+service_json = "service.json"
+""",
+        encoding="utf-8",
+    )
+    service_path = tmp_path / "service.json"
+    service_path.write_text(
+        json.dumps(
+            {
+                "id": "svc-1",
+                "version": "2.6.7",
+                "url": "http://127.0.0.1:4100",
+                "pid": 1234,
+                "password": "pw-one",
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg = load_config(config, demo=True)
+    cfg.demo = False
+    cfg.state_dir = tmp_path / "state"
+    cfg.web_session_server = "http://127.0.0.1:4096"
+
+    assert _strategy_target_name(cfg) == "strategy-analyst"
+    assert _strategy_service_json_path(cfg) == service_path
+    workspace = StrategyWorkspaceService(cfg=cfg, state_dir=tmp_path / "workspace-target")
+    assert workspace._opencode_target == "strategy-analyst"
+
+    seen: dict[str, str] = {}
+
+    class _Resp:
+        def __enter__(self) -> "_Resp":
+            return self
+
+        def __exit__(self, *a: Any) -> bool:
+            return False
+
+        def read(self) -> bytes:
+            return json.dumps(
+                {
+                    "data": [
+                        {
+                            "id": "ses_sel1",
+                            "title": "Selected target chat",
+                            "location": {"directory": "/work/selected"},
+                            "time": {"updated": 1767225600000},
+                            "parentID": None,
+                            "agent": "build",
+                        }
+                    ]
+                }
+            ).encode("utf-8")
+
+    def _fake_urlopen(req: Any, timeout: Any = None) -> _Resp:
+        seen["url"] = req.full_url
+        return _Resp()
+
+    monkeypatch.setattr(
+        "amaryl.web.strategy_workspaces.urllib.request.urlopen", _fake_urlopen
+    )
+    meta = discover_opencode_sessions(cfg)
+    assert seen["url"].startswith("http://127.0.0.1:4100/api/session?")
+    assert [row["raw_session_id"] for row in meta["originals"]] == ["ses_sel1"]
+
+
+def test_execution_agent_prefixes_exclude_unconfigured_lead_agents() -> None:
+    from amaryl.web.strategy_workspaces import _is_execution_agent
+
+    cfg = BoardConfig()
+    for agent in (
+        "lead",
+        "lead-alpha",
+        "lead_beta",
+        "lead:gamma",
+        "worker-alpha",
+        "worker_beta",
+        "worker:gamma",
+        "execution-alpha",
+        "execution_beta",
+        "execution:gamma",
+    ):
+        assert _is_execution_agent(cfg, agent) is True
+    for agent in ("build", "plan", "general", "strategy-analyst", ""):
+        assert _is_execution_agent(cfg, agent) is False
 
 
 def test_discovered_opencode_original_previews_with_canonical_app(

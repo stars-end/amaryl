@@ -1624,18 +1624,55 @@ def _strategy_target_name(cfg: Any, explicit: str = "") -> str:
     if cfg is None:
         return ""
     kinds = getattr(cfg, "target_kinds", None) or {}
+    targets = getattr(cfg, "targets", None) or {}
+    participants = getattr(cfg, "participants", None) or {}
+
+    strategy_names: set[str] = set()
+    if isinstance(kinds, dict):
+        for name, kind in kinds.items():
+            if str(kind or "").strip().lower() == "strategy":
+                strategy_names.add(str(name))
+    if isinstance(targets, dict):
+        for name, item in targets.items():
+            kind = item.get("kind") if isinstance(item, dict) else getattr(item, "kind", "")
+            if str(kind or "").strip().lower() == "strategy":
+                strategy_names.add(str(name))
+    if isinstance(participants, dict):
+        for name in participants:
+            item = participants[name]
+            if isinstance(item, dict):
+                kind = item.get("kind")
+                target = str(item.get("target") or item.get("id") or "").strip()
+            else:
+                kind = getattr(item, "kind", "")
+                target = str(getattr(item, "target", "") or getattr(item, "id", "") or "").strip()
+            if str(kind or "").strip().lower() == "strategy" and target:
+                strategy_names.add(target)
+
+    def _has_service_json(name: str) -> bool:
+        try:
+            from ..opencode_native import _target_service_json_path
+
+            return _target_service_json_path(cfg, name) is not None
+        except Exception:
+            return False
+
+    # A Strategy target wired to OpenCode's service.json owns official discovery;
+    # prefer it over other Strategy targets (for example Antigravity) that may
+    # sort earlier alphabetically.
+    for name in sorted(strategy_names):
+        if _has_service_json(name):
+            return name
     if isinstance(kinds, dict):
         for name in sorted(kinds):
             if str(kinds[name] or "").strip().lower() == "strategy":
                 return str(name)
-    targets = getattr(cfg, "targets", None) or {}
     if isinstance(targets, dict):
         for name in sorted(targets):
             item = targets[name]
             kind = item.get("kind") if isinstance(item, dict) else getattr(item, "kind", "")
             if str(kind or "").strip().lower() == "strategy":
                 return str(name)
-    participants = getattr(cfg, "participants", None) or {}
     if isinstance(participants, dict):
         for name in sorted(participants):
             item = participants[name]
@@ -1772,7 +1809,19 @@ def _is_execution_agent(cfg: Any, agent: str) -> bool:
     low = clean.lower()
     if low in _EXECUTION_AGENT_NAMES:
         return True
-    if low.startswith(("worker-", "worker_", "worker:", "execution-", "execution_", "execution:")):
+    if low.startswith(
+        (
+            "worker-",
+            "worker_",
+            "worker:",
+            "execution-",
+            "execution_",
+            "execution:",
+            "lead-",
+            "lead_",
+            "lead:",
+        )
+    ):
         return True
     try:
         from ..session_identity import resolve_target_kind
@@ -1812,6 +1861,11 @@ def discover_opencode_sessions(cfg: Any, *, timeout: float = 10.0) -> dict[str, 
         return empty
     owned = _execution_owned_ids(cfg)
     host = _local_hostname()
+    # service.json owns an ephemeral loopback port that changes on every OpenCode
+    # restart. Persisting that port in originals/session refs would break linked
+    # sessions and change original digests on re-scan, so let target_name resolve
+    # the live service.json origin on each request instead.
+    upstream_ref = "" if getattr(target, "service_json", None) is not None else base
     out: list[dict[str, Any]] = []
     excluded: list[str] = []
     server_ids: list[str] = []
@@ -1843,7 +1897,7 @@ def discover_opencode_sessions(cfg: Any, *, timeout: float = 10.0) -> dict[str, 
                 title=title,
                 directory=directory,
                 target_name=target_name,
-                upstream_ref=base,
+                upstream_ref=upstream_ref,
                 app="opencode-server",
                 eligible=True,
                 host=host,
@@ -2948,15 +3002,47 @@ class StrategyWorkspaceService:
         digest = hashlib.sha256(
             json.dumps({"client": cid, "app": app_value, "raw": raw}, sort_keys=True, default=str).encode("utf-8")
         ).hexdigest()
+        host_value = str(host or "").strip()
+        project_value = str(project or "").strip()
+        updated_at_value = str(updated_at or "").strip()
+        reason_value = str(reason or "")
 
         def apply(state: dict[str, Any]) -> dict[str, Any]:
             for handle, item in state["originals"].items():
                 if isinstance(item, dict) and str(item.get("digest") or "") == digest:
-                    return {
+                    changed = False
+                    # Re-scan refreshes mutable display/freshness metadata in place
+                    # while keeping the opaque handle, created_at, and existing
+                    # non-empty project assignment stable.
+                    for field_name, incoming in (
+                        ("title", title_value),
+                        ("host", host_value),
+                        ("updated_at", updated_at_value),
+                    ):
+                        if incoming and str(item.get(field_name) or "").strip() != incoming:
+                            item[field_name] = incoming
+                            changed = True
+                    for field_name, incoming_bool in (
+                        ("verified", bool(verified)),
+                        ("eligible", bool(eligible)),
+                    ):
+                        if field_name not in item or bool(item.get(field_name)) != incoming_bool:
+                            item[field_name] = incoming_bool
+                            changed = True
+                    if str(item.get("reason") or "") != reason_value:
+                        item["reason"] = reason_value
+                        changed = True
+                    existing_project = str(item.get("project") or "").strip()
+                    if not existing_project and project_value:
+                        item["project"] = project_value
+                        changed = True
+                    result = {
                         "original": self._public_original(handle, item),
                         "duplicate": True,
-                        "_noop": True,
                     }
+                    if not changed:
+                        result["_noop"] = True
+                    return result
             handle = new_opaque_handle(HANDOFF_KEY_PREFIX)
             item = {
                 "digest": digest,
