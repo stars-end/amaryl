@@ -3226,6 +3226,144 @@ def test_discovery_emits_canonical_strategy_app_identities(
     assert desktop[0]["client"] == "opencode"
 
 
+def test_service_json_discovery_uses_official_all_projects_query(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import base64
+    import socket
+
+    config = tmp_path / "config.toml"
+    config.write_text(
+        """
+[participants.strategy-analyst]
+kind = "strategy"
+display = "Strategy Analyst"
+
+[targets.strategy-analyst]
+kind = "strategy"
+service_json = "service.json"
+""",
+        encoding="utf-8",
+    )
+    service = tmp_path / "service.json"
+    service.write_text(
+        json.dumps(
+            {
+                "id": "svc-1",
+                "version": "2.6.7",
+                "url": "http://127.0.0.1:4100",
+                "pid": 1234,
+                "password": "pw-one",
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg = load_config(config, demo=True)
+    cfg.demo = False
+    cfg.state_dir = tmp_path / "state"
+    cfg.web_session_server = "http://127.0.0.1:4096"
+    cfg.pair_desktop_cli = "/synthetic/opencode"
+    payload = {
+        "data": [
+            {
+                "id": "ses_other1",
+                "title": "Other project",
+                "location": {"directory": "/work/other"},
+                "time": {"updated": 1767225600000},
+                "parentID": None,
+                "agent": "build",
+            },
+            {
+                "id": "ses_child1",
+                "title": "Child",
+                "parentID": "ses_other1",
+                "time": {"updated": 1767225600000},
+            },
+            {
+                "id": "ses_arch1",
+                "title": "Archived",
+                "parentID": None,
+                "archived": True,
+                "time": {"updated": 1767225600000},
+            },
+            {
+                "id": "ses_worker1",
+                "title": "worker synthetic-task",
+                "parentID": None,
+                "agent": "worker",
+                "time": {"updated": 1767225600000},
+            },
+        ]
+    }
+    seen: dict[str, str] = {}
+
+    class _Resp:
+        def __enter__(self) -> "_Resp":
+            return self
+
+        def __exit__(self, *a: Any) -> bool:
+            return False
+
+        def read(self) -> bytes:
+            return json.dumps(payload).encode("utf-8")
+
+    def _fake_urlopen(req: Any, timeout: Any = None) -> _Resp:
+        seen["url"] = req.full_url
+        seen["auth"] = req.get_header("Authorization") or ""
+        return _Resp()
+
+    monkeypatch.setattr(
+        "amaryl.web.strategy_workspaces.urllib.request.urlopen", _fake_urlopen
+    )
+    meta = discover_opencode_sessions(cfg)
+    assert seen["url"] == (
+        "http://127.0.0.1:4100/api/session?parentID=null&archived=false&limit=50"
+    )
+    assert seen["auth"] == "Basic " + base64.b64encode(b"opencode:pw-one").decode("ascii")
+    rows = meta["originals"]
+    assert [r["raw_session_id"] for r in rows] == ["ses_other1"]
+    row = rows[0]
+    assert row["directory"] == "/work/other"
+    assert row["host"] == socket.gethostname()
+    assert row["host"] and row["host"] != "unknown host"
+    assert row["updated_at"] == "2026-01-01T00:00:00Z"
+    assert row["eligible"] is True
+    assert row["verified"] is True
+    assert row["upstream_ref"] == "http://127.0.0.1:4100"
+    assert row["target_name"] == "strategy-analyst"
+    assert meta["excluded_ids"] == ["ses_worker1"]
+    assert "ses_child1" not in meta["server_ids"]
+    assert "ses_arch1" not in meta["server_ids"]
+
+    def _no_cli(*a: Any, **k: Any) -> Any:
+        raise AssertionError("desktop CLI must not run for service.json strategy discovery")
+
+    monkeypatch.setattr("amaryl.web.strategy_workspaces.subprocess.run", _no_cli)
+    assert discover_desktop_cli_originals(cfg) == []
+
+
+def test_workspace_snapshot_preserves_service_json_internally_and_redacts_api(
+    tmp_path: Path,
+) -> None:
+    from amaryl.web.strategy_workspaces import snapshot_from_board
+
+    text = VALID_CONFIG.replace(
+        '[targets.strategy-analyst]\nkind = "strategy"',
+        '[targets.strategy-analyst]\nkind = "strategy"\nservice_json = "service.json"',
+    )
+    path = _write_cfg(tmp_path, text)
+    cfg = _demo_cfg(tmp_path, path)
+    expected = str(tmp_path / "service.json")
+    internal = snapshot_from_board(cfg)
+    assert internal["targets"]["strategy-analyst"]["service_json"] == expected
+
+    store = WorkspaceStore(cfg)
+    api_snap = store.snapshot()
+    assert api_snap["ok"] is True
+    assert "service_json" not in api_snap["targets"]["strategy-analyst"]
+    assert "service_json" not in json.dumps(api_snap)
+
+
 def test_discovered_opencode_original_previews_with_canonical_app(
     tmp_path: Path, monkeypatch: Any
 ) -> None:

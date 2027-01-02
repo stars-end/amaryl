@@ -1667,11 +1667,15 @@ def _epoch_to_iso(raw: Any) -> str:
         return ""
     if value <= 0:
         return ""
-    seconds = value / 1000.0 if value >= 1_000_000_000_000 else float(value)
+    is_millis = value >= 1_000_000_000_000
+    seconds = value / 1000.0 if is_millis else float(value)
     try:
-        return datetime.fromtimestamp(seconds, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        moment = datetime.fromtimestamp(seconds, tz=timezone.utc)
     except (OverflowError, OSError, ValueError):
         return ""
+    if is_millis and value % 1000:
+        return moment.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _row_updated_at(row: Mapping[str, Any]) -> str:

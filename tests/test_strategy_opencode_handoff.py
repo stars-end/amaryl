@@ -2255,6 +2255,68 @@ def test_strategy_target_origin_pool_and_demo_guards(tmp_path: Path) -> None:
         )
 
 
+def test_service_json_strategy_target_allows_shared_origin_for_handoff(tmp_path: Path) -> None:
+    cfg, _pins = _write_config(tmp_path)
+    service_json = tmp_path / "service.json"
+    service_json.write_text(
+        json.dumps(
+            {
+                "id": "svc-1",
+                "version": "2.6.7",
+                "url": "http://127.0.0.1:4100",
+                "pid": 1234,
+                "password": "pw-one",
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg.target_service_json = {RAW_TARGET: service_json}
+    target = strategy_opencode_target(cfg, target_name=RAW_TARGET)
+    assert target.upstream_base == "http://127.0.0.1:4100"
+    assert target.password == "pw-one"
+    assert target.password_file is None
+
+    def _ref(upstream: str) -> NativeSessionRef:
+        return NativeSessionRef(
+            raw_session_id=SOURCE_SID,
+            raw_target_name=RAW_TARGET,
+            upstream_ref=upstream,
+            workspace_dir=SOURCE_DIR,
+            app="opencode-desktop",
+            kind="strategy",
+        )
+
+    resolved = opencode_target_from_ref(_ref("http://127.0.0.1:4100"), cfg)
+    assert resolved.upstream_base == "http://127.0.0.1:4100"
+    assert resolved.password == "pw-one"
+    with pytest.raises(OpenCodeSecurityError):
+        opencode_target_from_ref(_ref("http://127.0.0.1:4101"), cfg)
+    with pytest.raises(StrategyIsolationError):
+        opencode_target_from_ref(_ref(UPSTREAM), cfg)
+
+    adapter = FakeAdapter()
+    service = _service(adapter, tmp_path, cfg)
+    established = service.establish_session(
+        binding(),
+        raw_session_id=SOURCE_SID,
+        title=SOURCE_TITLE,
+        directory=SOURCE_DIR,
+        raw_target_name=RAW_TARGET,
+        upstream_ref="http://127.0.0.1:4100",
+    )
+    assert established["ok"] is True
+    assert established["mode"] == "direct_resume"
+    with pytest.raises(StrategyIsolationError):
+        service.establish_session(
+            binding(),
+            raw_session_id=DECOY_SID,
+            title=SOURCE_TITLE,
+            directory=DECOY_DIR,
+            raw_target_name=RAW_TARGET,
+            upstream_ref=UPSTREAM,
+        )
+
+
 def test_sse_sanitizer_preserves_real_events_and_maps_permission_shapes(tmp_path: Path) -> None:
     cfg, _pins = _write_config(tmp_path)
     adapter = FakeAdapter()
