@@ -505,7 +505,11 @@ const sameMap = (a, b) => {
           .waitForFunction(
             () =>
               window.location.hash === '#/strategy/discussions/fx-strategy-topic-alpha-open' &&
-              !!document.querySelector('[data-testid="strategy-panel"][data-section="discussions"]'),
+              !!document.querySelector('[data-testid="strategy-view"]') &&
+              !!document.querySelector('[data-testid="strategy-companion-rail"][data-collapsed="false"]') &&
+              !!document.querySelector(
+                '[data-testid="strategy-topic-reader"], [data-testid="strategy-topic-unavailable"]',
+              ),
             null,
             { timeout: 8000 },
           )

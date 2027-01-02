@@ -1501,15 +1501,26 @@ async function scenarioIndependentAnswers({ context, state }) {
 }
 
 async function scenarioLaterCorrection({ context, state }) {
-  const page = await openPage(context, "#/strategy/discussions");
-  await page.waitForSelector('[data-testid="strategy-discussions"]', { timeout: 15000 });
-  const topicEntrySelector = `[data-testid="strategy-discussion-entry"][data-topic-id="${HANDLES.alphaTopic}"]`;
+  const page = await openPage(context, "#/w/strategy/discussions");
+  await page.waitForSelector('[data-testid="strategy-companion-rail"]', { timeout: 15000 });
+  assertEqual(
+    await page.locator('[data-testid="strategy-companion-rail"]').getAttribute("data-collapsed"),
+    "false",
+    "discussions deep link reveals the companion rail"
+  );
+  const topicEntrySelector = `[data-testid="strategy-companion-discussion"][data-topic-id="${HANDLES.alphaTopic}"]`;
   await page.waitForSelector(topicEntrySelector, { timeout: 15000 });
-  const listText = await page.locator('[data-testid="strategy-discussion-list"]').innerText();
+  const listText = await page.locator('[data-testid="strategy-companion-discussion-list"]').innerText();
   assert(!listText.includes("trial-disposable"), "disposable discussion hidden from list: " + listText);
   assert(listText.includes("Alpha architecture discussion"), "Alpha topic listed");
-  await page.locator(topicEntrySelector).locator('[data-testid="strategy-discussion-link"]').click();
+  const hashBeforeTopic = await page.evaluate(() => window.location.hash);
+  await page.locator(topicEntrySelector).locator('[data-testid="strategy-companion-open-topic"]').click();
   await page.waitForSelector('[data-testid="strategy-topic-reader"]', { timeout: 15000 });
+  assertEqual(
+    await page.evaluate(() => window.location.hash),
+    hashBeforeTopic,
+    "opening a topic in the rail does not navigate away"
+  );
   await waitForPaneText(page, "strategy-topic-title", "Alpha architecture discussion");
   await page.waitForSelector('[data-testid="strategy-topic-forum-late-correction"]', { state: "visible", timeout: 15000 });
   const lateText = await page.locator('[data-testid="strategy-topic-forum-late-correction"]').first().innerText();
