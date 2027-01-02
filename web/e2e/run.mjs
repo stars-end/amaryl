@@ -191,6 +191,7 @@ const SPECS = [
   'pairedStrategy.e2e.mjs',
   // Appended last so every earlier spec keeps its CI shard.
   'strategyForum.e2e.mjs',
+  'outcomeReturn.e2e.mjs',
 ]
 function selectedSpecs(argv) {
   const flag = argv.findIndex((a) => a === '--only' || a.startsWith('--only='))
