@@ -4530,12 +4530,18 @@ function workspaceHistoryEntry() {
 }
 
 // The paired Strategy workspace rides on /api/workspaces so every fixture suite
-// mounts the paired view instead of the unavailable fallback.
+// mounts the paired view instead of the unavailable fallback. The selected project is
+// mutable so a test can prove switching it (which changes agyKey) keeps an open topic
+// reader and section in place instead of remounting the paired view.
+const strategyWorkspaceFixture = { project: 'domain-alpha' }
+const STRATEGY_WORKSPACE_PROJECTS = ['domain-alpha', 'domain-beta', 'domain-gamma']
+
 function workspaceStrategySessionsNow() {
-  const project = (id, label, selected) => ({
+  const selectedProject = strategyWorkspaceFixture.project
+  const project = (id, label) => ({
     id,
     label,
-    selected,
+    selected: id === selectedProject,
     setups: {},
     preferred: {},
     shortcuts: [],
@@ -4543,16 +4549,16 @@ function workspaceStrategySessionsNow() {
   })
   return {
     ok: true,
-    revision: `strategy-fixture-${workspaceFixture.revision}`,
-    selected_project: 'domain-alpha',
+    revision: `strategy-fixture-${workspaceFixture.revision}-${selectedProject}`,
+    selected_project: selectedProject,
     available: true,
     reason: '',
     no_sync_notice: '',
     omissions: [],
     projects: [
-      project('domain-alpha', 'Domain Alpha', true),
-      project('domain-beta', 'Domain Beta', false),
-      project('domain-gamma', 'Domain Gamma', false),
+      project('domain-alpha', 'Domain Alpha'),
+      project('domain-beta', 'Domain Beta'),
+      project('domain-gamma', 'Domain Gamma'),
     ],
     clients: [
       { id: 'opencode', label: 'OpenCode', participant: 'opencode', display: 'OpenCode', app: 'opencode', capability: 'paired' },
@@ -4953,6 +4959,29 @@ const server = createServer(async (req, res) => {
     if (p === '/api/strategy/index') {
       if (req.method !== 'GET') return json(res, { detail: 'Method Not Allowed' }, 405)
       return json(res, strategyDestinationIndex())
+    }
+    if (p === '/api/strategy/workspaces/select') {
+      if (req.method !== 'POST') return json(res, { detail: 'Method Not Allowed' }, 405)
+      const body = await readJson(req)
+      const project = String(body?.project || '').trim()
+      if (!STRATEGY_WORKSPACE_PROJECTS.includes(project)) {
+        return json(res, { ok: false, detail: `Unknown strategy project ${JSON.stringify(project)}` }, 400)
+      }
+      const current = workspaceStrategySessionsNow()
+      const expected = String(body?.expected_revision || '').trim()
+      if (expected && expected !== current.revision) {
+        return json(res, {
+          ok: false,
+          error: 'stale_revision',
+          message: 'Strategy workspace changed since this view loaded. Refresh and try again.',
+          expected_revision: expected,
+          current_revision: current.revision,
+          strategy_sessions: current,
+        }, 409)
+      }
+      strategyWorkspaceFixture.project = project
+      const next = workspaceStrategySessionsNow()
+      return json(res, { ok: true, revision: next.revision, strategy_sessions: next })
     }
     const strategyTopicMatch = /^\/api\/strategy\/topics\/([^/]+)$/.exec(p)
     if (strategyTopicMatch) {
@@ -5502,6 +5531,7 @@ const server = createServer(async (req, res) => {
       return json(res, { ok: true, ...strategyFixture })
     }
     if (p === '/__fixture/strategy-destination') {
+      strategyWorkspaceFixture.project = 'domain-alpha'
       if (url.searchParams.get('off') === '1') {
         Object.assign(strategyDestinationFixture, { on: false, mode: 'populated', topicMode: 'populated', delta: false, indexMode: 'populated' })
       } else {
@@ -5723,6 +5753,7 @@ const server = createServer(async (req, res) => {
         failDetailId: '',
       })
       Object.assign(strategyDestinationFixture, { on: false, mode: 'populated', topicMode: 'populated', delta: false, indexMode: 'populated' })
+      strategyWorkspaceFixture.project = 'domain-alpha'
       Object.assign(uxFixture, { degradedAlert: false, awayGate: false })
       Object.assign(rexTerminal, { on: false, method: 'submit', fail: false, conflict: false, target: '', state: 'idle', pid: 4242, sends: [] })
       for (const s of streams.values()) for (const c of s.clients) c.end()
