@@ -2085,7 +2085,12 @@ export function PairedStrategyView({ section, topicId, canOpenWindows = false, o
               ) : null}
             </section>
 
-            <button type="button" className={`${PAIRED_BUTTON} mt-auto`} onClick={openExecution}>
+            <button
+              type="button"
+              data-testid="strategy-open-execution"
+              className={`${PAIRED_BUTTON} mt-auto`}
+              onClick={openExecution}
+            >
               Open Execution
             </button>
           </aside>
