@@ -153,6 +153,15 @@ class ParticipantConfig:
 
 
 @dataclass(slots=True)
+class TargetConfig:
+    id: str
+    kind: str = "execution"
+    # Optional OpenCode shared service descriptor for a Strategy target.
+    # Resolved dynamically at request time; never baked into snapshots or logs.
+    service_json: Path | None = None
+
+
+@dataclass(slots=True)
 class LeadMetaConfig:
     slug: str
     lead: str = ""
@@ -445,13 +454,20 @@ class BoardConfig:
     workspaces: dict[str, WorkspaceConfig] = field(default_factory=dict)
     groups: dict[str, GroupConfig] = field(default_factory=dict)
     participants: dict[str, ParticipantConfig] = field(default_factory=dict)
+    targets: dict[str, TargetConfig] = field(default_factory=dict)
     target_kinds: dict[str, str] = field(default_factory=dict)
+    target_service_json: dict[str, Path] = field(default_factory=dict)
     # Guards read workspace/participant/target records concurrently with live reload/undo;
     # writers swap all four dicts while holding this lock.
     workspace_lock: Any = field(default_factory=threading.RLock, repr=False)
 
     demo: bool = False
     cwd: str | None = None
+
+    @property
+    def target_configs(self) -> dict[str, TargetConfig]:
+        """Alias for the parsed `[targets.*]` records."""
+        return self.targets
 
     @property
     def resolved_web_socket(self) -> Path:
@@ -1096,6 +1112,8 @@ def _parse_workspace_config(
     cfg.participants = parsed_participants
 
     target_kinds: dict[str, str] = {}
+    parsed_targets: dict[str, TargetConfig] = {}
+    target_service_json: dict[str, Path] = {}
     seen_target_ids: dict[str, str] = {}
     for raw_id, raw in (raw_targets or {}).items():
         tid = str(raw_id or "").strip()
@@ -1112,8 +1130,32 @@ def _parse_workspace_config(
             raw = {"kind": raw}
         if not isinstance(raw, dict):
             raise ValueError(f"targets.{raw_id}: must be a table")
-        target_kinds[tid] = _participant_kind(raw.get("kind"), f"targets.{raw_id}")
+        kind = _participant_kind(raw.get("kind"), f"targets.{raw_id}")
+        service_path: Path | None = None
+        if "service_json" in raw and raw.get("service_json") is not None:
+            raw_service = raw.get("service_json")
+            if not isinstance(raw_service, str) or not raw_service.strip():
+                raise ValueError(
+                    f"targets.{raw_id}.service_json: must be a non-empty path string"
+                )
+            if "\x00" in raw_service:
+                raise ValueError(f"targets.{raw_id}.service_json: invalid path")
+            service_path = _expand(raw_service.strip())
+            if not service_path.is_absolute():
+                base = cfg.config_path.parent if cfg.config_path is not None else Path.cwd()
+                service_path = base / service_path
+            service_path = Path(os.path.normpath(str(service_path)))
+            if kind != "strategy":
+                raise ValueError(
+                    f"targets.{raw_id}.service_json: only kind='strategy' targets may use service_json"
+                )
+        target_kinds[tid] = kind
+        parsed_targets[tid] = TargetConfig(id=tid, kind=kind, service_json=service_path)
+        if service_path is not None:
+            target_service_json[tid] = service_path
+    cfg.targets = parsed_targets
     cfg.target_kinds = target_kinds
+    cfg.target_service_json = target_service_json
 
 
 def load_config(config_path: str | Path | None = None, *, demo: bool = False, cwd: str | None = None) -> BoardConfig:

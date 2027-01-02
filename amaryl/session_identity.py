@@ -174,6 +174,19 @@ def resolve_target_kind(cfg: object, target_name: str) -> str:
                     kind = normalize_participant_kind(raw_kind)
                     if kind:
                         kinds.add(kind)
+        targets = getattr(cfg, "targets", {}) or {}
+        if isinstance(targets, dict):
+            for raw_key, target in targets.items():
+                if isinstance(target, dict):
+                    target_id = str(target.get("id") or raw_key or "").strip()
+                    raw_kind = target.get("kind")
+                else:
+                    target_id = str(getattr(target, "id", raw_key) or "").strip()
+                    raw_kind = getattr(target, "kind", "")
+                if target_id.lower() == key.lower() or str(raw_key or "").strip().lower() == key.lower():
+                    kind = normalize_participant_kind(raw_kind)
+                    if kind:
+                        kinds.add(kind)
         participants = getattr(cfg, "participants", {}) or {}
         if isinstance(participants, dict):
             for participant in participants.values():

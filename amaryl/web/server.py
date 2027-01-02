@@ -134,6 +134,7 @@ from .strategy_workspaces import (
     _share_project_slot_tokens,
     _share_role_slot,
     _share_slot_token,
+    _strategy_service_json_path,
     discover_agy_originals,
     discover_desktop_cli_originals,
     discover_opencode_sessions,
@@ -1331,14 +1332,17 @@ def create_app(
         if cid in ("", "opencode"):
             meta = discover_opencode_sessions(cfg)
             seen: set[str] = set()
-            rows = [
-                *list(meta.get("originals") or []),
-                *discover_desktop_cli_originals(
-                    cfg,
-                    exclude_ids=meta.get("excluded_ids") or (),
-                    server_ids=meta.get("server_ids") or (),
-                ),
-            ]
+            rows = [*list(meta.get("originals") or [])]
+            # Official service.json discovery already lists every project on the
+            # shared Strategy service; never merge cwd-scoped desktop CLI rows.
+            if _strategy_service_json_path(cfg) is None:
+                rows.extend(
+                    discover_desktop_cli_originals(
+                        cfg,
+                        exclude_ids=meta.get("excluded_ids") or (),
+                        server_ids=meta.get("server_ids") or (),
+                    )
+                )
             for row in rows:
                 sid = str(row.get("raw_session_id") or "")
                 if sid and sid in seen:

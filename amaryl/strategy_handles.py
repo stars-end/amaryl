@@ -3695,7 +3695,31 @@ def _assert_strategy_origin_allowed(cfg: Any, target_name: str, upstream: str = 
     clean_target = str(target_name or "").strip()
     if clean_target and clean_target in pool_names:
         raise StrategyIsolationError("strategy destination cannot use execution worker-pool hosts")
-    configured = loopback_opencode_base(cfg) if cfg is not None else None
+    configured: str | None = None
+    if cfg is not None:
+        # A Strategy target wired to OpenCode's official shared service.json gets
+        # its live loopback origin from that descriptor instead of the Execution
+        # server setting.
+        service_path = None
+        if clean_target:
+            try:
+                from .opencode_native import _target_service_json_path, strategy_opencode_target
+
+                service_path = _target_service_json_path(cfg, clean_target)
+            except Exception:
+                service_path = None
+            if service_path is not None:
+                try:
+                    target = strategy_opencode_target(cfg, target_name=clean_target)
+                except StrategyIsolationError:
+                    raise
+                except Exception as exc:
+                    raise StrategyIsolationError(
+                        "strategy destination origin is not configured"
+                    ) from exc
+                configured = target.upstream_base.rstrip("/") or None
+        if service_path is None:
+            configured = loopback_opencode_base(cfg)
     clean_upstream = str(upstream or "").strip()
     if not clean_upstream:
         if not configured:

@@ -27,7 +27,6 @@ from typing import Any
 
 import httpx
 
-from .opencode_client import basic_auth_headers
 from .opencode_native import OpenCodeTarget
 
 # --- Bounds -------------------------------------------------------------------
@@ -260,7 +259,7 @@ async def transcribe_audio(
     The bytes go straight into the multipart body and are released with it. Any
     upstream failure raises AudioUnavailableError (→ 503) or AudioError (→ 422).
     """
-    headers = basic_auth_headers(target.password_file, base_headers={"accept": "application/json"})
+    headers = target.auth_headers(base_headers={"accept": "application/json"})
     base = target.upstream_base.rstrip("/")
     files = {"file": (upload.filename, upload.data, upload.mime)}
     data = {"language": language} if language else None
@@ -297,8 +296,7 @@ async def synthesize_speech(
     Returns `(bytes, content_type)`. Audio bytes are returned to the caller
     for the response only; this module keeps no reference once it returns.
     """
-    headers = basic_auth_headers(
-        target.password_file,
+    headers = target.auth_headers(
         base_headers={"accept": "audio/*", "content-type": "application/json"},
     )
     base = target.upstream_base.rstrip("/")
@@ -338,7 +336,7 @@ async def audio_capabilities(client: httpx.AsyncClient | None, target: OpenCodeT
     """
     if client is None or target is None or not target.upstream_base:
         return {"transcription": False, "speech": False}
-    headers = basic_auth_headers(target.password_file, base_headers={"accept": "application/json"})
+    headers = target.auth_headers(base_headers={"accept": "application/json"})
     base = target.upstream_base.rstrip("/")
 
     async def _probe(path: str, *, json_body: dict[str, Any] | None = None) -> bool:

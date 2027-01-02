@@ -19,6 +19,7 @@ import json
 import os
 import re
 import secrets
+import socket
 import subprocess
 import tempfile
 import threading
@@ -34,6 +35,7 @@ from ..config import (
     BoardConfig,
     GroupConfig,
     ParticipantConfig,
+    TargetConfig,
     WorkspaceConfig,
     WorkspacePanelConfig,
     _parse_workspace_config,
@@ -274,9 +276,37 @@ def snapshot_from_board(cfg: BoardConfig) -> dict[str, Any]:
     workspaces = {key: _workspace_dict(ws) for key, ws in (cfg.workspaces or {}).items()}
     groups = {key: _group_dict(g) for key, g in (cfg.groups or {}).items()}
     participants = {key: _participant_dict(p) for key, p in (cfg.participants or {}).items()}
-    targets = {
-        key: {"kind": kind} for key, kind in (getattr(cfg, "target_kinds", {}) or {}).items()
-    }
+    target_configs = getattr(cfg, "targets", None) or {}
+    target_kinds = getattr(cfg, "target_kinds", None) or {}
+    service_map = getattr(cfg, "target_service_json", None) or {}
+    target_names: list[str] = []
+    if isinstance(target_kinds, dict):
+        target_names.extend(str(key) for key in target_kinds)
+    if isinstance(target_configs, dict):
+        for key in target_configs:
+            if str(key) not in target_names:
+                target_names.append(str(key))
+    targets: dict[str, dict[str, Any]] = {}
+    for key in target_names:
+        target = target_configs.get(key) if isinstance(target_configs, dict) else None
+        if isinstance(target_kinds, dict) and key in target_kinds:
+            kind = target_kinds[key]
+        elif isinstance(target, dict):
+            kind = target.get("kind") or "execution"
+        else:
+            kind = getattr(target, "kind", "") or "execution"
+        entry: dict[str, Any] = {"kind": str(kind or "execution")}
+        if isinstance(target, dict):
+            service_json = target.get("service_json")
+        elif target is not None:
+            service_json = getattr(target, "service_json", None)
+        else:
+            service_json = None
+        if not service_json and isinstance(service_map, dict):
+            service_json = service_map.get(key)
+        if service_json:
+            entry["service_json"] = str(service_json)
+        targets[key] = entry
     return _snapshot_from_parts(
         workspaces, groups, participants, targets, source="config", config_path=cfg.config_path
     )
@@ -360,15 +390,29 @@ def apply_snapshot_to_board(cfg: BoardConfig, snap: dict[str, Any]) -> None:
             aliases=[str(a) for a in (raw.get("aliases") or [])],
         )
     target_kinds: dict[str, str] = {}
+    targets: dict[str, TargetConfig] = {}
+    target_service_json: dict[str, Path] = {}
     for key, raw in (snap.get("targets") or {}).items():
-        if isinstance(raw, dict):
-            target_kinds[str(key)] = str(raw.get("kind") or "execution")
+        if not isinstance(raw, dict):
+            continue
+        tid = str(key)
+        kind = str(raw.get("kind") or "execution")
+        raw_service = raw.get("service_json")
+        service_path: Path | None = None
+        if isinstance(raw_service, str) and raw_service.strip():
+            service_path = Path(raw_service.strip()).expanduser()
+        target_kinds[tid] = kind
+        targets[tid] = TargetConfig(id=tid, kind=kind, service_json=service_path)
+        if service_path is not None:
+            target_service_json[tid] = service_path
     lock = getattr(cfg, "workspace_lock", None)
     with lock if lock is not None else nullcontext():
         cfg.workspaces = workspaces
         cfg.groups = groups
         cfg.participants = participants
+        cfg.targets = targets
         cfg.target_kinds = target_kinds
+        cfg.target_service_json = target_service_json
 
 
 def _placeholder_for_error(exc: Exception, config_path: Path | None) -> dict[str, Any]:
@@ -580,10 +624,12 @@ def _serialize_managed_tables(snapshot: dict[str, Any]) -> str:
     for target_id, target in (snapshot.get("targets") or {}).items():
         if not isinstance(target, dict):
             continue
-        add_table(
-            ["targets", str(target_id)],
-            [("kind", _toml_str(target.get("kind") or "execution"))],
-        )
+        target_fields: list[tuple[str, str]] = [
+            ("kind", _toml_str(target.get("kind") or "execution")),
+        ]
+        if target.get("service_json"):
+            target_fields.append(("service_json", _toml_str(target["service_json"])))
+        add_table(["targets", str(target_id)], target_fields)
 
     return "\n\n".join(blocks) + ("\n" if blocks else "")
 
@@ -624,6 +670,11 @@ class WorkspaceStore:
 
     def _decorate(self, snap: dict[str, Any]) -> dict[str, Any]:
         out = json.loads(json.dumps(snap))
+        # service_json is a host-local credential-descriptor path; keep it in the
+        # internal snapshot for reload/undo persistence but never expose it via the API.
+        for target in (out.get("targets") or {}).values():
+            if isinstance(target, dict):
+                target.pop("service_json", None)
         out["observed_at"] = _now_iso()
         out["history_depth"] = len(self._history)
         out["last_reload_ms"] = round(self._last_reload_ms, 3)
@@ -1577,15 +1628,78 @@ def _strategy_target_name(cfg: Any, explicit: str = "") -> str:
         for name in sorted(kinds):
             if str(kinds[name] or "").strip().lower() == "strategy":
                 return str(name)
+    targets = getattr(cfg, "targets", None) or {}
+    if isinstance(targets, dict):
+        for name in sorted(targets):
+            item = targets[name]
+            kind = item.get("kind") if isinstance(item, dict) else getattr(item, "kind", "")
+            if str(kind or "").strip().lower() == "strategy":
+                return str(name)
     participants = getattr(cfg, "participants", None) or {}
     if isinstance(participants, dict):
         for name in sorted(participants):
             item = participants[name]
-            if str(getattr(item, "kind", "") or "").strip().lower() == "strategy":
+            if isinstance(item, dict):
+                kind = item.get("kind")
+                target = str(item.get("target") or item.get("id") or "").strip()
+            else:
+                kind = getattr(item, "kind", "")
                 target = str(getattr(item, "target", "") or getattr(item, "id", "") or "").strip()
-                if target:
-                    return target
+            if str(kind or "").strip().lower() == "strategy" and target:
+                return target
     return ""
+
+
+def _local_hostname() -> str:
+    """Return the real local host name (never a scan-time placeholder)."""
+    try:
+        name = socket.gethostname().strip()
+    except Exception:
+        name = ""
+    return name or "localhost"
+
+
+def _epoch_to_iso(raw: Any) -> str:
+    """Convert OpenCode epoch milliseconds (or seconds) to ISO-8601 UTC."""
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        return ""
+    if value <= 0:
+        return ""
+    seconds = value / 1000.0 if value >= 1_000_000_000_000 else float(value)
+    try:
+        return datetime.fromtimestamp(seconds, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (OverflowError, OSError, ValueError):
+        return ""
+
+
+def _row_updated_at(row: Mapping[str, Any]) -> str:
+    time_obj = row.get("time") if isinstance(row.get("time"), Mapping) else {}
+    for raw in (
+        time_obj.get("updated") if isinstance(time_obj, Mapping) else None,
+        time_obj.get("created") if isinstance(time_obj, Mapping) else None,
+        row.get("updated"),
+        row.get("updatedAt"),
+        row.get("updated_at"),
+    ):
+        if raw is None or raw == "":
+            continue
+        iso = _epoch_to_iso(raw)
+        if iso:
+            return iso
+        if isinstance(raw, str) and raw.strip():
+            return raw.strip()
+    return ""
+
+
+def _strategy_service_json_path(cfg: Any, target_name: str = "") -> Path | None:
+    try:
+        from ..opencode_native import _target_service_json_path
+
+        return _target_service_json_path(cfg, target_name or _strategy_target_name(cfg))
+    except Exception:
+        return None
 
 
 def _open_original_row(
@@ -1598,6 +1712,8 @@ def _open_original_row(
     app: str = "opencode-server",
     eligible: bool = True,
     reason: str = "",
+    host: str = "",
+    updated_at: str = "",
 ) -> dict[str, Any]:
     return {
         "client": "opencode",
@@ -1607,6 +1723,8 @@ def _open_original_row(
         "directory": directory,
         "target_name": target_name,
         "upstream_ref": upstream_ref,
+        "host": host,
+        "updated_at": updated_at,
         "verified": True,
         "eligible": bool(eligible),
         "reason": reason,
@@ -1634,16 +1752,31 @@ def _execution_owned_ids(cfg: Any) -> set[str]:
         return set()
 
 
+_EXECUTION_AGENT_NAMES = frozenset({"worker", "lead", "execution", "executor", "subagent"})
+
+
 def _is_execution_agent(cfg: Any, agent: str) -> bool:
+    """True for configured Execution targets and explicit worker/lead agents.
+
+    Unknown agent labels (for example Desktop's built-in "build"/"plan"/"general")
+    are not Execution by default: the shared Strategy service lists all projects,
+    and excluding them would hide ordinary Desktop root sessions.
+    """
     clean = str(agent or "").strip()
     if not clean:
         return False
+    low = clean.lower()
+    if low in _EXECUTION_AGENT_NAMES:
+        return True
+    if low.startswith(("worker-", "worker_", "worker:", "execution-", "execution_", "execution:")):
+        return True
     try:
         from ..session_identity import resolve_target_kind
 
-        return resolve_target_kind(cfg, clean) != "strategy"
+        kind = resolve_target_kind(cfg, clean)
     except Exception:
-        return True
+        kind = ""
+    return kind == "execution"
 
 
 def discover_opencode_sessions(cfg: Any, *, timeout: float = 10.0) -> dict[str, Any]:
@@ -1653,7 +1786,6 @@ def discover_opencode_sessions(cfg: Any, *, timeout: float = 10.0) -> dict[str, 
     if not target_name or getattr(cfg, "demo", False):
         return empty
     try:
-        from ..opencode_client import basic_auth_headers
         from ..opencode_native import strategy_opencode_target
 
         target = strategy_opencode_target(cfg, target_name=target_name)
@@ -1661,9 +1793,9 @@ def discover_opencode_sessions(cfg: Any, *, timeout: float = 10.0) -> dict[str, 
         return empty
     base = target.upstream_base.rstrip("/")
     try:
-        headers = basic_auth_headers(target.password_file, base_headers={"accept": "application/json"})
+        headers = target.auth_headers(base_headers={"accept": "application/json"})
         req = urllib.request.Request(
-            f"{base}/api/session?parentID=null&archived=false",
+            f"{base}/api/session?parentID=null&archived=false&limit=50",
             headers=headers,
             method="GET",
         )
@@ -1675,6 +1807,7 @@ def discover_opencode_sessions(cfg: Any, *, timeout: float = 10.0) -> dict[str, 
     if not isinstance(rows, list):
         return empty
     owned = _execution_owned_ids(cfg)
+    host = _local_hostname()
     out: list[dict[str, Any]] = []
     excluded: list[str] = []
     server_ids: list[str] = []
@@ -1684,13 +1817,22 @@ def discover_opencode_sessions(cfg: Any, *, timeout: float = 10.0) -> dict[str, 
         sid = str(row.get("id") or row.get("sessionID") or row.get("session_id") or "").strip()
         if not sid:
             continue
+        if str(row.get("parentID") or "").strip():
+            continue
+        time_obj = row.get("time") if isinstance(row.get("time"), Mapping) else {}
+        if time_obj.get("archived") or row.get("archived"):
+            continue
         server_ids.append(sid)
-        if sid in owned or _is_execution_agent(cfg, str(row.get("agent") or "")):
+        title = str(row.get("title") or "").strip() or "Untitled conversation"
+        if (
+            sid in owned
+            or _is_execution_agent(cfg, str(row.get("agent") or ""))
+            or _is_worker_title(title)
+        ):
             excluded.append(sid)
             continue
         loc = row.get("location") if isinstance(row.get("location"), Mapping) else {}
         directory = str(loc.get("directory") or row.get("directory") or row.get("cwd") or "").strip()
-        title = str(row.get("title") or "").strip() or "Untitled conversation"
         out.append(
             _open_original_row(
                 sid=sid,
@@ -1699,6 +1841,9 @@ def discover_opencode_sessions(cfg: Any, *, timeout: float = 10.0) -> dict[str, 
                 target_name=target_name,
                 upstream_ref=base,
                 app="opencode-server",
+                eligible=True,
+                host=host,
+                updated_at=_row_updated_at(row),
             )
         )
     return {"originals": out[:50], "excluded_ids": excluded, "server_ids": server_ids}
@@ -1722,6 +1867,11 @@ def discover_desktop_cli_originals(
         return []
     target_name = _strategy_target_name(cfg)
     if not target_name:
+        return []
+    # A Strategy target wired to the official shared service.json is discovered
+    # exclusively through the server API (all projects); never invoke the
+    # cwd-scoped desktop CLI or stale desktop-ssh listing as a fallback.
+    if _strategy_service_json_path(cfg, target_name) is not None:
         return []
     try:
         proc = subprocess.run(
@@ -1786,6 +1936,8 @@ def discover_desktop_cli_originals(
                 app="opencode-desktop",
                 eligible=eligible,
                 reason=reason,
+                host=_local_hostname(),
+                updated_at=_row_updated_at(row),
             )
         )
     return out[:50]

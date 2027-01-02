@@ -23,7 +23,7 @@ from typing import Any
 import httpx
 
 from .config import BoardConfig
-from .opencode_client import basic_auth_headers, normalize_loopback_origin, validate_password_file
+from .opencode_client import normalize_loopback_origin, validate_password_file
 from .opencode_native import (
     OpenCodeTarget,
     OpenCodeUnavailableError,
@@ -225,7 +225,7 @@ class OpenCodeLeadDeliverer:
         meta = self._cfg.web_leads.get(canonical)
         agent_name = (meta.lead or meta.slug) if meta is not None else canonical
         agents = frozenset({agent_name.strip().lower()})
-        headers = basic_auth_headers(target_info.password_file, base_headers={"accept": "application/json"})
+        headers = target_info.auth_headers(base_headers={"accept": "application/json"})
         base = target_info.upstream_base.rstrip("/")
         try:
             resp = await self.client().get(

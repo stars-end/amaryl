@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -19,7 +19,7 @@ import re
 import secrets
 import time
 from typing import Any, AsyncIterator
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 
@@ -127,10 +127,22 @@ class OpenCodeTarget:
     server_key: str
     demo: bool = False
     kind: str = "execution"
+    # Inline Basic-auth password from OpenCode's shared service.json descriptor.
+    # Never logged or serialized; file-backed targets keep using password_file.
+    password: str | None = field(default=None, repr=False)
+    service_json: Path | None = field(default=None, repr=False)
 
     @property
     def is_strategy(self) -> bool:
         return self.kind == "strategy"
+
+    def auth_headers(self, *, base_headers: dict[str, str] | None = None) -> dict[str, str]:
+        """Build request headers for this target (file or inline service.json auth)."""
+        return basic_auth_headers(
+            self.password_file,
+            password=self.password,
+            base_headers=base_headers,
+        )
 
 
 def validate_session_id(session_id: str) -> str:
@@ -650,6 +662,203 @@ def _configured_strategy_origin(cfg: Any) -> str:
     return configured
 
 
+_STRATEGY_EXECUTION_PORTS = frozenset({4096, 4097})
+
+
+def _origin_port(origin: str) -> int | None:
+    try:
+        return urlsplit(origin).port
+    except ValueError:
+        return None
+
+
+def _resolve_service_json_path(cfg: Any, raw: Any) -> Path | None:
+    if raw is None:
+        return None
+    if isinstance(raw, Path):
+        path = raw.expanduser()
+    else:
+        text = str(raw).strip()
+        if not text or "\x00" in text:
+            return None
+        path = Path(text).expanduser()
+    if not path.is_absolute():
+        cfg_path = getattr(cfg, "config_path", None)
+        base = Path(str(cfg_path)).expanduser().parent if cfg_path else Path.cwd()
+        path = base / path
+    return Path(os.path.normpath(str(path)))
+
+
+def _target_service_json_path(cfg: Any, target_name: str) -> Path | None:
+    """Return the optional service.json path configured for a Strategy target."""
+    if cfg is None:
+        return None
+    clean = str(target_name or "").strip()
+    if not clean:
+        return None
+    candidates: list[str] = [clean]
+
+    def _add_candidate(value: Any) -> None:
+        text = str(value or "").strip()
+        if text and all(text.lower() != existing.lower() for existing in candidates):
+            candidates.append(text)
+
+    participants = getattr(cfg, "participants", None)
+    if isinstance(participants, dict):
+        lower = clean.lower()
+        for raw_key, participant in participants.items():
+            if isinstance(participant, dict):
+                values = (
+                    participant.get("id"),
+                    participant.get("lead"),
+                    participant.get("target"),
+                    participant.get("display"),
+                    *(participant.get("aliases") or ()),
+                )
+                target_ref = participant.get("target") or participant.get("id")
+            else:
+                values = (
+                    getattr(participant, "id", ""),
+                    getattr(participant, "lead", ""),
+                    getattr(participant, "target", ""),
+                    getattr(participant, "display", ""),
+                    *(getattr(participant, "aliases", ()) or ()),
+                )
+                target_ref = getattr(participant, "target", "") or getattr(participant, "id", "")
+            names = {str(value or "").strip().lower() for value in values if str(value or "").strip()}
+            if (str(raw_key or "").strip().lower() == lower) or lower in names:
+                _add_candidate(target_ref)
+
+    def _lookup(mapping: Any) -> Path | None:
+        if not isinstance(mapping, dict):
+            return None
+        for candidate in candidates:
+            for raw_key, value in mapping.items():
+                if str(raw_key or "").strip().lower() != candidate.lower():
+                    continue
+                if isinstance(value, dict):
+                    raw = value.get("service_json")
+                else:
+                    raw = getattr(value, "service_json", None)
+                found = _resolve_service_json_path(cfg, raw)
+                if found is not None:
+                    return found
+        return None
+
+    for attr in ("targets", "target_configs"):
+        found = _lookup(getattr(cfg, attr, None))
+        if found is not None:
+            return found
+    service_map = getattr(cfg, "target_service_json", None)
+    if isinstance(service_map, dict):
+        for candidate in candidates:
+            for raw_key, value in service_map.items():
+                if str(raw_key or "").strip().lower() != candidate.lower():
+                    continue
+                found = _resolve_service_json_path(cfg, value)
+                if found is not None:
+                    return found
+    return None
+
+
+def _read_service_json_descriptor(path: Path) -> tuple[str, str | None]:
+    """Read the official OpenCode service.json descriptor (url + optional password)."""
+    try:
+        raw_text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise OpenCodeUnavailableError("Strategy OpenCode service.json is unavailable.") from exc
+    try:
+        data = json.loads(raw_text)
+    except (TypeError, ValueError) as exc:
+        raise OpenCodeUnavailableError("Strategy OpenCode service.json is invalid.") from exc
+    if not isinstance(data, dict):
+        raise OpenCodeUnavailableError("Strategy OpenCode service.json is invalid.")
+    url = data.get("url")
+    if not isinstance(url, str) or not url.strip():
+        raise OpenCodeUnavailableError("Strategy OpenCode service.json is missing a url.")
+    password = data.get("password")
+    if password is not None and not isinstance(password, str):
+        raise OpenCodeSecurityError("Strategy OpenCode service.json has an invalid password.")
+    pid = data.get("pid")
+    if pid is not None and (isinstance(pid, bool) or not isinstance(pid, int) or pid < 0):
+        raise OpenCodeUnavailableError("Strategy OpenCode service.json has an invalid pid.")
+    for field_name in ("id", "version"):
+        value = data.get(field_name)
+        if value is not None and not isinstance(value, str):
+            raise OpenCodeUnavailableError(
+                f"Strategy OpenCode service.json has an invalid {field_name}."
+            )
+    return url.strip(), password
+
+
+def _strategy_service_json_target(
+    cfg: Any,
+    clean_target: str,
+    service_json_path: Path,
+    *,
+    server: str,
+    upstream_base: str,
+    pool_names: set[str],
+    pool_urls: set[str],
+) -> OpenCodeTarget:
+    raw_url, password = _read_service_json_descriptor(service_json_path)
+    origin = normalize_loopback_origin(raw_url, require_port=True, allow_ipv6=True)
+    if origin is None:
+        raise OpenCodeSecurityError("Disallowed strategy OpenCode origin.")
+    port = _origin_port(origin)
+    if port in _STRATEGY_EXECUTION_PORTS:
+        raise StrategyIsolationError("strategy target cannot use execution OpenCode ports")
+    if origin in pool_urls:
+        raise StrategyIsolationError("strategy target cannot use execution worker-pool hosts")
+    if clean_target in pool_names:
+        raise StrategyIsolationError("strategy target cannot use execution worker-pool hosts")
+    execution_origin = None
+    try:
+        execution_origin = loopback_opencode_base(cfg)
+    except Exception:
+        execution_origin = None
+    if execution_origin:
+        execution_port = _origin_port(execution_origin)
+        if origin == execution_origin or (port is not None and port == execution_port):
+            raise StrategyIsolationError("strategy target cannot use the execution OpenCode server")
+
+    def _check_origin(raw_origin: str) -> str:
+        candidate = normalize_loopback_origin(raw_origin, require_port=True, allow_ipv6=True)
+        if candidate is None:
+            raise OpenCodeSecurityError("Disallowed strategy OpenCode origin.")
+        candidate_port = _origin_port(candidate)
+        if candidate_port in _STRATEGY_EXECUTION_PORTS:
+            raise StrategyIsolationError("strategy target cannot use execution OpenCode ports")
+        if candidate in pool_urls:
+            raise StrategyIsolationError("strategy target cannot use execution worker-pool hosts")
+        if candidate != origin:
+            raise OpenCodeSecurityError(
+                "Strategy OpenCode origin is not the configured service.json origin."
+            )
+        return candidate
+
+    clean_server = str(server or "").strip()
+    clean_upstream = str(upstream_base or "").strip()
+    if clean_upstream:
+        _check_origin(clean_upstream)
+    elif clean_server and clean_server.lower() not in _STRATEGY_TRANSPORT_KEYWORDS:
+        if clean_server in pool_names:
+            raise StrategyIsolationError("strategy target cannot use execution worker-pool hosts")
+        if _is_pool_url_like(clean_server):
+            _check_origin(clean_server)
+        else:
+            raise OpenCodeSecurityError("Requested OpenCode server is not in the configured allowlist.")
+    return OpenCodeTarget(
+        upstream_base=origin,
+        password_file=None,
+        server_key="local",
+        demo=False,
+        kind="strategy",
+        password=password,
+        service_json=service_json_path,
+    )
+
+
 def strategy_opencode_target(
     cfg: Any,
     target_name: str = "",
@@ -660,8 +869,9 @@ def strategy_opencode_target(
 ) -> OpenCodeTarget:
     """Resolve an OpenCode target explicitly marked kind='strategy'.
 
-    Strategy never reuses Execution worker-pool targets or demo mode, and only
-    attaches credentials to the configured primary origin.
+    Strategy never reuses Execution worker-pool targets or demo mode. When the
+    Strategy target configures `service_json`, the dynamic loopback URL and Basic
+    auth password are read from that official OpenCode service descriptor.
     """
     if cfg is None:
         raise OpenCodeUnavailableError("Strategy OpenCode target requires configuration.")
@@ -672,7 +882,20 @@ def strategy_opencode_target(
     if clean_pool:
         raise StrategyIsolationError("strategy target cannot use execution worker-pool hosts")
     pool_names, pool_urls = _strategy_pool_host_sets(cfg)
+    service_json_path = _target_service_json_path(cfg, clean_target)
+    if service_json_path is not None:
+        return _strategy_service_json_target(
+            cfg,
+            clean_target,
+            service_json_path,
+            server=server,
+            upstream_base=upstream_base,
+            pool_names=pool_names,
+            pool_urls=pool_urls,
+        )
     configured = _configured_strategy_origin(cfg)
+    if _origin_port(configured) == 4097:
+        raise StrategyIsolationError("strategy target cannot use execution worker-pool ports")
     clean_server = str(server or "").strip()
     clean_upstream = str(upstream_base or "").strip()
 
@@ -1408,8 +1631,7 @@ class OpenCodeCatalogCache:
             self._entries.move_to_end(key)
             return self._cached_result(entry, clean_inm)
 
-        headers = basic_auth_headers(
-            target.password_file,
+        headers = target.auth_headers(
             base_headers={
                 "accept": "application/json",
                 "accept-encoding": "gzip",
@@ -1479,7 +1701,7 @@ async def fetch_opencode_messages(
     """Fetch and normalize OpenCode session metadata, messages, active state, and permissions."""
     sid = validate_session_id(session_id)
     eff_limit = max(1, min(int(limit or DEFAULT_MESSAGE_LIMIT), MAX_MESSAGE_LIMIT))
-    headers = basic_auth_headers(target.password_file, base_headers={"accept": "application/json"})
+    headers = target.auth_headers(base_headers={"accept": "application/json"})
     base = target.upstream_base.rstrip("/")
 
     msg_params: dict[str, str] = {"limit": str(eff_limit)}
@@ -1715,7 +1937,7 @@ async def fetch_opencode_session_assets(
     eff_limit = max(1, min(int(limit or DEFAULT_ASSET_LIMIT), MAX_ASSET_LIMIT))
     eff_order = order if order in ("asc", "desc") else "desc"
     eff_types = tuple(t for t in types if t in ASSET_TYPES) or ASSET_TYPES
-    headers = basic_auth_headers(target.password_file, base_headers={"accept": "application/json"})
+    headers = target.auth_headers(base_headers={"accept": "application/json"})
     base = target.upstream_base.rstrip("/")
 
     params: list[tuple[str, str]] = [("limit", str(eff_limit)), ("order", eff_order)]
@@ -1769,7 +1991,7 @@ async def fetch_opencode_blob_content(
     """Read one asset's bytes from the OpenCode blob store (the gallery and lightbox source)."""
     sid = validate_session_id(session_id)
     clean_blob = validate_perm_id(blob_id)
-    headers = basic_auth_headers(target.password_file, base_headers={"accept": "*/*"})
+    headers = target.auth_headers(base_headers={"accept": "*/*"})
     base = target.upstream_base.rstrip("/")
     try:
         # Streamed, never buffered whole: the body is read under a byte cap so a huge or hostile
@@ -1836,8 +2058,7 @@ async def send_opencode_prompt(
         raise OpenCodeBadRequestError("Prompt text is required.")
     clean_delivery = "queue" if str(delivery or "").strip().lower() == "queue" else "steer"
     clean_id = normalize_opencode_prompt_id(str(id or message_id or ""))
-    headers = basic_auth_headers(
-        target.password_file,
+    headers = target.auth_headers(
         base_headers={"accept": "application/json", "content-type": "application/json"},
     )
     base = target.upstream_base.rstrip("/")
@@ -1902,7 +2123,7 @@ async def abort_opencode_session(
 ) -> dict[str, Any]:
     """Interrupt an active OpenCode session via V2 POST /api/session/{id}/interrupt."""
     sid = validate_session_id(session_id)
-    headers = basic_auth_headers(target.password_file, base_headers={"accept": "application/json"})
+    headers = target.auth_headers(base_headers={"accept": "application/json"})
     base = target.upstream_base.rstrip("/")
     quoted_sid = quote(sid, safe="")
     try:
@@ -1942,8 +2163,7 @@ async def reply_opencode_permission(
     if clean_msg:
         body["message"] = clean_msg[:500]
 
-    headers = basic_auth_headers(
-        target.password_file,
+    headers = target.auth_headers(
         base_headers={"accept": "application/json", "content-type": "application/json"},
     )
     base = target.upstream_base.rstrip("/")
@@ -2272,10 +2492,12 @@ class _OpenCodeEventChannel:
         base_url: str,
         password_file: Path | None,
         server_key: str,
+        password: str | None = None,
     ) -> None:
         self.key = key
         self.base_url = base_url
         self.password_file = password_file
+        self.password = password
         self.server_key = server_key
         self.subscribers: set[asyncio.Queue[Any]] = set()
         self.task: asyncio.Task[None] | None = None
@@ -2332,8 +2554,14 @@ class OpenCodeEventHub:
                 base_url=key,
                 password_file=target.password_file,
                 server_key=target.server_key,
+                password=target.password,
             )
             self._channels[key] = channel
+        else:
+            # service.json can rotate its password without changing the origin;
+            # keep the shared channel on the freshest credentials for reconnects.
+            channel.password_file = target.password_file
+            channel.password = target.password
         queue: asyncio.Queue[Any] = asyncio.Queue(maxsize=self._queue_maxsize)
         channel.subscribers.add(queue)
         if channel.task is None or channel.task.done():
@@ -2423,6 +2651,7 @@ class OpenCodeEventHub:
                 received_any = False
                 headers = basic_auth_headers(
                     channel.password_file,
+                    password=channel.password,
                     base_headers={
                         "accept": "text/event-stream",
                         # OpenCode 2.6.7 supports gzip-compressed SSE frames;
@@ -2684,7 +2913,7 @@ class OpenCodeStrategyAdapter:
         sid = validate_session_id(raw_session_id)
         target = self._target_for(ref)
         base = target.upstream_base.rstrip("/")
-        headers = basic_auth_headers(target.password_file, base_headers={"accept": "application/json"})
+        headers = target.auth_headers(base_headers={"accept": "application/json"})
         try:
             resp = await self.client.get(
                 f"{base}/api/session/{quote(sid, safe='')}",
@@ -2834,8 +3063,7 @@ class OpenCodeStrategyAdapter:
     ) -> dict[str, Any]:
         target = self._target_for(ref)
         base = target.upstream_base.rstrip("/")
-        headers = basic_auth_headers(
-            target.password_file,
+        headers = target.auth_headers(
             base_headers={"accept": "application/json", "content-type": "application/json"},
         )
         metadata = {"amaryl_handoff_key": handoff_key} if handoff_key else {}
@@ -2876,7 +3104,7 @@ class OpenCodeStrategyAdapter:
         sid = validate_session_id(raw_session_id)
         target = self._target_for(ref)
         base = target.upstream_base.rstrip("/")
-        headers = basic_auth_headers(target.password_file, base_headers={"accept": "application/json"})
+        headers = target.auth_headers(base_headers={"accept": "application/json"})
         try:
             resp = await self.client.get(
                 f"{base}/api/experimental/session/{quote(sid, safe='')}/export",
@@ -2979,8 +3207,7 @@ class OpenCodeStrategyAdapter:
         sid = validate_session_id(raw_session_id)
         target = self._target_for(ref)
         base = target.upstream_base.rstrip("/")
-        headers = basic_auth_headers(
-            target.password_file,
+        headers = target.auth_headers(
             base_headers={"accept": "application/json", "content-type": "application/json"},
         )
         export_info: dict[str, Any] = {}

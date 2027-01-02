@@ -153,8 +153,20 @@ def clear_password_cache() -> None:
         _PASSWORD_AUTH_CACHE.clear()
 
 
-def basic_auth_header(password_file: Path | None) -> str | None:
-    """Load `opencode:<pw>` Basic auth header with mtime+size caching under lock."""
+def basic_auth_header(
+    password_file: Path | None = None,
+    *,
+    password: str | None = None,
+) -> str | None:
+    """Return `opencode:<pw>` Basic auth header for a file or inline password.
+
+    Inline passwords come from OpenCode's shared `service.json` descriptor and use
+    the fixed official username `opencode`. File-backed passwords keep the
+    mtime+size cache used by the legacy loopback server configuration.
+    """
+    if password is not None:
+        encoded = base64.b64encode(f"opencode:{password}".encode("utf-8")).decode("ascii")
+        return "Basic " + encoded
     if password_file is None:
         return None
     expanded = password_file.expanduser()
@@ -190,13 +202,14 @@ def basic_auth_header(password_file: Path | None) -> str | None:
 
 
 def basic_auth_headers(
-    password_file: Path | None,
+    password_file: Path | None = None,
     *,
+    password: str | None = None,
     base_headers: dict[str, str] | None = None,
 ) -> dict[str, str]:
-    """Build request headers including Basic authorization when password_file is present."""
+    """Build request headers including Basic authorization when credentials are present."""
     headers = dict(base_headers or {})
-    auth = basic_auth_header(password_file)
+    auth = basic_auth_header(password_file, password=password)
     if auth:
         headers["Authorization"] = auth
     return headers

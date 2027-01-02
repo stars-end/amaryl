@@ -436,3 +436,13 @@ max_parallel = 2
 #
 # [targets.atlas-lead]
 # kind = "execution"
+#
+# Strategy targets can opt into OpenCode's official shared service descriptor.
+# Amaryl reads the live loopback URL and Basic-auth password from that file on
+# each request (fixed Basic-auth username "opencode") instead of baking a
+# password path or origin into config. Execution-only endpoints (:4096/:4097)
+# and worker-pool hosts are rejected for Strategy targets.
+#
+# [targets.strategy-analyst]
+# kind = "strategy"
+# service_json = "~/.local/state/opencode/service.json"
