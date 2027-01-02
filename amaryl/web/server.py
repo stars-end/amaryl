@@ -1777,6 +1777,7 @@ def create_app(
         request: Request,
         caller: CallerIdentity = Depends(require_caller),
     ) -> JSONResponse:
+        """Persist Founder-only local Inbox state; never writes Beads reader ACKs."""
         body = await _optional_json_body(request)
         try:
             safe_id = validate_bead_id(bead_id)
@@ -1800,6 +1801,7 @@ def create_app(
         request: Request,
         caller: CallerIdentity = Depends(require_caller),
     ) -> JSONResponse:
+        """Founder-only alias for /state; Astra/Neon reader states stay Beads-authored."""
         body = await _optional_json_body(request)
         try:
             safe_id = validate_bead_id(bead_id)

@@ -42,7 +42,6 @@ from ..backend import validate_bead_id
 from .strategy import (
     OutcomeInboxStore,
     collect_accepted_outcomes,
-    collect_projection_outcome_payloads,
 )
 from ..strategy_handles import (
     HANDOFF_KEY_PREFIX,
@@ -1893,9 +1892,11 @@ class StrategyWorkspaceService:
         if outcome_store is not None:
             self.outcome_store = outcome_store
         elif cfg is not None and getattr(cfg, "state_dir", None) is not None:
-            self.outcome_store = OutcomeInboxStore(state_dir=cfg.state_dir)
+            self.outcome_store = OutcomeInboxStore(state_dir=cfg.state_dir, clock=clock)
         else:
-            self.outcome_store = OutcomeInboxStore(path=base / "strategy-outcome-inbox.json")
+            self.outcome_store = OutcomeInboxStore(
+                path=base / "strategy-outcome-inbox.json", clock=clock
+            )
 
     def bind_event_loop(self, loop: Any) -> None:
         self._loop_bridge.bind(loop)
@@ -2158,33 +2159,41 @@ class StrategyWorkspaceService:
     # -- accepted outcome inbox ------------------------------------------
 
     def _accepted_outcomes(self) -> list[dict[str, Any]]:
-        if self.cfg is None:
-            payloads: list[Any] = []
-            comments: dict[str, Any] = {}
-            bead_statuses: dict[str, str] = {}
-        else:
+        comments: dict[str, Any] = {}
+        bead_statuses: dict[str, str] = {}
+        bead_missing: set[str] = set()
+        if self.cfg is not None:
             try:
                 from .. import backend as _backend
 
                 inputs = _backend.load_strategy_outcome_inputs(self.cfg)
                 records = inputs.get("records") or []
                 comments = inputs.get("comments_by_id") or {}
-                payloads = collect_projection_outcome_payloads(self.cfg, records, comments)
-                bead_statuses = {
-                    str(record.get("id")): str(record.get("status") or "")
-                    for record in records
-                    if isinstance(record, Mapping) and record.get("id")
-                }
+                raw_statuses = inputs.get("bead_statuses")
+                if isinstance(raw_statuses, Mapping):
+                    bead_statuses = {
+                        str(k): str(v or "")
+                        for k, v in raw_statuses.items()
+                        if str(k or "").strip()
+                    }
+                raw_missing = inputs.get("bead_missing")
+                if isinstance(raw_missing, (set, list, tuple)):
+                    bead_missing = {str(x) for x in raw_missing if str(x or "").strip()}
+                for record in records:
+                    if isinstance(record, Mapping) and record.get("id"):
+                        iid = str(record.get("id"))
+                        bead_statuses.setdefault(iid, str(record.get("status") or ""))
             except Exception:
-                payloads = []
                 comments = {}
                 bead_statuses = {}
+                bead_missing = set()
         try:
             return collect_accepted_outcomes(
-                payloads,
+                None,
                 comments,
                 read_states=self.outcome_store.all_states(),
                 bead_statuses=bead_statuses,
+                bead_missing=bead_missing,
             )
         except Exception:
             return []
@@ -2209,6 +2218,11 @@ class StrategyWorkspaceService:
         outcome_key: str = "",
         principal: str = "founder",
     ) -> dict[str, Any]:
+        """Persist Founder's local Inbox read state for a known accepted outcome.
+
+        This is a founder-only reader (unread / reviewed / review_later). It never
+        writes Beads per-reader acknowledgements for Astra or Neon readers.
+        """
         bead = ""
         if str(bead_id or "").strip():
             bead = validate_bead_id(str(bead_id))
@@ -2219,23 +2233,16 @@ class StrategyWorkspaceService:
                 payload={"reason": "invalid_outcome_state"},
             )
         target = self._find_outcome(bead, outcome_key=str(outcome_key or "").strip())
-        key = str(outcome_key or "").strip()
-        if target is not None:
-            key = str(target.get("outcome_key") or key or bead)
-        if not key:
-            key = bead
-        if not key:
-            raise StrategyWorkspaceError(
-                "An outcome key or Bead id is required.",
-                payload={"reason": "missing_outcome_key"},
-            )
+        if target is None:
+            raise StrategyWorkspaceNotFound("Unknown accepted outcome.")
+        key = str(target.get("outcome_key") or outcome_key or bead)
         reader = "founder"
         readers = self.outcome_store.set_state(key, normalized, reader=reader)
         return {
             "ok": True,
             "outcome_key": key,
             "key": key,
-            "bead": str((target or {}).get("bead") or bead),
+            "bead": str(target.get("bead") or bead),
             "reader": reader,
             "state": normalized,
             "read_states": readers,
@@ -2291,9 +2298,14 @@ class StrategyWorkspaceService:
         outcome_key: str = "",
         recipients: Any = None,
         principal: str = "",
+        outcome: Mapping[str, Any] | None = None,
+        record_result: bool = True,
     ) -> dict[str, Any]:
         bead = validate_bead_id(str(bead_id or ""))
-        target = self._find_outcome(bead, outcome_key=str(outcome_key or "").strip())
+        if isinstance(outcome, Mapping):
+            target: Mapping[str, Any] | None = outcome
+        else:
+            target = self._find_outcome(bead, outcome_key=str(outcome_key or "").strip())
         if target is None:
             raise StrategyWorkspaceNotFound("Unknown accepted outcome.")
         key = str(target.get("outcome_key") or outcome_key or bead)
@@ -2374,11 +2386,12 @@ class StrategyWorkspaceService:
             "connected": invited,
             "auto_assessed": not bool(principal),
         }
-        if principal or invited > 0 or delivered > 0:
+        if record_result and (principal or invited > 0 or delivered > 0):
             self.outcome_store.mark_assessed(key, result)
         return result
 
     def auto_assess_outcomes(self, outcomes: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+        """Dispatch opt-in auto-assessment using resolved outcome rows, bounded and cooled down."""
         results: list[dict[str, Any]] = []
         for outcome in outcomes or []:
             if not isinstance(outcome, Mapping):
@@ -2391,12 +2404,22 @@ class StrategyWorkspaceService:
             bead = str(outcome.get("bead") or key).strip()
             if not key or not bead:
                 continue
-            if self.outcome_store.assessment_for(key) is not None:
+            if not self.outcome_store.auto_assess_allowed(key):
                 continue
             try:
-                result = self.assess_outcome(bead, outcome_key=key, principal="")
+                result = self.assess_outcome(
+                    bead,
+                    outcome_key=key,
+                    principal="",
+                    outcome=outcome,
+                    record_result=False,
+                )
             except Exception:
+                self.outcome_store.record_auto_assess_attempt(
+                    key, {"invited": 0, "delivered": 0, "reason": "assessment_failed"}
+                )
                 continue
+            self.outcome_store.record_auto_assess_attempt(key, result)
             results.append(result)
         return results
 

@@ -14,6 +14,7 @@ import os
 import re
 import subprocess
 import threading
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
@@ -3884,16 +3885,11 @@ async def build_index(cfg: Any) -> dict[str, Any]:
 
 OUTCOME_ACCEPTANCE_SCHEMA = "strategy_outcome_return_v1"
 OUTCOME_ACCEPTED_MARKER = "STRATEGY_OUTCOME_ACCEPTED"
-OUTCOME_ACK_MARKER = "OUTCOME_ACK"
+OUTCOME_ACK_MARKER = "STRATEGY_OUTCOME_ACK"
 OUTCOME_READ_STATES = ("unread", "reviewed", "review_later")
-OUTCOME_LIFECYCLE_STATES = (
-    "accepted",
-    "superseded",
-    "late_correction",
-    "review_needed",
-    "bead_missing",
-    "unknown",
-)
+OUTCOME_LIFECYCLE_STATES = ("closed", "in_progress", "open", "accepted")
+OUTCOME_AUTO_ASSESS_COOLDOWN_SECONDS = 900.0
+OUTCOME_AUTO_ASSESS_MAX_ATTEMPTS = 3
 _OUTCOME_ROUTINE_MODES = frozenset(
     {
         "routine",
@@ -3938,7 +3934,6 @@ _OUTCOME_DEFAULTS: dict[str, Any] = {
     "model": "",
     "at": "",
     "revision": None,
-    "acceptance_verdict": "",
     "outcome_spec_ref": "",
     "bead_status": "",
     "bead_missing": False,
@@ -3970,29 +3965,6 @@ def _normalize_read_state(value: Any) -> str:
         return "reviewed"
     if text in {"unread", "new", "open"}:
         return "unread"
-    return ""
-
-
-def _normalize_acceptance_verdict(value: Any) -> str:
-    text = _text(value).lower().replace("-", "_").replace(" ", "_")
-    if text in {"accepted", "accept", "acceptance"}:
-        return "accepted"
-    if text in {"superseded", "supersede", "superseded_by", "replaced"}:
-        return "superseded"
-    if text in {"late_correction", "late_corrections", "late_correction_received", "correction"}:
-        return "late_correction"
-    if text in {
-        "review_needed",
-        "needs_review",
-        "strategy_review_needed",
-        "needs_strategy_review",
-        "review",
-    }:
-        return "review_needed"
-    if text in {"bead_missing", "missing"}:
-        return "bead_missing"
-    if text in {"rejected", "reject"}:
-        return "rejected"
     return ""
 
 
@@ -4035,17 +4007,11 @@ def normalize_outcome_acceptance(raw: Any) -> dict[str, Any] | None:
     if not outcome_key:
         return None
 
-    raw_verdict = _ci_get(raw, "acceptance_verdict", "verdict", "outcome_verdict")
-    if isinstance(raw_verdict, Mapping):
-        raw_verdict = _ci_get(raw_verdict, "verdict", "state", "status")
-    verdict = _normalize_acceptance_verdict(raw_verdict)
-    if raw_verdict is not None:
-        present.add("acceptance_verdict")
-
     raw_lifecycle = _ci_get(raw, "lifecycle_state")
-    lifecycle_hint = _normalize_acceptance_verdict(raw_lifecycle)
+    lifecycle_state = ""
     if raw_lifecycle is not None:
         present.add("lifecycle_state")
+        lifecycle_state = _text(raw_lifecycle).lower().replace("-", "_").replace(" ", "_")
 
     raw_spec = _ci_get(raw, "outcome_spec_ref", "outcome_spec", "spec_ref", "outcome_spec_link")
     spec_ref = ""
@@ -4146,9 +4112,8 @@ def normalize_outcome_acceptance(raw: Any) -> dict[str, Any] | None:
         "model": values.get("model", ""),
         "at": values.get("at", ""),
         "revision": values.get("revision"),
-        "acceptance_verdict": verdict,
         "outcome_spec_ref": spec_ref,
-        "lifecycle_state": lifecycle_hint,
+        "lifecycle_state": lifecycle_state,
         "bead_status": values.get("bead_status", ""),
         "bead_missing": bool(values.get("bead_missing")),
         "read_states": read_states,
@@ -4179,8 +4144,6 @@ def _merge_outcome_entries(existing: dict[str, Any], new: dict[str, Any]) -> dic
             states = dict(merged.get(field) or {})
             states.update(value or {})
             merged[field] = states
-        elif field == "acceptance_verdict" and not value:
-            continue
         elif field == "lifecycle_state" and not value:
             continue
         else:
@@ -4245,7 +4208,9 @@ def parse_outcome_comment(comment: Any) -> dict[str, Any] | None:
     marker_kind = ""
     if re.search(r"\bSTRATEGY_OUTCOME_ACCEPTED\b", text, re.I):
         marker_kind = "accepted"
-    elif re.search(r"\bOUTCOME_ACK\b", text, re.I):
+    elif re.search(r"\bSTRATEGY_OUTCOME_ACK\b", text, re.I) or re.search(
+        r"(?<![A-Za-z0-9_])OUTCOME_ACK\b", text, re.I
+    ):
         marker_kind = "ack"
     else:
         return None
@@ -4253,13 +4218,13 @@ def parse_outcome_comment(comment: Any) -> dict[str, Any] | None:
     marker_re = (
         re.compile(r"\bSTRATEGY_OUTCOME_ACCEPTED\b", re.I)
         if marker_kind == "accepted"
-        else re.compile(r"\bOUTCOME_ACK\b", re.I)
+        else re.compile(r"\b(?:STRATEGY_OUTCOME_ACK|OUTCOME_ACK)\b", re.I)
     )
     inline_re = re.compile(r"([A-Za-z][A-Za-z0-9_-]*)\s*[:=]\s*([^\s,;]+)")
     known_prefix_re = re.compile(
-        r"^(STRATEGY_OUTCOME_ACCEPTED|OUTCOME_KEY|BEAD|BEAD_ID|MODE|ACCEPTOR|BUILD|REQUESTED|DELIVERED|"
-        r"EVIDENCE|IMPLICATIONS|NOTIFY_ROLE|NOTIFY_ROLES|NOTIFY_CONSENT|AUTO_ASSESS|ACTOR|MODEL|AT|"
-        r"OUTCOME_ACK|READER|STATE|ACCEPTANCE_VERDICT|VERDICT|OUTCOME_SPEC_REF|SPEC_REF|REVISION)\b[\s:=,-]*(.*)$",
+        r"^(STRATEGY_OUTCOME_ACCEPTED|STRATEGY_OUTCOME_ACK|OUTCOME_KEY|BEAD|BEAD_ID|MODE|ACCEPTOR|BUILD|"
+        r"REQUESTED|DELIVERED|EVIDENCE|IMPLICATIONS|NOTIFY_ROLE|NOTIFY_ROLES|NOTIFY_CONSENT|AUTO_ASSESS|"
+        r"ACTOR|MODEL|AT|OUTCOME_ACK|READER|STATE|OUTCOME_SPEC_REF|SPEC_REF|REVISION)\b[\s:=,-]*(.*)$",
         re.I,
     )
     for raw_line in text.splitlines():
@@ -4299,6 +4264,7 @@ def parse_outcome_comment(comment: Any) -> dict[str, Any] | None:
             "outcome_key": outcome_key,
             "reader": reader,
             "state": state,
+            "actor": _text(first("ACTOR")),
             "at": _text(first("AT")),
         }
 
@@ -4325,7 +4291,6 @@ def parse_outcome_comment(comment: Any) -> dict[str, Any] | None:
         "model": first("MODEL"),
         "at": first("AT"),
         "revision": first("REVISION"),
-        "acceptance_verdict": first("ACCEPTANCE_VERDICT", "VERDICT") or "accepted",
         "outcome_spec_ref": first("OUTCOME_SPEC_REF", "SPEC_REF"),
     }
     normalized = normalize_outcome_acceptance(raw)
@@ -4336,24 +4301,37 @@ def parse_outcome_comment(comment: Any) -> dict[str, Any] | None:
 
 
 def derive_outcome_lifecycle(outcome: Mapping[str, Any]) -> str:
-    """Derive lifecycle from the explicit acceptance verdict, never from bead status."""
+    """Derive lifecycle from the linked work record status (frozen projection contract)."""
     if not isinstance(outcome, Mapping):
-        return "unknown"
-    verdict = _normalize_acceptance_verdict(
-        _ci_get(outcome, "acceptance_verdict", "verdict", "outcome_verdict")
-    )
-    if verdict in {"accepted", "superseded", "late_correction", "review_needed", "bead_missing"}:
-        return verdict
+        return "accepted"
     if _outcome_flag(_ci_get(outcome, "bead_missing")):
-        return "bead_missing"
-    lifecycle = _normalize_acceptance_verdict(_ci_get(outcome, "lifecycle_state", "state"))
-    if lifecycle in {"accepted", "superseded", "late_correction", "review_needed", "bead_missing"}:
-        return lifecycle
-    return "unknown"
+        return "accepted"
+    status = (
+        _text(_ci_get(outcome, "bead_status"))
+        .lower()
+        .replace("-", "_")
+        .replace(" ", "_")
+    )
+    if status == "closed":
+        return "closed"
+    if status == "in_progress":
+        return "in_progress"
+    if status == "open":
+        return "open"
+    if not status:
+        hint = (
+            _text(_ci_get(outcome, "lifecycle_state"))
+            .lower()
+            .replace("-", "_")
+            .replace(" ", "_")
+        )
+        if hint in OUTCOME_LIFECYCLE_STATES:
+            return hint
+    return "accepted"
 
 
 def classify_outcome_priority(outcome: Mapping[str, Any]) -> str | None:
-    """Map an outcome to urgent/high or None when it is routine noise."""
+    """Map an accepted outcome to urgent/high or None when it is routine traffic."""
     if not isinstance(outcome, Mapping):
         return None
     mode_raw = _text(_ci_get(outcome, "mode", "beads_mode", "outcome_mode"))
@@ -4364,22 +4342,15 @@ def classify_outcome_priority(outcome: Mapping[str, Any]) -> str | None:
         mode in _OUTCOME_ROUTINE_MODES
         or "routine" in mode
         or "recoverable" in mode
-        or "completion" in mode
         or mode.startswith("worker_")
         or mode.startswith("pr_")
         or mode.endswith("_merge")
         or mode.startswith("merge_")
         or "_pr_" in mode
+        or mode in {"completion", "worker_completion", "worker_completed", "worker_complete"}
     ):
         return None
-    lifecycle = derive_outcome_lifecycle(outcome)
-    if lifecycle in {"review_needed", "bead_missing"}:
-        return "high"
-    if lifecycle == "accepted":
-        return "high"
-    if "experiment" in mode and _outcome_flag(_ci_get(outcome, "requested")):
-        return "high"
-    return None
+    return "high"
 
 
 def collect_accepted_outcomes(
@@ -4408,7 +4379,13 @@ def collect_accepted_outcomes(
                 comment_rows.append(rows)
     elif isinstance(comments_by_id, (list, tuple)):
         comment_rows.extend(comments_by_id)
-    for row in comment_rows:
+
+    def _comment_order(row: Any) -> str:
+        if isinstance(row, Mapping):
+            return _text(_ci_get(row, "created_at", "at", "timestamp")) or ""
+        return ""
+
+    for row in sorted(comment_rows, key=_comment_order):
         parsed = parse_outcome_comment(row)
         if not parsed:
             continue
@@ -4476,7 +4453,6 @@ def collect_accepted_outcomes(
             if field not in entry:
                 entry[field] = list(default) if isinstance(default, list) else dict(default) if isinstance(default, dict) else default
         entry["key"] = entry["outcome_key"]
-        entry["acceptance_verdict"] = entry.get("acceptance_verdict") or ""
         entry["read_states"] = rs
         entry["reviewed_by"] = sorted(reviewed)
         entry["review_later_by"] = sorted(review_later)
@@ -4485,7 +4461,6 @@ def collect_accepted_outcomes(
         entry["lifecycle_state"] = lifecycle
         priority = classify_outcome_priority(entry)
         entry["priority"] = priority
-        entry["strategy_review_needed"] = lifecycle in {"review_needed", "bead_missing"}
         entry["red_zone"] = priority == "urgent"
         out.append(entry)
 
@@ -4499,9 +4474,7 @@ def collect_accepted_outcomes(
 def _outcome_row_title(outcome: Mapping[str, Any]) -> str:
     mode = str(outcome.get("mode") or "").replace("_", " ").strip()
     bead = str(outcome.get("bead") or outcome.get("outcome_key") or "").strip()
-    if outcome.get("strategy_review_needed"):
-        base = "Strategy review needed"
-    elif outcome.get("priority") == "urgent":
+    if outcome.get("priority") == "urgent":
         base = "Urgent outcome"
     else:
         base = "Accepted outcome"
@@ -4539,9 +4512,8 @@ def outcome_inbox_rows(outcomes: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "model": outcome.get("model") or "",
                 "at": outcome.get("at") or "",
                 "revision": outcome.get("revision"),
-                "acceptance_verdict": outcome.get("acceptance_verdict") or "",
                 "outcome_spec_ref": outcome.get("outcome_spec_ref") or "",
-                "lifecycle_state": outcome.get("lifecycle_state") or "unknown",
+                "lifecycle_state": outcome.get("lifecycle_state") or "accepted",
                 "bead_status": outcome.get("bead_status") or "",
                 "bead_missing": bool(outcome.get("bead_missing")),
                 "read_states": dict(outcome.get("read_states") or {}),
@@ -4550,7 +4522,6 @@ def outcome_inbox_rows(outcomes: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "unread_by": list(outcome.get("unread_by") or []),
                 "priority": priority,
                 "tier": "urgent" if priority == "urgent" else "high",
-                "strategy_review_needed": bool(outcome.get("strategy_review_needed")),
                 "red_zone": bool(outcome.get("red_zone")),
             }
         )
@@ -4562,7 +4533,7 @@ def _outcome_push_signature(outcome: Mapping[str, Any]) -> str:
         "outcome_key": str(outcome.get("outcome_key") or outcome.get("key") or ""),
         "bead": str(outcome.get("bead") or ""),
         "at": str(outcome.get("at") or ""),
-        "acceptance_verdict": str(outcome.get("acceptance_verdict") or ""),
+        "lifecycle_state": str(outcome.get("lifecycle_state") or ""),
         "mode": str(outcome.get("mode") or ""),
     }
     encoded = json.dumps(parts, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -4578,9 +4549,6 @@ def format_outcome_push_payload(outcome: Mapping[str, Any]) -> dict[str, str]:
     if priority == "urgent":
         prefix = "Urgent outcome"
         severity = "critical"
-    elif outcome.get("strategy_review_needed"):
-        prefix = "Strategy review needed"
-        severity = "warning"
     else:
         prefix = "Accepted outcome"
         severity = "warning"
@@ -4613,6 +4581,7 @@ class OutcomeInboxStore:
         path: Path | str | None = None,
         *,
         state_dir: Path | str | None = None,
+        clock: Any = None,
     ) -> None:
         if path is not None:
             self._path: Path | None = Path(path).expanduser()
@@ -4621,6 +4590,7 @@ class OutcomeInboxStore:
         else:
             self._path = None
         self._lock = threading.RLock()
+        self._clock = clock if callable(clock) else time.time
         self._loaded = False
         self._cold_start = False
         self._states: dict[str, dict[str, str]] = {}
@@ -4763,94 +4733,77 @@ class OutcomeInboxStore:
             return
         with self._lock:
             self._ensure_loaded_locked()
+            delivered = int(result.get("delivered") or 0)
+            previous = self._assessments.get(key)
+            attempts = int(previous.get("attempts") or 0) if isinstance(previous, dict) else 0
             self._assessments[key] = {
                 "at": observed_at(),
                 "invited": int(result.get("invited") or 0),
-                "delivered": int(result.get("delivered") or 0),
+                "delivered": delivered,
+                "attempts": attempts,
+                "done": bool(delivered > 0 or (isinstance(previous, dict) and previous.get("done"))),
+                "next_attempt_at": 0.0,
+                "reason": str(result.get("reason") or ""),
             }
             if len(self._assessments) > self._MAX_KEYS:
                 keys = list(self._assessments.keys())[-self._MAX_KEYS :]
                 self._assessments = {k: self._assessments[k] for k in keys}
             self._save_locked()
 
-
-def run_helper_sync(
-    cfg: Any,
-    subcommand: str,
-    *args: str,
-    since_revision: int | None = None,
-) -> Any:
-    """Synchronous allowlisted helper invocation for poller/read paths."""
-    if not getattr(cfg, "strategy_helper_cmd", None):
-        raise HelperFailure("helper_unconfigured")
-    try:
-        argv = build_helper_argv(cfg, subcommand, *args, since_revision=since_revision)
-    except ValueError as exc:
-        reason = "helper_unconfigured" if "not configured" in str(exc) else "invalid_helper_arguments"
-        raise HelperFailure(reason) from exc
-    timeout = _helper_timeout(cfg)
-    try:
-        proc = subprocess.run(
-            argv,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
-    except FileNotFoundError as exc:
-        raise HelperFailure("helper_not_found") from exc
-    except subprocess.TimeoutExpired as exc:
-        raise HelperFailure("helper_timeout") from exc
-    except OSError as exc:
-        raise HelperFailure("helper_failed") from exc
-    if proc.returncode != 0:
-        raise HelperFailure("helper_failed")
-    raw = (proc.stdout or "").strip()
-    if not raw:
-        raise HelperFailure("invalid_json")
-    try:
-        return json.loads(raw)
-    except ValueError as exc:
-        raise HelperFailure("invalid_json") from exc
-
-
-def collect_projection_outcome_payloads(
-    cfg: Any,
-    strategy_records: Any = None,
-    comments_by_id: Mapping[str, Any] | None = None,
-    *,
-    max_records: int = 8,
-) -> list[Any]:
-    """Best-effort projection payloads for strategy records via the read-only helper."""
-    payloads: list[Any] = []
-    if not getattr(cfg, "strategy_helper_cmd", None):
-        return payloads
-    ids: list[str] = []
-    if isinstance(strategy_records, (list, tuple)):
-        for record in strategy_records:
-            if isinstance(record, Mapping):
-                iid = _text(_ci_get(record, "id", "issue_id", "bead"))
-            else:
-                iid = _text(record)
-            if iid and iid not in ids:
-                ids.append(iid)
-    if isinstance(comments_by_id, Mapping):
-        for iid in comments_by_id:
-            text = _text(iid)
-            if text and text not in ids:
-                ids.append(text)
-    for iid in ids[:max_records]:
-        if not iid or _is_disposable_record(iid):
-            continue
-        for subcommand in ("resume", "catchup"):
+    def auto_assess_allowed(self, outcome_key: str) -> bool:
+        """True while an opt-in outcome may still be auto-assessed (bounded + cooled down)."""
+        key = str(outcome_key or "").strip()
+        if not key:
+            return False
+        with self._lock:
+            self._ensure_loaded_locked()
+            row = self._assessments.get(key)
+            if not isinstance(row, dict):
+                return True
+            if row.get("done"):
+                return False
+            if int(row.get("delivered") or 0) > 0:
+                return False
+            attempts = int(row.get("attempts") or 0)
+            if attempts >= OUTCOME_AUTO_ASSESS_MAX_ATTEMPTS:
+                return False
             try:
-                data = run_helper_sync(cfg, subcommand, iid)
-            except HelperFailure:
-                continue
-            if _outcome_raw_list(data):
-                payloads.append(data)
-                break
-    return payloads
+                next_at = float(row.get("next_attempt_at") or 0.0)
+            except (TypeError, ValueError):
+                next_at = 0.0
+            return float(self._clock()) >= next_at
+
+    def record_auto_assess_attempt(
+        self, outcome_key: str, result: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """Persist one bounded auto-assess attempt with exponential cooldown."""
+        key = str(outcome_key or "").strip()
+        if not key:
+            return {}
+        with self._lock:
+            self._ensure_loaded_locked()
+            previous = self._assessments.get(key)
+            attempts = (int(previous.get("attempts") or 0) if isinstance(previous, dict) else 0) + 1
+            delivered = int(result.get("delivered") or 0)
+            invited = int(result.get("invited") or 0)
+            now = float(self._clock())
+            cooldown = OUTCOME_AUTO_ASSESS_COOLDOWN_SECONDS * (2 ** (attempts - 1))
+            done = delivered > 0 or attempts >= OUTCOME_AUTO_ASSESS_MAX_ATTEMPTS
+            row = {
+                "at": observed_at(),
+                "invited": invited,
+                "delivered": delivered,
+                "attempts": attempts,
+                "done": done,
+                "next_attempt_at": now + cooldown,
+                "reason": str(result.get("reason") or ""),
+            }
+            self._assessments[key] = row
+            if len(self._assessments) > self._MAX_KEYS:
+                keys = list(self._assessments.keys())[-self._MAX_KEYS :]
+                self._assessments = {k: self._assessments[k] for k in keys}
+            self._save_locked()
+            return dict(row)
 
 
 def collect_outcome_inbox(
@@ -4859,9 +4812,11 @@ def collect_outcome_inbox(
     *,
     outcome_store: OutcomeInboxStore | None = None,
 ) -> list[dict[str, Any]]:
-    """Accepted outcomes from helper projections plus Beads marker comments."""
+    """Accepted outcomes from already-fetched helper projections plus Beads markers."""
     records: list[Any] = []
     comments: Mapping[str, Any] = {}
+    bead_statuses: dict[str, str] = {}
+    bead_missing: set[str] = set()
     if cfg is not None:
         try:
             from .. import backend as _backend
@@ -4869,16 +4824,25 @@ def collect_outcome_inbox(
             inputs = _backend.load_strategy_outcome_inputs(cfg)
             records = list(inputs.get("records") or [])
             comments = inputs.get("comments_by_id") or {}
+            raw_statuses = inputs.get("bead_statuses")
+            if isinstance(raw_statuses, Mapping):
+                bead_statuses = {
+                    str(k): str(v or "")
+                    for k, v in raw_statuses.items()
+                    if str(k or "").strip()
+                }
+            raw_missing = inputs.get("bead_missing")
+            if isinstance(raw_missing, (set, list, tuple)):
+                bead_missing = {str(x) for x in raw_missing if str(x or "").strip()}
         except Exception:
             records = []
             comments = {}
-    if payloads is None:
-        payloads = collect_projection_outcome_payloads(cfg, records, comments)
-    bead_statuses = {
-        str(record.get("id")): str(record.get("status") or "")
-        for record in records
-        if isinstance(record, Mapping) and record.get("id")
-    }
+            bead_statuses = {}
+            bead_missing = set()
+    for record in records:
+        if isinstance(record, Mapping) and record.get("id"):
+            iid = str(record.get("id"))
+            bead_statuses.setdefault(iid, str(record.get("status") or ""))
     read_states: dict[str, Any] = {}
     if outcome_store is not None:
         read_states = outcome_store.all_states()
@@ -4888,8 +4852,9 @@ def collect_outcome_inbox(
         except Exception:
             read_states = {}
     return collect_accepted_outcomes(
-        payloads,
+        [] if payloads is None else payloads,
         comments,
         read_states=read_states,
         bead_statuses=bead_statuses,
+        bead_missing=bead_missing,
     )

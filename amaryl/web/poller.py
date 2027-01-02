@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
 import asyncio
 import hashlib
+import inspect
 import json
 import time
 from typing import Any, Callable
@@ -34,7 +35,6 @@ from .push import (
 from .strategy import (
     OutcomeInboxStore,
     collect_accepted_outcomes,
-    collect_projection_outcome_payloads,
     format_outcome_push_payload,
     outcome_inbox_rows,
 )
@@ -366,14 +366,11 @@ def serialize_board_state(
         merged_comments = dict(extra_comments)
         merged_comments.update(strategy_comments)
         strategy_comments = merged_comments
-    projection_payloads = collect_projection_outcome_payloads(
-        cfg, st.get("strategy") or [], strategy_comments
-    )
-    bead_statuses = {
-        str(issue.get("id") or ""): str(issue.get("status") or "")
-        for issue in (st.get("strategy") or [])
-        if isinstance(issue, dict) and issue.get("id")
-    }
+    bead_statuses: dict[str, str] = {}
+    for key in ("all_issues", "strategy", "closed", "deferred", "focus_now", "wip"):
+        for issue in st.get(key) or []:
+            if isinstance(issue, dict) and issue.get("id"):
+                bead_statuses.setdefault(str(issue.get("id")), str(issue.get("status") or ""))
     founder_states: dict[str, Any] = {}
     if outcome_store is not None:
         founder_states = outcome_store.all_states()
@@ -383,7 +380,7 @@ def serialize_board_state(
         except Exception:
             founder_states = {}
     outcomes = collect_accepted_outcomes(
-        projection_payloads,
+        None,
         strategy_comments,
         read_states=founder_states,
         bead_statuses=bead_statuses,
@@ -804,13 +801,18 @@ class BoardPoller:
 
     def _fetch_work_sync(self) -> tuple[dict[str, Any], dict[str, Any]]:
         st = load_state(self.cfg)
+        serializer = serialize_board_state
         try:
-            board = serialize_board_state(self.cfg, st, outcome_store=self.outcome_store)
-        except TypeError as exc:
-            # Tests and embedders may replace serialize_board_state with a two-arg callable.
-            if "outcome_store" not in str(exc):
-                raise
-            board = serialize_board_state(self.cfg, st)
+            params = inspect.signature(serializer).parameters
+            accepts_outcome_store = "outcome_store" in params or any(
+                param.kind is inspect.Parameter.VAR_KEYWORD for param in params.values()
+            )
+        except (TypeError, ValueError):
+            accepts_outcome_store = False
+        if accepts_outcome_store:
+            board = serializer(self.cfg, st, outcome_store=self.outcome_store)
+        else:
+            board = serializer(self.cfg, st)
         if self._demo_board_overlay_fn is not None:
             board = self._demo_board_overlay_fn(board)
         work = {
@@ -1051,9 +1053,14 @@ class BoardPoller:
             self.dispatch_review_hold_pushes(list(board.get("review_holds") or []), complete=True)
             high_priority_outcomes = list(board.get("high_priority_outcomes") or [])
             self.dispatch_outcome_pushes(high_priority_outcomes)
-            if self.outcome_assessor is not None and high_priority_outcomes:
+            auto_outcomes = [
+                row
+                for row in high_priority_outcomes
+                if isinstance(row, dict) and row.get("auto_assess")
+            ]
+            if self.outcome_assessor is not None and auto_outcomes:
                 try:
-                    await asyncio.to_thread(self.outcome_assessor, high_priority_outcomes)
+                    await asyncio.to_thread(self.outcome_assessor, auto_outcomes)
                 except Exception:
                     pass
             # Scoring touches SQLite; keep it off the event loop.

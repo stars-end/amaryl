@@ -1797,15 +1797,40 @@ def _assemble_state(
     }
 
 
+_OUTCOME_ACCEPTED_MARKER = "STRATEGY_OUTCOME_ACCEPTED"
+_OUTCOME_BEAD_LINE_RE = re.compile(r"^\s*BEAD\s*:\s*([A-Za-z0-9][A-Za-z0-9._-]{0,99})\s*$", re.M)
+
+
+def _outcome_linked_bead_ids(comments_by_id: dict[str, Any]) -> list[str]:
+    ids: list[str] = []
+    for rows in comments_by_id.values():
+        for row in rows or []:
+            if isinstance(row, dict):
+                text = str(row.get("text") or row.get("body") or "")
+            elif isinstance(row, str):
+                text = row
+            else:
+                continue
+            if _OUTCOME_ACCEPTED_MARKER not in text:
+                continue
+            for match in _OUTCOME_BEAD_LINE_RE.finditer(text):
+                bead = match.group(1)
+                if bead and bead not in ids:
+                    ids.append(bead)
+    return ids
+
+
 def load_strategy_outcome_inputs(cfg: BoardConfig) -> dict[str, Any]:
-    """Strategy records and their comments for Inbox outcome healing.
+    """Strategy records, comments, and linked Bead statuses for Inbox outcome healing.
 
     Reads Beads directly so accepted-outcome markers surface on board/workspace
-    reads even when the Strategy helper is offline.
+    reads even when the Strategy helper is offline. Linked work-record statuses
+    come from the loaded records plus at most one batched list read.
     """
     if cfg.demo:
         raw = load_demo_raw()
-        issues = raw["issues"]
+        issues = list(raw.get("issues") or [])
+        gates = list(raw.get("gates") or [])
         records = [
             i for i in issues
             if {"strategy-home", "strategy-topic"} & {str(l).lower() for l in (i.get("labels") or [])}
@@ -1815,13 +1840,54 @@ def load_strategy_outcome_inputs(cfg: BoardConfig) -> dict[str, Any]:
             for i in records
             if i.get("id")
         }
-        return {"records": records, "comments_by_id": comments_by_id}
+        bead_statuses = {
+            str(item.get("id")): str(item.get("status") or "")
+            for item in [*issues, *gates]
+            if isinstance(item, dict) and item.get("id")
+        }
+        linked = _outcome_linked_bead_ids(comments_by_id)
+        bead_missing = {bead for bead in linked if bead not in bead_statuses}
+        return {
+            "records": records,
+            "comments_by_id": comments_by_id,
+            "bead_statuses": bead_statuses,
+            "bead_missing": bead_missing,
+        }
     records = union_by_id(
         _bd_json(cfg, ["--readonly", "list", "--flat", "--json", "--limit", "0", "--label", "strategy-home", "--status", "all"], strict=False),
         _bd_json(cfg, ["--readonly", "list", "--flat", "--json", "--limit", "0", "--label", "strategy-topic", "--status", "all"], strict=False),
     )
     comments_by_id = comments_for(cfg, [r for r in records if r.get("id")], fresh=True)
-    return {"records": records, "comments_by_id": comments_by_id}
+    bead_statuses = {
+        str(r.get("id")): str(r.get("status") or "")
+        for r in records
+        if isinstance(r, dict) and r.get("id")
+    }
+    linked = _outcome_linked_bead_ids(comments_by_id)
+    unresolved = [bead for bead in linked if bead not in bead_statuses]
+    bead_missing: set[str] = set()
+    if unresolved:
+        result = _bd_json_result(
+            cfg,
+            ["--readonly", "list", "--flat", "--json", "--limit", "0", "--status", "all"],
+        )
+        if result.ok:
+            wanted = set(unresolved)
+            found: set[str] = set()
+            for row in result.rows:
+                if not isinstance(row, dict):
+                    continue
+                rid = str(row.get("id") or "")
+                if rid in wanted:
+                    bead_statuses[rid] = str(row.get("status") or "")
+                    found.add(rid)
+            bead_missing = wanted - found
+    return {
+        "records": records,
+        "comments_by_id": comments_by_id,
+        "bead_statuses": bead_statuses,
+        "bead_missing": bead_missing,
+    }
 
 
 def load_state(cfg: BoardConfig) -> dict[str, Any]:
