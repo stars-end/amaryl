@@ -626,14 +626,20 @@ async function sectionIsolation(browser) {
       10000,
     )
     await stratPage.goto(baseUrl + '/?e2e=iso-strategy#/strategy')
-    const overviewReady = await stratPage
-      .locator('[data-testid="strategy-overview"]')
-      .waitFor({ state: 'visible', timeout: 10000 })
-      .then(() => true)
-      .catch(() => false)
+    // #/strategy now renders the paired Strategy workspace: ready when its
+    // companion rail lists the fixture discussions (no legacy overview DOM).
+    const strategyReady = await waitUntil(
+      stratPage,
+      () =>
+        Boolean(document.querySelector('[data-testid="strategy-view"]')) &&
+        Boolean(document.querySelector('[data-testid="strategy-companion-rail"]')) &&
+        document.querySelectorAll('[data-testid="strategy-companion-discussion"]').length > 0,
+      null,
+      10000,
+    )
     await settle(execPage)
     await settle(stratPage)
-    check(tag, 'execution and strategy windows render together', execReady && overviewReady)
+    check(tag, 'execution and strategy windows render together', execReady && strategyReady)
 
     const snapshotExecution = async () => {
       const [targets, board, queue, agy, sessions, workspaces] = await Promise.all([
@@ -804,32 +810,6 @@ async function sectionIsolation(browser) {
 }
 
 
-const readCollaborators = (page) =>
-  page.evaluate(() => {
-    const clean = (value) => (value || '').replace(/\s+/g, ' ').trim()
-    const section = document.querySelector('[data-testid="strategy-collaborators"]')
-    return {
-      cards: [...document.querySelectorAll('[data-testid="strategy-collaborator"]')].map((card) => ({
-        role: clean(card.querySelector('[data-testid="strategy-collaborator-role"]')?.textContent).split(' ')[0],
-        capability: clean(card.querySelector('[data-testid="strategy-collaborator-capability"]')?.textContent),
-        reason: clean(card.querySelector('[data-testid="strategy-collaborator-capability-reason"]')?.textContent),
-        current: clean(card.querySelector('[data-testid="strategy-collaborator-current-conversation"]')?.textContent),
-        history: [...card.querySelectorAll('[data-testid="strategy-collaborator-history-item"]')].map((el) => clean(el.textContent)),
-        positions: [...card.querySelectorAll('[data-testid="strategy-collaborator-position"]')].map((el) => clean(el.textContent)),
-        liveChat: clean(card.querySelector('[data-testid="strategy-collaborator-live-chat"]')?.textContent),
-        handoffLabel: clean(card.querySelector('[data-testid="strategy-collaborator-handoff-label"]')?.textContent),
-        handoffText: clean(card.querySelector('[data-testid="strategy-collaborator-handoff-instructions"]')?.textContent),
-      })),
-      buttons: section ? section.querySelectorAll('button').length : -1,
-      anchors: section ? section.querySelectorAll('a').length : -1,
-    }
-  })
-
-const readParticipantRoles = (page) =>
-  page.evaluate(() =>
-    [...document.querySelectorAll('[data-testid="strategy-participant-role"]')].map((el) => (el.textContent || '').trim().split(' ')[0]),
-  )
-
 const readDecisionEntries = (page) =>
   page.evaluate(() =>
     [...document.querySelectorAll('[data-testid="strategy-decision-entry"]')].map((el) => ({
@@ -904,25 +884,39 @@ async function sectionPromotion(browser) {
       'entries=' + decisions.length,
     )
 
-    // 3. Retain conversation: workspace shortcut/panel present, preferred route unchanged.
+    // 3. Retain conversation: paired workspace renders, preferred route unchanged.
     const alphaBefore = (overviewAfterPromote.data?.collaborators || []).find((c) => c.role === 'role-alpha')
     await page.goto(baseUrl + '/?e2e=promo-strategy#/w/strategy')
-    await waitUntil(page, () => document.querySelectorAll('[data-testid="strategy-collaborator"]').length === 3, null, 10000)
+    const pairedReady = await waitUntil(
+      page,
+      () =>
+        Boolean(document.querySelector('[data-testid="strategy-view"]')) &&
+        Boolean(document.querySelector('[data-testid="strategy-companion-rail"]')) &&
+        document.querySelectorAll('[data-testid="strategy-companion-discussion"]').length > 0,
+      null,
+      10000,
+    )
     await settle(page)
     const routeFacts = await page.evaluate(() => ({
       workspace: document.querySelector('.oc-shell')?.getAttribute('data-workspace'),
       strategyView: Boolean(document.querySelector('[data-testid="strategy-view"]')),
+      companionRail: Boolean(document.querySelector('[data-testid="strategy-companion-rail"]')),
       navigationAsides: document.querySelectorAll('aside[aria-label="Navigation"]').length,
       sidebarWorkers: document.querySelectorAll('[data-testid="sidebar-workers"]').length,
-      tabs: [...document.querySelectorAll('[data-testid="strategy-tabs"] button, [data-testid="strategy-tabs"] [role="tab"]')].map((el) => (el.innerText || '').trim()),
+      legacyCompat: document.querySelectorAll(
+        '[data-testid="strategy-overview"], [data-testid="strategy-tabs"], [data-testid="strategy-tab-overview"], [data-testid="strategy-collaborators"]',
+      ).length,
     }))
     check(
       tag,
-      'paired strategy workspace hides the outer Execution sidebar and keeps its panels',
-      routeFacts.workspace === 'strategy' &&
+      'paired strategy workspace hides the outer Execution sidebar and keeps its companion rail',
+      pairedReady &&
+        routeFacts.workspace === 'strategy' &&
         routeFacts.strategyView &&
+        routeFacts.companionRail &&
         routeFacts.navigationAsides === 0 &&
-        routeFacts.sidebarWorkers === 0,
+        routeFacts.sidebarWorkers === 0 &&
+        routeFacts.legacyCompat === 0,
       JSON.stringify(routeFacts),
     )
     const overviewRetained = await fetchJson(baseUrl + '/api/strategy/overview')
@@ -936,44 +930,60 @@ async function sectionPromotion(browser) {
       JSON.stringify(alphaRetained?.current_conversation || null),
     )
 
-    // 4. Optional preferred collaborator: honest capability badges, current conversation, no live chat.
-    const collabOverview = await readCollaborators(page)
-    const alphaCard = collabOverview.cards.find((card) => card.role === 'role-alpha')
-    const betaCard = collabOverview.cards.find((card) => card.role === 'role-beta')
-    const gammaCard = collabOverview.cards.find((card) => card.role === 'role-gamma')
-    const collabRoles = collabOverview.cards.map((card) => card.role)
+    // 4. Optional preferred collaborator: honest capability readback, current conversation, no live chat.
+    // The paired Strategy view has no read-only overview DOM; assert the API readback the view consumes.
+    const collabOverview = (overviewRetained.data?.collaborators || []).map((c) => ({
+      role: c.role,
+      capability: c.capability || '',
+      reason: c.capability_reason || '',
+      available: c.available,
+      current: c.current_conversation || null,
+      handoffLabel: c.handoff?.label || '',
+      handoffText: c.handoff?.instructions || '',
+      history: c.conversation_history || [],
+      positions: c.positions || [],
+    }))
+    const alphaCard = collabOverview.find((card) => card.role === 'role-alpha')
+    const betaCard = collabOverview.find((card) => card.role === 'role-beta')
+    const gammaCard = collabOverview.find((card) => card.role === 'role-gamma')
+    const collabRoles = collabOverview.map((card) => card.role)
     check(
       tag,
-      'collaborator cards list three unique roles with honest capability badges',
-      collabOverview.cards.length === 3 &&
+      'collaborator readback lists three unique roles with honest capability badges',
+      collabOverview.length === 3 &&
         new Set(collabRoles).size === 3 &&
         /board-only/i.test(alphaCard?.capability || '') &&
         /board readback only/i.test(alphaCard?.reason || '') &&
         /board-only/i.test(betaCard?.capability || '') &&
         /unavailable/i.test(gammaCard?.capability || '') &&
+        gammaCard?.available === false &&
         /helper_failed/i.test(gammaCard?.reason || ''),
-      JSON.stringify(collabOverview.cards.map((c) => ({ role: c.role, capability: c.capability, reason: c.reason }))),
+      JSON.stringify(collabOverview.map((c) => ({ role: c.role, capability: c.capability, reason: c.reason }))),
     )
     check(
       tag,
-      'preferred collaborator card shows its current conversation and honest unavailable states',
-      (alphaCard?.current || '').includes('alias-alpha') &&
-        (alphaCard?.current || '').includes('active') &&
-        (alphaCard?.current || '').includes('current') &&
-        (betaCard?.current || '').includes('alias-beta') &&
-        (gammaCard?.current || '').includes('No current conversation recorded.') &&
-        gammaCard?.positions?.length === 0,
+      'preferred collaborator readback shows its current conversation and honest unavailable states',
+      (alphaCard?.current?.alias || '') === 'alias-alpha' &&
+        alphaCard?.current?.state === 'active' &&
+        alphaCard?.current?.is_current === true &&
+        (betaCard?.current?.alias || '') === 'alias-beta' &&
+        gammaCard?.current === null &&
+        gammaCard?.positions.length === 0,
       JSON.stringify({ alpha: alphaCard?.current, beta: betaCard?.current, gamma: gammaCard?.current }),
     )
+    const availableCards = collabOverview.filter((card) => card.available)
     check(
       tag,
       'no managed live strategy chat is offered',
-      collabOverview.buttons === 0 &&
-        collabOverview.anchors === 0 &&
-        collabOverview.cards.every((card) => /not hosted in Amaryl/i.test(card.liveChat)) &&
-        /Amaryl does not host a live strategy chat/i.test(alphaCard?.handoffText || '') &&
-        /Continue in native Desktop app/i.test(alphaCard?.handoffLabel || ''),
-      JSON.stringify({ buttons: collabOverview.buttons, anchors: collabOverview.anchors }),
+      availableCards.length === 2 &&
+        availableCards.every((card) => /Continue in native Desktop app/i.test(card.handoffLabel)) &&
+        availableCards.every((card) => /Amaryl does not host a live strategy chat/i.test(card.handoffText)) &&
+        /Capability unavailable/i.test(gammaCard?.handoffLabel || '') &&
+        /strategy helper did not return a collaborator projection/i.test(gammaCard?.handoffText || '') &&
+        !collabOverview.some((card) => /ses_fixture|transcript-|\/var\/fixture/.test(card.handoffText)),
+      JSON.stringify(
+        collabOverview.map((c) => ({ role: c.role, available: c.available, handoffLabel: c.handoffLabel })),
+      ),
     )
 
     // 5. Move between workspaces: same topic/collaborator referenced from two workspaces without duplicated state.
@@ -1016,23 +1026,38 @@ async function sectionPromotion(browser) {
       JSON.stringify({ lab: labFacts, ops: opsFacts }),
     )
 
-    // 6. Restart/reload: recover history and role; promoted finding retained.
+    // 6. Restart/reload: the paired workspace recovers; promoted finding retained.
     await page.goto(baseUrl + '/?e2e=promo-reload#/w/strategy')
-    await waitUntil(page, () => document.querySelectorAll('[data-testid="strategy-collaborator"]').length === 3, null, 10000)
+    const reloadWait = () =>
+      waitUntil(
+        page,
+        () =>
+          Boolean(document.querySelector('[data-testid="strategy-view"]')) &&
+          Boolean(document.querySelector('[data-testid="strategy-companion-rail"]')) &&
+          document.querySelectorAll('[data-testid^="strategy-project-"]').length === 3,
+        null,
+        10000,
+      )
+    const beforeReload = await reloadWait()
     await page.reload()
-    await waitUntil(page, () => document.querySelectorAll('[data-testid="strategy-collaborator"]').length === 3, null, 10000)
+    const afterReload = await reloadWait()
     await settle(page)
-    const reloadedCollabs = await readCollaborators(page)
-    const reloadedParts = await readParticipantRoles(page)
-    const alphaReloaded = reloadedCollabs.cards.find((card) => card.role === 'role-alpha')
+    const reloadedFacts = await page.evaluate(() => ({
+      projects: [...document.querySelectorAll('[data-testid^="strategy-project-"]')].map((el) => el.getAttribute('data-testid')),
+      legacyCompat: document.querySelectorAll(
+        '[data-testid="strategy-overview"], [data-testid="strategy-tabs"], [data-testid="strategy-tab-overview"], [data-testid="strategy-collaborators"]',
+      ).length,
+      navigationAsides: document.querySelectorAll('aside[aria-label="Navigation"]').length,
+    }))
     check(
       tag,
-      'restart/reload recovers the six participants and three collaborator roles',
-      reloadedCollabs.cards.length === 3 &&
-        new Set(reloadedCollabs.cards.map((c) => c.role)).size === 3 &&
-        reloadedParts.length === 6 &&
-        new Set(reloadedParts).size === 6,
-      JSON.stringify({ collabs: reloadedCollabs.cards.map((c) => c.role), parts: reloadedParts }),
+      'restart/reload recovers the paired strategy workspace and its projects',
+      beforeReload &&
+        afterReload &&
+        reloadedFacts.projects.length === 3 &&
+        reloadedFacts.legacyCompat === 0 &&
+        reloadedFacts.navigationAsides === 0,
+      JSON.stringify(reloadedFacts),
     )
     await page.goto(baseUrl + '/?e2e=promo-reload-decisions#/strategy/decisions')
     await waitUntil(page, () => Boolean(document.querySelector('[data-testid="strategy-decision-entry"][data-entry-id="XD-FX-PROMOTED"]')), null, 10000)
@@ -1045,17 +1070,20 @@ async function sectionPromotion(browser) {
       'entries=' + reloadedDecisions.length,
     )
 
-    // 7. Replace conversation preserving previous contributions.
+    // 7. Replace conversation preserving previous contributions (API readback).
+    const replacedHistory = (alphaCard?.history || []).find((row) => row?.state === 'replaced')
     check(
       tag,
       'replaced conversation shows the successor link while prior positions stay inspectable',
-      reloadedCollabs.cards.length === 3 &&
-        (alphaReloaded?.history || []).length === 1 &&
-        (alphaReloaded?.history?.[0] || '').includes('replaced') &&
-        (alphaReloaded?.history?.[0] || '').includes('replaced by Desktop · profile-alpha · alias-alpha') &&
-        (alphaReloaded?.positions || []).length >= 1 &&
-        (alphaReloaded?.positions?.[0] || '').includes('Alpha collaborator position: test the rollback path before rollout.'),
-      JSON.stringify({ history: alphaReloaded?.history, positions: alphaReloaded?.positions }),
+      Boolean(replacedHistory) &&
+        replacedHistory.replaced_by?.app === 'Desktop' &&
+        replacedHistory.replaced_by?.profile === 'profile-alpha' &&
+        replacedHistory.replaced_by?.alias === 'alias-alpha' &&
+        (alphaCard?.positions || []).length >= 1 &&
+        String(alphaCard.positions[0]?.summary || '').includes(
+          'Alpha collaborator position: test the rollback path before rollout.',
+        ),
+      JSON.stringify({ history: replacedHistory, positions: alphaCard?.positions }),
     )
 
     await page.goto(baseUrl + '/?e2e=promo-topic#/strategy/discussions/fx-dest-topic-shared')
@@ -1203,47 +1231,79 @@ async function sectionForum(browser) {
     await page.goto(baseUrl + '/?e2e=forum-list#/strategy/discussions')
     const listReady = await waitUntil(
       page,
-      () => Boolean(document.querySelector('[data-testid="strategy-discussion-list"]')),
+      () =>
+        Boolean(document.querySelector('[data-testid="strategy-companion-discussion-list"]')) &&
+        document.querySelectorAll('[data-testid="strategy-companion-discussion"]').length > 0,
       null,
       10000,
     )
     await settle(page)
     const listEntries = await page.evaluate(() =>
-      [...document.querySelectorAll('[data-testid="strategy-discussion-entry"]')].map((el) => ({
+      [...document.querySelectorAll('[data-testid="strategy-companion-discussion"]')].map((el) => ({
         topicId: el.getAttribute('data-topic-id') || '',
-        homes: el.getAttribute('data-homes') || '',
       })),
     )
     const sharedEntries = listEntries.filter((entry) => entry.topicId === FORUM_TOPIC_ID)
+    const overviewApi = await fetchJson(baseUrl + '/api/strategy/overview')
+    const linkedHomes = (overviewApi.data?.homes || []).filter((home) =>
+      (home.linked_topics || []).some((topic) => topic?.id === FORUM_TOPIC_ID),
+    )
     check(
       tag,
-      'discussion list exposes the shared topic once with both homes',
+      'companion rail exposes the shared topic once while both homes reference it',
       listReady &&
         sharedEntries.length === 1 &&
-        sharedEntries[0].homes === 'fx-dest-home-alpha,fx-dest-home-beta',
-      JSON.stringify(sharedEntries),
+        linkedHomes.length === 2 &&
+        linkedHomes.map((home) => home.id).sort().join(',') === 'fx-dest-home-alpha,fx-dest-home-beta',
+      JSON.stringify({ sharedEntries, homes: linkedHomes.map((home) => home.id) }),
     )
 
     await page.goto(baseUrl + '/?e2e=forum-overview#/strategy')
-    const overviewReady = await waitUntil(
+    const railReady = await waitUntil(
       page,
-      () => document.querySelectorAll('[data-testid="strategy-home-topic"]').length > 0,
-      null,
+      (topicId) =>
+        Boolean(document.querySelector('[data-testid="strategy-companion-rail"]')) &&
+        Boolean(document.querySelector(`[data-testid="strategy-companion-discussion"][data-topic-id="${topicId}"]`)),
+      FORUM_TOPIC_ID,
       10000,
     )
     await settle(page)
-    const overviewHomeLinks = await page.evaluate(
+    const railShared = await page.evaluate(
       (topicId) =>
-        [...document.querySelectorAll('[data-testid="strategy-home-topic"]')].filter(
+        [...document.querySelectorAll('[data-testid="strategy-companion-discussion"]')].filter(
           (el) => el.getAttribute('data-topic-id') === topicId,
         ).length,
       FORUM_TOPIC_ID,
     )
+    await page
+      .locator(`[data-testid="strategy-companion-discussion"][data-topic-id="${FORUM_TOPIC_ID}"] [data-testid="strategy-companion-open-topic"]`)
+      .click()
+    const sharedReaderReady = await waitUntil(
+      page,
+      (topicId) =>
+        document.querySelector('[data-testid="strategy-topic-reader"]')?.getAttribute('data-topic-id') === topicId,
+      FORUM_TOPIC_ID,
+      10000,
+    )
+    await settle(page)
+    const sharedReaderFacts = await page.evaluate(() => ({
+      hash: window.location.hash,
+      homes: [...document.querySelectorAll('[data-testid="strategy-topic-home"]')].map(
+        (el) => el.getAttribute('data-home-id') || '',
+      ),
+    }))
     check(
       tag,
       'both linked homes point at the same shared topic reader',
-      overviewReady && overviewHomeLinks === 2,
-      'links=' + overviewHomeLinks,
+      railReady &&
+        railShared === 1 &&
+        linkedHomes.length === 2 &&
+        sharedReaderReady &&
+        sharedReaderFacts.hash === '#/strategy' &&
+        sharedReaderFacts.homes.length === 2 &&
+        sharedReaderFacts.homes.includes('fx-dest-home-alpha') &&
+        sharedReaderFacts.homes.includes('fx-dest-home-beta'),
+      JSON.stringify({ railShared, homes: linkedHomes.map((home) => home.id), reader: sharedReaderFacts }),
     )
 
     const reconnect = await control('/__forum/reconnect')
@@ -1641,7 +1701,10 @@ async function sectionConfigMoveAndShots(browser) {
       await c.page.goto(baseUrl + '/?e2e=shot-forum-' + c.label + '#/strategy')
       const forumReady = await waitUntil(
         c.page,
-        () => Boolean(document.querySelector('[data-testid="strategy-overview"]')),
+        () =>
+          Boolean(document.querySelector('[data-testid="strategy-view"]')) &&
+          !document.querySelector('[data-testid="strategy-overview"]') &&
+          !document.querySelector('[data-testid="strategy-tabs"]'),
         null,
         10000,
       )
@@ -1672,27 +1735,22 @@ async function sectionConfigMoveAndShots(browser) {
       )
       await shot(c.page, 'strategy-forum-topic-' + c.label + '.png', tag)
 
-      await c.page.goto(baseUrl + '/?e2e=shot-collab-' + c.label + '#/strategy')
-      const collabReady = await waitUntil(
+      await c.page.goto(baseUrl + '/?e2e=shot-decisions-' + c.label + '#/strategy/decisions')
+      const decisionsReady = await waitUntil(
         c.page,
-        () => document.querySelectorAll('[data-testid="strategy-collaborator"]').length === 3,
+        () => Boolean(document.querySelector('[data-testid="strategy-decisions"]')),
         null,
         10000,
       )
-      if (collabReady) {
-        await c.page.evaluate(() => {
-          document.querySelector('[data-testid="strategy-collaborators"]')?.scrollIntoView({ block: 'start' })
-        })
-      }
       await settle(c.page)
-      const collabOverflow = await horizontalOverflow(c.page)
+      const decisionsOverflow = await horizontalOverflow(c.page)
       check(
         tag,
-        c.label + ' collaborators page renders with zero horizontal overflow',
-        collabReady && collabOverflow.doc <= collabOverflow.inner && collabOverflow.body <= collabOverflow.inner,
-        JSON.stringify({ ready: collabReady, overflow: collabOverflow }),
+        c.label + ' decisions page renders with zero horizontal overflow',
+        decisionsReady && decisionsOverflow.doc <= decisionsOverflow.inner && decisionsOverflow.body <= decisionsOverflow.inner,
+        JSON.stringify({ ready: decisionsReady, overflow: decisionsOverflow }),
       )
-      await shot(c.page, 'strategy-collaborators-' + c.label + '.png', tag)
+      await shot(c.page, 'strategy-decisions-' + c.label + '.png', tag)
 
       const execPage = await c.ctx.newPage()
       attachPage(execPage, c.errors, c.requests)
@@ -1711,7 +1769,7 @@ async function sectionConfigMoveAndShots(browser) {
       await c.page.goto(baseUrl + '/?e2e=shot-two-' + c.label + '#/strategy')
       const strategyReady = await waitUntil(
         c.page,
-        () => Boolean(document.querySelector('[data-testid="strategy-overview"]')),
+        () => Boolean(document.querySelector('[data-testid="strategy-view"]')),
         null,
         10000,
       )
@@ -1750,7 +1808,7 @@ async function sectionConfigMoveAndShots(browser) {
           'strategy-two-window',
           'strategy-forum',
           'strategy-forum-topic',
-          'strategy-collaborators',
+          'strategy-decisions',
           'strategy-move-undo',
         ]) {
           expected.push({ name: prefix + '-' + label + '.png', width: viewport.width, height: viewport.height })
