@@ -4529,6 +4529,38 @@ function workspaceHistoryEntry() {
   }))
 }
 
+// The paired Strategy workspace rides on /api/workspaces so every fixture suite
+// mounts the paired view instead of the unavailable fallback.
+function workspaceStrategySessionsNow() {
+  const project = (id, label, selected) => ({
+    id,
+    label,
+    selected,
+    setups: {},
+    preferred: {},
+    shortcuts: [],
+    authorship: [],
+  })
+  return {
+    ok: true,
+    revision: `strategy-fixture-${workspaceFixture.revision}`,
+    selected_project: 'domain-alpha',
+    available: true,
+    reason: '',
+    no_sync_notice: '',
+    omissions: [],
+    projects: [
+      project('domain-alpha', 'Domain Alpha', true),
+      project('domain-beta', 'Domain Beta', false),
+      project('domain-gamma', 'Domain Gamma', false),
+    ],
+    clients: [
+      { id: 'opencode', label: 'OpenCode', participant: 'opencode', display: 'OpenCode', app: 'opencode', capability: 'paired' },
+      { id: 'agy', label: 'Antigravity', participant: 'agy', display: 'Antigravity', app: 'agy', capability: 'paired' },
+    ],
+  }
+}
+
 function workspaceSnapshotNow() {
   return {
     ok: workspaceFixture.ok,
@@ -4552,6 +4584,7 @@ function workspaceSnapshotNow() {
     history_depth: workspaceFixture.history.length,
     last_reload_ms: workspaceFixture.lastReloadMs,
     last_reload_at: workspaceFixture.lastReloadAt,
+    strategy_sessions: workspaceStrategySessionsNow(),
     ...(workspaceFixture.undone ? { undone: true, undone_persisted: workspaceFixture.undonePersisted } : {}),
     ...(workspaceFixture.warning ? { warning: workspaceFixture.warning } : {}),
   }

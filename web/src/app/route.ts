@@ -14,7 +14,7 @@ export type Route =
   | { name: 'artifacts'; repo?: string; artifactId?: string }
   /** `artifactId` names one stored `*.review.json` artifact to load (`artifact`). */
   | { name: 'review'; artifactId?: string }
-  /** Read-only Strategy destination; a bare `#/strategy` opens Overview. */
+  /** Paired Strategy workspace (#/strategy/*); a bare `#/strategy` opens the paired view. */
   | { name: 'strategy'; section?: StrategySection; topicId?: string }
   /** Directly addressable workspace window (`#/w/execution`, `#/w/strategy`, `#/w/<id>`). */
   | { name: 'workspace'; workspace: string; section?: StrategySection; topicId?: string }
@@ -38,6 +38,16 @@ export function workspaceForRoute(route: Route): string {
   if (route.name === 'workspace') return route.workspace
   if (route.name === 'strategy') return STRATEGY_WORKSPACE
   return DEFAULT_WORKSPACE
+}
+
+type StrategyRoute =
+  | Extract<Route, { name: 'strategy' }>
+  | (Extract<Route, { name: 'workspace' }> & { workspace: typeof STRATEGY_WORKSPACE })
+
+/** Both #/strategy/* and #/w/strategy/* render the paired Strategy workspace. */
+export function isStrategyRoute(route: Route): route is StrategyRoute {
+  if (route.name === 'strategy') return true
+  return route.name === 'workspace' && route.workspace === STRATEGY_WORKSPACE
 }
 
 function parseStrategySection(parts: string[], offset: number): Pick<Extract<Route, { name: 'strategy' }>, 'section' | 'topicId'> {
@@ -113,7 +123,7 @@ export function parseHash(hash: string): Route {
       return { name: 'review', ...(artifactId ? { artifactId } : {}) }
     }
     case 'strategy': {
-      // A bare #/strategy opens Overview; the explicit section paths stay addressable.
+      // A bare #/strategy opens the paired Strategy view; explicit sections stay addressable.
       return { name: 'strategy', ...parseStrategySection(parts, 1) }
     }
     case 'w': {
@@ -132,8 +142,8 @@ export function parseHash(hash: string): Route {
 }
 
 /**
- * Keep StrategyView's section tabs inside the directly addressable Strategy
- * workspace window (#/w/strategy/*) instead of jumping out to #/strategy/*.
+ * Keep Strategy section navigation inside the route family the user arrived on:
+ * #/w/strategy/* stays #/w/strategy/*, #/strategy/* stays #/strategy/*.
  */
 export function workspaceRouteFor(current: Route, next: Route): Route {
   if (

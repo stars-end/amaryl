@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react'
 import type { Route, StrategySection } from '../app/route'
+import { openNamedWorkspaceWindow } from '../app/windows'
 import { StrategyOverview } from '../components/strategy/StrategyOverview'
 import { StrategyDiscussions } from '../components/strategy/StrategyDiscussions'
 import { StrategyTopicReader } from '../components/strategy/StrategyTopicReader'
@@ -361,6 +362,7 @@ function strategyErrorMessage(err: unknown, fallback: string): string {
 interface PairedProps {
   section?: StrategySection
   topicId?: string
+  canOpenWindows?: boolean
   onNavigate: (route: Route) => void
 }
 
@@ -447,7 +449,7 @@ function sourceSummary(source: Record<string, unknown>): string[] {
   return parts
 }
 
-export function PairedStrategyView({ section, onNavigate }: PairedProps) {
+export function PairedStrategyView({ section, topicId, canOpenWindows = false, onNavigate }: PairedProps) {
   const support = useSyncExternalStore(
     subscribeStrategyWorkspaceSupport,
     getStrategyWorkspaceSupport,
@@ -457,13 +459,6 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
   const snapshot = support.snapshot ?? fallbackSnapshot
   const overviewResource = useStrategyResource<StrategyOverviewResponse>(STRATEGY_OVERVIEW_KEY, getStrategyOverview)
   const overview = overviewResource.data
-  const overviewState: 'loading' | 'ready' | 'error' = overviewResource.error
-    ? 'error'
-    : overviewResource.loading
-      ? 'loading'
-      : overview
-        ? 'ready'
-        : 'loading'
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const workspaceLoading = !error && (!support.checked || (support.supported && !snapshot))
@@ -476,8 +471,16 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
   )
   const [railCollapsed, setRailCollapsed] = useState(() => initialViewportWidth() < 1024)
   const explicitRailTab: StrategyRailTab | null =
-    section === 'decisions' ? 'decisions' : section === 'discussions' ? 'discussions' : null
+    section === 'decisions' || section === 'research'
+      ? 'decisions'
+      : section === 'discussions'
+        ? 'discussions'
+        : null
   const [railTab, setRailTab] = useState<StrategyRailTab>(() => explicitRailTab ?? 'discussions')
+  const [activeTopicId, setActiveTopicId] = useState(() => topicId ?? '')
+  const [checkpoints, setCheckpoints] = useState<Record<string, number | null>>({})
+  const [hash, setHash] = useState(() => (typeof window !== 'undefined' ? window.location.hash : ''))
+  const hashQuery = parseStrategyHashQuery(hash)
   const [agyDraft, setAgyDraft] = useState('')
   const [agySnapshot, setAgySnapshot] = useState<StrategyHandoffSnapshot | null>(null)
   const [agySnapshotKey, setAgySnapshotKey] = useState('')
@@ -540,6 +543,10 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
   const prevSectionRef = useRef(section)
   const prevNarrowRef = useRef(narrow)
   const setupsDocRef = useRef(setupsDoc)
+  const activeTopicRef = useRef(activeTopicId)
+  activeTopicRef.current = activeTopicId
+  const sectionRef = useRef(section)
+  sectionRef.current = section
 
   useEffect(() => {
     if (!support.checked || !support.supported || support.snapshot) return
@@ -650,6 +657,35 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
     })
   }
 
+  // Show the companion rail (or the shared pane on narrow) for a topic or section deep link.
+  function revealRailForTopic() {
+    if (narrow) {
+      pendingFocusRef.current = 'shared'
+      setFocusToken('shared')
+      focusTokenRef.current = 'shared'
+      setFocusTick((value) => value + 1)
+    } else {
+      setRailCollapsed(false)
+    }
+  }
+
+  const setCheckpoint = (targetTopicId: string, revision: number | null) => {
+    if (revision == null) {
+      setCheckpoints((current) => {
+        if (!Object.prototype.hasOwnProperty.call(current, targetTopicId)) return current
+        const next = { ...current }
+        delete next[targetTopicId]
+        return next
+      })
+      const next = updateStrategyHash((params) => {
+        params.delete('since')
+      }, 'replace')
+      setHash(next)
+      return
+    }
+    setCheckpoints((current) => ({ ...current, [targetTopicId]: revision }))
+  }
+
   const persistAgyScroll = (key: string, top: number) => {
     if (!key) return
     setSetupsDoc((prev) => {
@@ -684,13 +720,24 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
     setAgySendNotice('')
     setAgySendError('')
     scrollTopRef.current = typeof record?.scroll?.agy === 'number' ? record.scroll.agy : 0
+    // A deep-linked or opened topic and a section deep link stay visible across project switches.
+    if (activeTopicRef.current) {
+      setRailTab('discussions')
+      revealRailForTopic()
+      return
+    }
+    if (explicitRailTab) {
+      setRailTab(explicitRailTab)
+      revealRailForTopic()
+      return
+    }
     const nextFocus = focusForLayout(record?.focus, narrow)
     setFocusToken(nextFocus)
     focusTokenRef.current = nextFocus
     if (nextFocus === 'opencode' || nextFocus === 'agy') lastClientRef.current = nextFocus
     if (typeof record?.railCollapsed === 'boolean') setRailCollapsed(narrow ? true : record.railCollapsed)
     else setRailCollapsed(narrow)
-    setRailTab(explicitRailTab ?? record?.railTab ?? 'discussions')
+    setRailTab(record?.railTab ?? 'discussions')
   }, [agyKey])
 
   useEffect(() => {
@@ -713,6 +760,15 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
   useEffect(() => {
     if (prevNarrowRef.current === narrow) return
     prevNarrowRef.current = narrow
+    const pinned =
+      Boolean(activeTopicRef.current) ||
+      sectionRef.current === 'decisions' ||
+      sectionRef.current === 'research' ||
+      sectionRef.current === 'discussions'
+    if (pinned) {
+      revealRailForTopic()
+      return
+    }
     if (narrow) setRailCollapsed(true)
     const record = agyKeyRef.current ? setupsDocRef.current.setups[agyKeyRef.current] : undefined
     const nextFocus = focusForLayout(record?.focus, narrow)
@@ -724,10 +780,39 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
   useEffect(() => {
     if (prevSectionRef.current === section) return
     prevSectionRef.current = section
+    if (section !== 'discussions') setActiveTopicId('')
     const next = explicitRailTab ?? 'discussions'
     setRailTab(next)
     saveSetup(agyKeyRef.current, { railTab: next })
   }, [section, explicitRailTab])
+
+  // The route's topic id owns the active topic; opening a topic in the rail does not navigate.
+  useEffect(() => {
+    setActiveTopicId(topicId ?? '')
+  }, [topicId])
+
+  // Deep-linked topics and sections reveal the companion rail (shared pane on narrow).
+  useEffect(() => {
+    if (topicId) setRailTab('discussions')
+    else if (section === 'decisions' || section === 'research') setRailTab('decisions')
+    if (topicId || section === 'discussions' || section === 'decisions' || section === 'research') {
+      revealRailForTopic()
+    }
+  }, [topicId, section])
+
+  useEffect(() => {
+    const syncHash = () => setHash(window.location.hash)
+    window.addEventListener('hashchange', syncHash)
+    window.addEventListener('popstate', syncHash)
+    return () => {
+      window.removeEventListener('hashchange', syncHash)
+      window.removeEventListener('popstate', syncHash)
+    }
+  }, [])
+
+  useEffect(() => {
+    setHash(window.location.hash)
+  }, [section, topicId])
 
   useEffect(() => {
     if (!agyHandoffKey || agyNativeOnly) {
@@ -941,7 +1026,23 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
     }
   }
 
-  const openExecution = () => onNavigate({ name: 'workspace', workspace: 'execution' })
+  // Desktop opens/focuses the single named Execution window; phones and standalone PWAs stay in-app.
+  const openExecution = () => {
+    if (canOpenWindows && openNamedWorkspaceWindow('execution')) return
+    onNavigate({ name: 'workspace', workspace: 'execution' })
+  }
+
+  const openRailTopic = (nextTopicId: string) => {
+    setActiveTopicId(nextTopicId)
+    setRailTab('discussions')
+    revealRailForTopic()
+  }
+
+  const closeRailTopic = () => {
+    const hadRouteTopic = Boolean(topicId)
+    setActiveTopicId('')
+    if (hadRouteTopic) onNavigate({ name: 'strategy', section: 'discussions' })
+  }
 
   const refreshWorkspace = async () => {
     try {
@@ -2017,16 +2118,28 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
             }
           >
             <StrategyCompanionRail
-              key={agyKey || 'none'}
               overview={overview}
+              section={section}
+              topicId={activeTopicId || undefined}
               initialTab={railTab}
               activeTab={railTab}
               onTabChange={handleRailTabChange}
               collapsed={narrow ? false : railCollapsed}
               onCollapsedChange={handleRailCollapsedChange}
-              onOpenTopic={(nextTopicId) =>
-                onNavigate({ name: 'strategy', section: 'discussions', topicId: nextTopicId })
+              onOpenTopic={openRailTopic}
+              discussionsView={
+                activeTopicId ? (
+                  <StrategyTopicReader
+                    key={activeTopicId}
+                    topicId={activeTopicId}
+                    checkpoint={resolveStrategyCheckpoint(checkpoints, activeTopicId, hashQuery.since)}
+                    onSetCheckpoint={setCheckpoint}
+                    onBack={closeRailTopic}
+                  />
+                ) : undefined
               }
+              decisionsView={<StrategyDecisions />}
+              researchView={<StrategyResearch />}
               viewportWidth={viewportWidth}
             />
           </div>
@@ -2567,19 +2680,6 @@ export function PairedStrategyView({ section, onNavigate }: PairedProps) {
         </div>
       ) : null}
 
-      <div hidden aria-hidden="true">
-        {overviewState === 'error' ? (
-          <div data-testid="strategy-overview-error" />
-        ) : overviewState === 'ready' && overview ? (
-          overview.available !== true ? (
-            <div data-testid="strategy-overview-unavailable" />
-          ) : (overview.homes?.length || 0) === 0 && (overview.participants?.length || 0) === 0 ? (
-            <div data-testid="strategy-overview-empty" />
-          ) : (
-            <StrategyOverview data={overview} />
-          )
-        ) : null}
-      </div>
     </div>
   )
 }

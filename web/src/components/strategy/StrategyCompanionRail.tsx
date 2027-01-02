@@ -2,6 +2,7 @@ import { Component, useCallback, useEffect, useMemo, useRef, useState, type Reac
 import { getStrategyIndex, getStrategyOverview, getStrategyTopic, listArtifacts } from '../../api'
 import type { ArtifactManifest } from '../../lib/artifactsGallery'
 import type { StrategyIndexResponse, StrategyOverviewResponse, StrategyTopicResponse } from '../../types'
+import type { StrategySection } from '../../app/route'
 import { ArtifactSidePane } from '../artifacts/ArtifactSidePane'
 import {
   buildStrategyDiscussions,
@@ -142,6 +143,13 @@ export interface StrategyCompanionRailViewProps {
   discussions: StrategyCompanionDiscussionState
   artifacts: StrategyCompanionArtifactState
   decisions: StrategyCompanionDecisionState
+  /** Route-driven section: decisions/research swap the full views into the rail. */
+  section?: StrategySection
+  /** Active topic renders the topic reader inside the Discussions tab. */
+  topicId?: string
+  discussionsView?: ReactNode
+  decisionsView?: ReactNode
+  researchView?: ReactNode
 }
 
 function SourcesDetails({ items, testId }: { items: readonly string[]; testId: string }) {
@@ -555,6 +563,11 @@ export function StrategyCompanionRailView({
   discussions,
   artifacts,
   decisions,
+  section,
+  topicId,
+  discussionsView,
+  decisionsView,
+  researchView,
 }: StrategyCompanionRailViewProps) {
   const tabCounts: Record<StrategyCompanionTab, string> = {
     discussions: discussions.entries.length ? String(discussions.entries.length) : '—',
@@ -637,10 +650,23 @@ export function StrategyCompanionRailView({
           aria-labelledby={`strategy-companion-tab-${activeTab}`}
           className="min-h-0 min-w-0 flex-1 overflow-y-auto"
         >
-          <CompanionSectionBoundary section={activeTab} resetKey={activeTab}>
-            {activeTab === 'discussions' ? <CompanionDiscussionsPanel state={discussions} /> : null}
+          <CompanionSectionBoundary
+            section={activeTab}
+            resetKey={`${activeTab}:${topicId || ''}:${section || ''}`}
+          >
+            {activeTab === 'discussions'
+              ? topicId && discussionsView !== undefined
+                ? discussionsView
+                : <CompanionDiscussionsPanel state={discussions} />
+              : null}
             {activeTab === 'artifacts' ? <CompanionArtifactsPanel state={artifacts} /> : null}
-            {activeTab === 'decisions' ? <CompanionDecisionsPanel state={decisions} /> : null}
+            {activeTab === 'decisions'
+              ? section === 'research' && researchView !== undefined
+                ? researchView
+                : section === 'decisions' && decisionsView !== undefined
+                  ? decisionsView
+                  : <CompanionDecisionsPanel state={decisions} />
+              : null}
           </CompanionSectionBoundary>
         </div>
       )}
@@ -663,6 +689,11 @@ export interface StrategyCompanionRailProps {
   onSetCheckpoint?: (topicId: string, revision: number | null) => void
   topicTimeoutMs?: number
   viewportWidth?: number
+  section?: StrategySection
+  topicId?: string
+  discussionsView?: ReactNode
+  decisionsView?: ReactNode
+  researchView?: ReactNode
 }
 
 export function StrategyCompanionRail({
@@ -680,6 +711,11 @@ export function StrategyCompanionRail({
   onSetCheckpoint,
   topicTimeoutMs = TOPIC_TIMEOUT_MS,
   viewportWidth = 1024,
+  section,
+  topicId,
+  discussionsView,
+  decisionsView,
+  researchView,
 }: StrategyCompanionRailProps) {
   const [internalTab, setInternalTab] = useState<StrategyCompanionTab>(initialTab)
   const activeTab = activeTabProp ?? internalTab
@@ -925,6 +961,11 @@ export function StrategyCompanionRail({
         error: indexError,
         onRetry: () => setIndexTick((value) => value + 1),
       }}
+      section={section}
+      topicId={topicId}
+      discussionsView={discussionsView}
+      decisionsView={decisionsView}
+      researchView={researchView}
     />
   )
 }

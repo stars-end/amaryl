@@ -5,6 +5,7 @@ import {
   Check,
   ChevronDown,
   ChevronLeft,
+  Compass,
   Copy,
   RefreshCw,
   Search,
@@ -159,6 +160,8 @@ interface Props {
   onReturnBack?: () => void
   /** Phone: open the sidebar sheet (the full Sessions sheet). The header dropdown switches sessions. */
   onOpenSessions?: () => void
+  /** Desktop only: open/focus the named Strategy window while Execution stays mounted. */
+  onOpenStrategyWindow?: () => void
   needsCount?: number
   alertsCount?: number
   unreadFeed?: boolean
@@ -212,6 +215,7 @@ export function SessionCanvas({
   returnOrigin = null,
   onReturnBack,
   onOpenSessions,
+  onOpenStrategyWindow,
   needsCount = 0,
   alertsCount = 0,
   unreadFeed = false,
@@ -699,6 +703,21 @@ export function SessionCanvas({
           </div>
 
           <div className="oc-topbar__right flex min-w-0 items-center justify-end gap-1.5">
+            {onOpenStrategyWindow && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                data-testid="open-strategy-window"
+                title="Open Strategy window"
+                aria-label="Open Strategy window"
+                onClick={onOpenStrategyWindow}
+                className="h-6 shrink-0 px-2 text-[11px]"
+              >
+                <Compass size={12} />
+                <span className="hidden xl:inline">Open Strategy window</span>
+              </Button>
+            )}
             {onSettings && (
               <Button
                 type="button"
