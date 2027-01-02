@@ -4893,4 +4893,3 @@ def collect_outcome_inbox(
         read_states=read_states,
         bead_statuses=bead_statuses,
     )
-
