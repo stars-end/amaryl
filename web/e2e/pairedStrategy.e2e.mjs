@@ -265,6 +265,7 @@ async function main() {
     ["artifact-beside-pair", scenarioArtifactBesidePair],
     ["continue-desktop", scenarioContinueDesktop],
     ["continue-companion-app", scenarioContinueCompanionApp],
+    ["agy-scan-guidance", scenarioAgyScanGuidance],
     ["handoff-method", scenarioHandoffMethod],
     ["agy-live-reply", scenarioAgyLiveReply],
     ["agy-history-pagination", scenarioAgyHistoryPagination],
@@ -710,6 +711,68 @@ async function scenarioContinueCompanionApp({ context, state }) {
   );
   await waitForPaneText(page, "strategy-agy-transcript", "Imported prior prompt.");
   assertEqual(state.promptCalls.length, 0, "no prompts sent");
+  assertEqual(state.unknownCalls.length, 0, "unknown fixture calls");
+}
+
+async function scenarioAgyScanGuidance({ context, state, viewport }) {
+  delete state.projects["domain-alpha"].setups.agy;
+  const page = await openPage(context, "#/w/strategy");
+  await waitForProjectsReady(page);
+  await waitForProject(page, "domain-alpha");
+  const modal = page.locator('[data-testid="strategy-continue-modal"]');
+  const unfilteredOpen = page.locator('[data-testid="strategy-import-open"]');
+  await unfilteredOpen.waitFor({ state: "visible", timeout: 15000 });
+  await unfilteredOpen.click();
+  await modal.waitFor({ state: "visible", timeout: 15000 });
+  assertEqual(
+    await page.locator('[data-testid="strategy-agy-scan-guidance"]').count(),
+    0,
+    "AGY scan guidance absent for non-AGY filter"
+  );
+  await page.locator('[data-testid="strategy-continue-close"]').click();
+  await poll(async () => (await modal.count()) === 0, { label: "unfiltered import modal closed" });
+  if (await isNarrow(page)) await selectPane(page, "agy");
+  const agyPane = page.locator('[data-testid="strategy-agy-pane"]');
+  await agyPane.waitFor({ state: "visible", timeout: 15000 });
+  const openButton = agyPane.locator('[data-testid="strategy-continue-open"]');
+  await openButton.waitFor({ state: "visible", timeout: 15000 });
+  await openButton.click();
+  await page.waitForSelector('[data-testid="strategy-continue-modal"]', { state: "visible", timeout: 15000 });
+  const guidance = page.locator('[data-testid="strategy-agy-scan-guidance"]');
+  await guidance.waitFor({ state: "visible", timeout: 15000 });
+  const guidanceText = (await guidance.innerText()).replace(/\s+/g, " ").trim();
+  assert(
+    guidanceText.includes("Desktop App chats are separate from the CLI/ACP"),
+    "guidance states Desktop App store separation: " + guidanceText
+  );
+  assert(guidanceText.includes("agy 1.5.20+"), "guidance names the CLI/ACP version boundary: " + guidanceText);
+  assert(guidanceText.includes("open agy on that host"), "guidance official import step 1: " + guidanceText);
+  assert(guidanceText.includes("/resume"), "guidance official import step 2: " + guidanceText);
+  assert(guidanceText.includes("switch to the Other tab"), "guidance official import step 3: " + guidanceText);
+  assert(guidanceText.includes("press Enter"), "guidance official import step 4: " + guidanceText);
+  assert(guidanceText.includes("then click Scan"), "guidance official import step 5: " + guidanceText);
+  const scanButton = page.locator('[data-testid="strategy-originals-scan"]');
+  await scanButton.waitFor({ state: "visible", timeout: 15000 });
+  assertEqual((await scanButton.innerText()).trim(), "Scan", "scan button label");
+  const overflow = await page.evaluate(() => ({
+    documentScrollWidth: document.documentElement.scrollWidth,
+    viewportWidth: window.innerWidth,
+  }));
+  assert(
+    overflow.documentScrollWidth <= overflow.viewportWidth + 1,
+    `horizontal overflow at ${viewport.width}px: ${JSON.stringify(overflow)}`
+  );
+  const dialogBox = await page.locator('[data-testid="strategy-continue-modal"]').boundingBox();
+  assert(Boolean(dialogBox), "continue modal has a bounding box");
+  assert(
+    dialogBox.x >= -1 && dialogBox.x + dialogBox.width <= viewport.width + 1,
+    `modal clips horizontally at ${viewport.width}px: ${JSON.stringify(dialogBox)}`
+  );
+  assertEqual(state.importConfirms, 0, "guidance never creates an import");
+  assert(
+    !state.requests.some((entry) => entry.method !== "GET"),
+    "opening guidance modal does not mutate: " + JSON.stringify(state.requests.filter((entry) => entry.method !== "GET"))
+  );
   assertEqual(state.unknownCalls.length, 0, "unknown fixture calls");
 }
 

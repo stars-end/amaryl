@@ -26,6 +26,7 @@ from amaryl.web.strategy_workspaces import (
     StrategyWorkspaceError,
     StrategyWorkspaceService,
     StrategyWorkspaceUnavailable,
+    discover_agy_originals,
     discover_desktop_cli_originals,
     discover_opencode_originals,
     discover_opencode_sessions,
@@ -1399,3 +1400,49 @@ def test_scan_originals_keeps_global_originals_unscoped(tmp_path: Path) -> None:
     with pytest.raises(StrategyWorkspaceError) as excinfo:
         service.preview_import(handle, project="domain-beta", client="opencode", principal="beta")
     assert excinfo.value.status_code != 403
+
+
+def test_discover_agy_originals_preserves_real_host_timestamp_and_eligibility() -> None:
+    import socket
+
+    rows = [
+        {
+            "sessionId": "native-remote-0001",
+            "title": "Remote strategy",
+            "cwd": "/remote/workspace",
+            "updatedAt": "2026-12-31T09:30:00Z",
+            "host": "agy-remote.example",
+        },
+        {
+            "sessionId": "native-fallback-0002",
+            "title": "Fallback strategy",
+            "cwd": "/remote/workspace",
+            "updatedAt": "2026-12-30T08:15:00Z",
+            "host": "native",
+        },
+        {
+            "sessionId": "native-local-0003",
+            "title": "Local strategy",
+            "cwd": "/local/workspace",
+            "updated_at": "2026-12-29T07:00:00Z",
+            "host": "unknown",
+        },
+    ]
+    discovered = discover_agy_originals(rows, host="agy-remote.example")
+    assert [row["host"] for row in discovered] == [
+        "agy-remote.example",
+        "agy-remote.example",
+        "agy-remote.example",
+    ]
+    assert [row["updated_at"] for row in discovered] == [
+        "2026-12-31T09:30:00Z",
+        "2026-12-30T08:15:00Z",
+        "2026-12-29T07:00:00Z",
+    ]
+    for row in discovered:
+        assert row["verified"] is True
+        assert row["eligible"] is True
+
+    local = discover_agy_originals([rows[2]])
+    assert local[0]["host"] == socket.gethostname()
+    assert local[0]["host"] not in {"", "native", "unknown"}

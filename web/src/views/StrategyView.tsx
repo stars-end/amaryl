@@ -2248,11 +2248,20 @@ export function PairedStrategyView({ section, topicId, canOpenWindows = false, o
             </header>
             <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-[11px] text-muted-foreground">
-                  {continueFilter
-                    ? `Start a new conversation in ${clientLabel(continueFilter)}, then use Scan to find it here. Nothing is created for you.`
-                    : 'Choose an existing conversation to continue in Amaryl, or scan for conversations started in the native app.'}
-                </p>
+                {continueFilter === 'agy' ? (
+                  <p
+                    data-testid="strategy-agy-scan-guidance"
+                    className="text-[11px] text-muted-foreground"
+                  >
+                    {'Antigravity Desktop App chats are separate from the CLI/ACP store (agy 1.5.20+). To import one, open agy on that host, run /resume, switch to the Other tab, press Enter, then click Scan. Nothing is created for you.'}
+                  </p>
+                ) : (
+                  <p className="text-[11px] text-muted-foreground">
+                    {continueFilter
+                      ? `Start a new conversation in ${clientLabel(continueFilter)}, then use Scan to find it here. Nothing is created for you.`
+                      : 'Choose an existing conversation to continue in Amaryl, or scan for conversations started in the native app.'}
+                  </p>
+                )}
                 <button
                   type="button"
                   data-testid="strategy-originals-scan"

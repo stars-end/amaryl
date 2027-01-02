@@ -1354,7 +1354,10 @@ def create_app(
             if handoff is not None:
                 try:
                     rows = strategy_discovery_bridge.run(handoff.manager.list_saved_conversations_unscoped())
-                    found.extend(discover_agy_originals(rows or []))
+                    host = getattr(handoff, "ssh_host", "") or getattr(
+                        handoff.manager, "ssh_host", ""
+                    )
+                    found.extend(discover_agy_originals(rows or [], host=str(host or "")))
                 except Exception:
                     pass
         return found

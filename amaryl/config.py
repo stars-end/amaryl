@@ -15,6 +15,7 @@ import secrets
 import string
 import threading
 import tomllib
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -46,6 +47,11 @@ LEAD_TONES = frozenset({"slate", "indigo", "emerald", "amber", "sky", "teal", "r
 AGY_MODES = frozenset({"auto", "daemon", "embedded"})
 AGY_ACCOUNT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 AGY_APP_DATA_DIR_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+AGY_DEFAULT_APP_DATA_DIR = "antigravity-cli"
+# Reserved Desktop App profile identity under ~/.gemini/; agy 1.5.20+ keeps the
+# Desktop App and CLI/ACP stores separate, so CLI/ACP targets must never use it.
+AGY_DESKTOP_APP_DATA_DIR = "antigravity"
+AGY_SSH_HOST_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._:@\[\]-]*$")
 WORKSPACE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 PARTICIPANT_KINDS = frozenset({"strategy", "execution"})
 FORBIDDEN_NATIVE_LOCATOR_KEYS = frozenset(
@@ -159,6 +165,20 @@ class TargetConfig:
     # Optional OpenCode shared service descriptor for a Strategy target.
     # Resolved dynamically at request time; never baked into snapshots or logs.
     service_json: Path | None = None
+    # Optional Antigravity CLI/ACP Strategy target transport. When `ssh_host` is set,
+    # Amaryl runs the official `agy acp` server on that host over non-interactive SSH
+    # and keeps Strategy state/queue/telemetry isolated on the Amaryl host.
+    ssh_host: str = ""
+    app_data_dir: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class StrategyAgyTarget:
+    """Resolved Antigravity Strategy target transport settings."""
+
+    name: str = ""
+    ssh_host: str = ""
+    app_data_dir: str = AGY_DEFAULT_APP_DATA_DIR
 
 
 @dataclass(slots=True)
@@ -457,6 +477,14 @@ class BoardConfig:
     targets: dict[str, TargetConfig] = field(default_factory=dict)
     target_kinds: dict[str, str] = field(default_factory=dict)
     target_service_json: dict[str, Path] = field(default_factory=dict)
+    target_ssh_host: dict[str, str] = field(default_factory=dict)
+    target_app_data_dir: dict[str, str] = field(default_factory=dict)
+    # Effective isolated Strategy AGY transport chosen by config/target resolution.
+    # Empty app_data_dir means "not pinned"; callers fall back to the account/default.
+    strategy_agy_ssh_host: str = ""
+    strategy_agy_app_data_dir: str = ""
+    # True only on an isolated scope clone whose transport was explicitly overridden.
+    strategy_agy_transport_override: bool = False
     # Guards read workspace/participant/target records concurrently with live reload/undo;
     # writers swap all four dicts while holding this lock.
     workspace_lock: Any = field(default_factory=threading.RLock, repr=False)
@@ -796,7 +824,175 @@ def validate_agy_app_data_dir(raw: str, *, label: str = "app_data_dir") -> str:
         raise ValueError(
             f"{label}: must be a safe directory name under ~/.gemini/ (matching ^[A-Za-z0-9._-]+$, no '/' or '..')"
         )
+    if cleaned.casefold() == AGY_DESKTOP_APP_DATA_DIR:
+        raise ValueError(
+            f"{label}: {AGY_DESKTOP_APP_DATA_DIR!r} is reserved for the Antigravity Desktop App store; "
+            f"use {AGY_DEFAULT_APP_DATA_DIR!r} for CLI/ACP"
+        )
     return cleaned
+
+
+def validate_agy_ssh_host(raw: str, *, label: str = "ssh_host") -> str:
+    """Validate a non-interactive SSH destination (host alias or user@host)."""
+    if not isinstance(raw, str):
+        raise ValueError(f"{label}: must be a non-empty SSH host string")
+    cleaned = raw.strip()
+    if (
+        not cleaned
+        or cleaned.startswith("-")
+        or "\x00" in cleaned
+        or any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in cleaned)
+        or not AGY_SSH_HOST_RE.fullmatch(cleaned)
+    ):
+        raise ValueError(
+            f"{label}: must be a non-empty SSH host alias or user@host without whitespace, "
+            "control characters, or a leading '-'"
+        )
+    return cleaned
+
+
+def resolve_strategy_agy_target(cfg: BoardConfig, *, target_name: str = "") -> StrategyAgyTarget:
+    """Resolve the configured Strategy Antigravity target transport settings.
+
+    Prefers an explicit target name, then the effective transport pinned on the
+    isolated config, then deterministic target discovery: a Strategy target with
+    `ssh_host` first (for example `[targets.strategy-agy] ssh_host = "..."`),
+    otherwise a Strategy target/participant associated with `agy` or
+    `antigravity`. Never guesses from Execution targets or local `agy_targets`.
+    """
+    raw_targets = getattr(cfg, "targets", None) or {}
+    raw_kinds = getattr(cfg, "target_kinds", None) or {}
+    ssh_map = getattr(cfg, "target_ssh_host", None) or {}
+    app_map = getattr(cfg, "target_app_data_dir", None) or {}
+    participants = getattr(cfg, "participants", None) or {}
+
+    def _target_record(name: str) -> Any:
+        if isinstance(raw_targets, Mapping) and name in raw_targets:
+            return raw_targets[name]
+        return None
+
+    def _target_kind(name: str) -> str:
+        if isinstance(raw_kinds, Mapping) and name in raw_kinds:
+            return str(raw_kinds.get(name) or "").strip().lower()
+        target = _target_record(name)
+        if isinstance(target, Mapping):
+            return str(target.get("kind") or "execution").strip().lower()
+        return str(getattr(target, "kind", "execution") or "execution").strip().lower()
+
+    def _fields(name: str) -> tuple[str, str]:
+        target = _target_record(name)
+        ssh = ""
+        app = ""
+        if isinstance(target, Mapping):
+            ssh = str(target.get("ssh_host") or "").strip()
+            app = str(target.get("app_data_dir") or "").strip()
+        elif target is not None:
+            ssh = str(getattr(target, "ssh_host", "") or "").strip()
+            app = str(getattr(target, "app_data_dir", "") or "").strip()
+        if not ssh and isinstance(ssh_map, Mapping):
+            ssh = str(ssh_map.get(name) or "").strip()
+        if not app and isinstance(app_map, Mapping):
+            app = str(app_map.get(name) or "").strip()
+        return ssh, app
+
+    def _preferred(names: list[str]) -> list[str]:
+        def _score(name: str) -> tuple[int, str]:
+            low = name.lower()
+            if "agy" in low or "antigravity" in low:
+                return (0, low)
+            return (1, low)
+
+        return sorted(set(names), key=_score)
+
+    clean_explicit = str(target_name or "").strip()
+    if clean_explicit:
+        ssh, app = _fields(clean_explicit)
+        return StrategyAgyTarget(
+            name=clean_explicit,
+            ssh_host=ssh,
+            app_data_dir=app or AGY_DEFAULT_APP_DATA_DIR,
+        )
+
+    pinned_ssh = str(getattr(cfg, "strategy_agy_ssh_host", "") or "").strip()
+    pinned_app = str(getattr(cfg, "strategy_agy_app_data_dir", "") or "").strip()
+
+    names: set[str] = set()
+    for collection in (raw_targets, raw_kinds, ssh_map, app_map):
+        if isinstance(collection, Mapping):
+            names.update(str(key) for key in collection if str(key).strip())
+    strategy_names = [name for name in names if _target_kind(name) == "strategy"]
+
+    def _resolved(derived: StrategyAgyTarget) -> StrategyAgyTarget:
+        if getattr(cfg, "strategy_agy_transport_override", False):
+            return StrategyAgyTarget(
+                name=derived.name,
+                ssh_host=pinned_ssh or derived.ssh_host,
+                app_data_dir=pinned_app or derived.app_data_dir or AGY_DEFAULT_APP_DATA_DIR,
+            )
+        return StrategyAgyTarget(
+            name=derived.name,
+            ssh_host=derived.ssh_host or pinned_ssh,
+            app_data_dir=derived.app_data_dir or pinned_app or AGY_DEFAULT_APP_DATA_DIR,
+        )
+
+    ssh_candidates: list[str] = []
+    for name in strategy_names:
+        ssh, _app = _fields(name)
+        if ssh:
+            ssh_candidates.append(name)
+    if ssh_candidates:
+        chosen = _preferred(ssh_candidates)[0]
+        ssh, app = _fields(chosen)
+        return _resolved(
+            StrategyAgyTarget(
+                name=chosen,
+                ssh_host=ssh,
+                app_data_dir=app or ("" if pinned_ssh else pinned_app),
+            )
+        )
+
+    agy_names: list[str] = []
+    for name in strategy_names:
+        low = name.lower()
+        if "agy" in low or "antigravity" in low:
+            agy_names.append(name)
+    if isinstance(participants, Mapping):
+        for pid, participant in participants.items():
+            if isinstance(participant, Mapping):
+                pkind = str(participant.get("kind") or "").strip().lower()
+                aliases = [str(a).strip().lower() for a in (participant.get("aliases") or [])]
+                ptarget = str(participant.get("target") or participant.get("id") or pid).strip()
+            else:
+                pkind = str(getattr(participant, "kind", "") or "").strip().lower()
+                aliases = [str(a).strip().lower() for a in (getattr(participant, "aliases", None) or [])]
+                ptarget = str(
+                    getattr(participant, "target", "") or getattr(participant, "id", "") or pid
+                ).strip()
+            if (
+                pkind == "strategy"
+                and any("agy" in alias or "antigravity" in alias for alias in aliases)
+                and ptarget
+            ):
+                if ptarget in names or _target_record(ptarget) is not None:
+                    agy_names.append(ptarget)
+    if agy_names:
+        chosen = _preferred(agy_names)[0]
+        ssh, app = _fields(chosen)
+        return _resolved(
+            StrategyAgyTarget(
+                name=chosen,
+                ssh_host=ssh,
+                app_data_dir=app or ("" if pinned_ssh else pinned_app),
+            )
+        )
+
+    return _resolved(
+        StrategyAgyTarget(
+            name="",
+            ssh_host="",
+            app_data_dir=AGY_DEFAULT_APP_DATA_DIR,
+        )
+    )
 
 
 def _parse_agy_account(acct_id: str, raw: Any) -> AgyAccountConfig:
@@ -1114,6 +1310,8 @@ def _parse_workspace_config(
     target_kinds: dict[str, str] = {}
     parsed_targets: dict[str, TargetConfig] = {}
     target_service_json: dict[str, Path] = {}
+    target_ssh_host: dict[str, str] = {}
+    target_app_data_dir: dict[str, str] = {}
     seen_target_ids: dict[str, str] = {}
     for raw_id, raw in (raw_targets or {}).items():
         tid = str(raw_id or "").strip()
@@ -1149,13 +1347,58 @@ def _parse_workspace_config(
                 raise ValueError(
                     f"targets.{raw_id}.service_json: only kind='strategy' targets may use service_json"
                 )
+        ssh_host = ""
+        if "ssh_host" in raw and raw.get("ssh_host") is not None:
+            raw_ssh = raw.get("ssh_host")
+            if not isinstance(raw_ssh, str) or not raw_ssh.strip():
+                raise ValueError(
+                    f"targets.{raw_id}.ssh_host: must be a non-empty SSH host string"
+                )
+            ssh_host = validate_agy_ssh_host(raw_ssh, label=f"targets.{raw_id}.ssh_host")
+            if kind != "strategy":
+                raise ValueError(
+                    f"targets.{raw_id}.ssh_host: only kind='strategy' targets may use ssh_host"
+                )
+        app_data_dir = ""
+        if "app_data_dir" in raw and raw.get("app_data_dir") is not None:
+            raw_app = raw.get("app_data_dir")
+            if not isinstance(raw_app, str) or not raw_app.strip():
+                raise ValueError(
+                    f"targets.{raw_id}.app_data_dir: must be a non-empty directory name string"
+                )
+            app_data_dir = validate_agy_app_data_dir(
+                raw_app, label=f"targets.{raw_id}.app_data_dir"
+            )
+            if kind != "strategy":
+                raise ValueError(
+                    f"targets.{raw_id}.app_data_dir: only kind='strategy' targets may use app_data_dir"
+                )
         target_kinds[tid] = kind
-        parsed_targets[tid] = TargetConfig(id=tid, kind=kind, service_json=service_path)
+        parsed_targets[tid] = TargetConfig(
+            id=tid,
+            kind=kind,
+            service_json=service_path,
+            ssh_host=ssh_host,
+            app_data_dir=app_data_dir,
+        )
         if service_path is not None:
             target_service_json[tid] = service_path
+        if ssh_host:
+            target_ssh_host[tid] = ssh_host
+        if app_data_dir:
+            target_app_data_dir[tid] = app_data_dir
     cfg.targets = parsed_targets
     cfg.target_kinds = target_kinds
     cfg.target_service_json = target_service_json
+    cfg.target_ssh_host = target_ssh_host
+    cfg.target_app_data_dir = target_app_data_dir
+    # Clear any pinned transport before resolving so removed targets never linger.
+    cfg.strategy_agy_ssh_host = ""
+    cfg.strategy_agy_app_data_dir = ""
+    cfg.strategy_agy_transport_override = False
+    resolved_agy_target = resolve_strategy_agy_target(cfg)
+    cfg.strategy_agy_ssh_host = resolved_agy_target.ssh_host
+    cfg.strategy_agy_app_data_dir = resolved_agy_target.app_data_dir
 
 
 def load_config(config_path: str | Path | None = None, *, demo: bool = False, cwd: str | None = None) -> BoardConfig:

@@ -7,6 +7,7 @@ import copy
 import hashlib
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -24,7 +25,7 @@ from amaryl.agy_acp import (
     StrategyIsolationError,
     agy_chair_map_path,
 )
-from amaryl.config import BoardConfig
+from amaryl.config import BoardConfig, load_config, resolve_strategy_agy_target
 from amaryl.strategy_agy_handoff import (
     IMPORTED_DESTINATION_LABEL,
     NATIVE_TRANSFER_INSTRUCTION,
@@ -319,6 +320,66 @@ def _write_stub(path: Path, body: str) -> Path:
     path.write_text(f"#!{sys.executable}\n" + body, encoding="utf-8")
     path.chmod(0o755)
     return path
+
+
+def _write_fake_ssh(tmp_path: Path, log_path: Path) -> Path:
+    """Create an ssh executable that joins remote argv and runs it through a shell."""
+    bin_dir = tmp_path / "ssh-bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    script = bin_dir / "ssh"
+    body = f"""import json, os, sys
+args = sys.argv[1:]
+i = 0
+while i < len(args):
+    if args[i] == "--":
+        i += 1
+        break
+    if args[i] == "-T":
+        i += 1
+    elif args[i] == "-o":
+        i += 2
+    elif args[i].startswith("-"):
+        i += 1
+    else:
+        break
+host = args[i]
+remote = args[i + 1:]
+command = " ".join(remote)
+with open({str(log_path)!r}, "a", encoding="utf-8") as fh:
+    fh.write(
+        json.dumps(
+            {{"args": args, "host": host, "remote": remote, "command": command}}
+        )
+        + chr(10)
+    )
+os.execv("/bin/sh", ["/bin/sh", "-c", command])
+"""
+    script.write_text(f"#!{sys.executable}\n" + body, encoding="utf-8")
+    script.chmod(0o755)
+    return script
+
+
+def _remote_config(
+    tmp_path: Path,
+    *,
+    ssh_host: str = "agy-remote.example",
+    app_data_dir: str | None = "antigravity-cli",
+) -> BoardConfig:
+    config = tmp_path / "remote-config.toml"
+    target_lines = (
+        f'[targets.strategy-agy]\nkind = "strategy"\nssh_host = "{ssh_host}"\n'
+    )
+    if app_data_dir is not None:
+        target_lines += f'app_data_dir = "{app_data_dir}"\n'
+    config.write_text(target_lines, encoding="utf-8")
+    cfg = load_config(config)
+    cfg.demo = False
+    cfg.agy_enabled = True
+    cfg.state_dir = tmp_path / "exec-state"
+    cfg.credential_file = tmp_path / "exec-config" / "board-token"
+    cfg.agy_sessions_file = tmp_path / "exec-config" / "agy-sessions.json"
+    cfg.agy_control_socket = tmp_path / "exec-config" / "agy-acp.sock"
+    return cfg
 
 
 def _sha256(path: Path) -> str:
@@ -1884,3 +1945,346 @@ def test_handoff_snapshot_paginates_long_history_with_stable_windows(tmp_path: P
             await restarted.stop()
 
     asyncio.run(_run())
+
+
+def test_config_parses_and_validates_strategy_agy_target_transport(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text(
+        '[targets.strategy-agy]\nkind = "strategy"\nssh_host = "agy-remote.example"\n',
+        encoding="utf-8",
+    )
+    cfg = load_config(path)
+    assert cfg.targets["strategy-agy"].kind == "strategy"
+    assert cfg.targets["strategy-agy"].ssh_host == "agy-remote.example"
+    assert cfg.targets["strategy-agy"].app_data_dir == ""
+    assert cfg.target_ssh_host == {"strategy-agy": "agy-remote.example"}
+    assert cfg.target_app_data_dir == {}
+    assert cfg.strategy_agy_ssh_host == "agy-remote.example"
+    assert cfg.strategy_agy_app_data_dir == "antigravity-cli"
+    resolved = resolve_strategy_agy_target(cfg)
+    assert resolved.name == "strategy-agy"
+    assert resolved.ssh_host == "agy-remote.example"
+    assert resolved.app_data_dir == "antigravity-cli"
+
+    custom_path = tmp_path / "custom.toml"
+    custom_path.write_text(
+        '[targets.strategy-agy]\nkind = "strategy"\nssh_host = "user@agy-remote"\n'
+        'app_data_dir = "antigravity-strategy"\n',
+        encoding="utf-8",
+    )
+    custom = load_config(custom_path)
+    assert custom.targets["strategy-agy"].ssh_host == "user@agy-remote"
+    assert custom.targets["strategy-agy"].app_data_dir == "antigravity-strategy"
+    assert custom.target_app_data_dir == {"strategy-agy": "antigravity-strategy"}
+    assert custom.strategy_agy_ssh_host == "user@agy-remote"
+    assert custom.strategy_agy_app_data_dir == "antigravity-strategy"
+
+    bad_cases = (
+        '[targets.atlas]\nkind = "execution"\nssh_host = "remote.example"\n',
+        '[targets.atlas]\nssh_host = "remote.example"\n',
+        '[targets.atlas]\nkind = "execution"\napp_data_dir = "antigravity-cli"\n',
+        '[targets.strategy-agy]\nkind = "strategy"\nssh_host = "-oProxyCommand=bad"\n',
+        '[targets.strategy-agy]\nkind = "strategy"\nssh_host = "host name"\n',
+        '[targets.strategy-agy]\nkind = "strategy"\nssh_host = ""\n',
+        '[targets.strategy-agy]\nkind = "strategy"\napp_data_dir = "antigravity"\n',
+        '[targets.strategy-agy]\nkind = "strategy"\napp_data_dir = "../escape"\n',
+        '[targets.strategy-agy]\nkind = "strategy"\napp_data_dir = ""\n',
+    )
+    for index, body in enumerate(bad_cases):
+        bad_path = tmp_path / f"bad-{index}.toml"
+        bad_path.write_text(body, encoding="utf-8")
+        with pytest.raises(ValueError):
+            load_config(bad_path)
+
+
+def test_resolve_strategy_agy_target_uses_generic_strategy_transport_and_alias(
+    tmp_path: Path,
+) -> None:
+    ssh_path = tmp_path / "ssh.toml"
+    ssh_path.write_text(
+        '[targets.strategy-remote]\nkind = "strategy"\n'
+        'ssh_host = "remote.example"\n',
+        encoding="utf-8",
+    )
+    ssh_cfg = load_config(ssh_path)
+    resolved_ssh = resolve_strategy_agy_target(ssh_cfg)
+    assert resolved_ssh.name == "strategy-remote"
+    assert resolved_ssh.ssh_host == "remote.example"
+    assert resolved_ssh.app_data_dir == "antigravity-cli"
+
+    alias_path = tmp_path / "alias.toml"
+    alias_path.write_text(
+        '[participants.analyst]\nkind = "strategy"\n'
+        'aliases = ["antigravity"]\ntarget = "strategy-lab"\n'
+        '[targets.strategy-lab]\nkind = "strategy"\n',
+        encoding="utf-8",
+    )
+    alias_cfg = load_config(alias_path)
+    resolved_alias = resolve_strategy_agy_target(alias_cfg)
+    assert resolved_alias.name == "strategy-lab"
+    assert resolved_alias.ssh_host == ""
+    assert resolved_alias.app_data_dir == "antigravity-cli"
+
+
+def test_remote_strategy_agy_command_defaults_without_local_binary(tmp_path: Path) -> None:
+    cfg = _remote_config(tmp_path, ssh_host="agy-remote.example", app_data_dir=None)
+    assert cfg.targets["strategy-agy"].app_data_dir == ""
+    assert cfg.target_app_data_dir == {}
+    cfg.agy_bin = "missing-local-agy-binary"
+    manager = create_strategy_agy_manager(cfg)
+    assert manager.strategy_scope is True
+    assert manager.ssh_host == "agy-remote.example"
+    assert manager.app_data_dir == "antigravity-cli"
+    assert manager.discovery_host == "agy-remote.example"
+    assert manager.available is True
+    expected_remote = [
+        "missing-local-agy-binary",
+        "acp",
+        "--stdio",
+        "--process-per-session",
+        "--app-data-dir",
+        "antigravity-cli",
+        "--sandbox",
+    ]
+    assert manager._build_acp_command() == [
+        "ssh",
+        "-T",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ServerAliveInterval=30",
+        "--",
+        "agy-remote.example",
+        shlex.join(expected_remote),
+    ]
+    scope_root = manager.cfg.state_dir.parent
+    assert scope_root == tmp_path / "exec-state" / "strategy-agy"
+    assert manager.cfg.strategy_agy_ssh_host == "agy-remote.example"
+    assert manager.cfg.strategy_agy_app_data_dir == "antigravity-cli"
+    assert not (scope_root / "home" / ".gemini" / "antigravity").exists()
+
+
+def test_remote_strategy_agy_command_quotes_tokens_and_rejects_unsafe_inputs(
+    tmp_path: Path,
+) -> None:
+    cfg = _remote_config(
+        tmp_path,
+        ssh_host="agy-remote.example",
+        app_data_dir="antigravity-cli",
+    )
+    cfg.agy_bin = "/opt/agy tools/bin/agy"
+    manager = create_strategy_agy_manager(cfg)
+    expected_remote = [
+        "/opt/agy tools/bin/agy",
+        "acp",
+        "--stdio",
+        "--process-per-session",
+        "--app-data-dir",
+        "antigravity-cli",
+        "--sandbox",
+    ]
+    cmd = manager._build_acp_command()
+    assert cmd[:7] == [
+        "ssh",
+        "-T",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ServerAliveInterval=30",
+        "--",
+    ]
+    assert cmd[7] == "agy-remote.example"
+    assert cmd[8] == shlex.join(expected_remote)
+    assert "'/opt/agy tools/bin/agy'" in cmd[8]
+    assert shlex.split(cmd[8]) == expected_remote
+
+    for bad_app in ("../escape", "antigravity", "antigravity/../x", "antigravity;id"):
+        with pytest.raises(ValueError):
+            manager._build_acp_command(app_data_dir_override=bad_app)
+
+    local_cfg = BoardConfig(
+        agy_enabled=True,
+        agy_bin="/bin/true",
+        state_dir=tmp_path / "local-state",
+        credential_file=tmp_path / "local-config" / "board-token",
+        agy_sessions_file=tmp_path / "local-config" / "agy-sessions.json",
+        agy_control_socket=tmp_path / "local-config" / "agy-acp.sock",
+    )
+    local_manager = create_strategy_agy_manager(local_cfg)
+    for bad_app in ("../escape", "antigravity", "antigravity;id"):
+        with pytest.raises(ValueError):
+            local_manager._build_acp_command(app_data_dir_override=bad_app)
+
+    for bad_bin in (
+        "",
+        "-oProxyCommand=bad",
+        "agy;id",
+        "agy$(id)",
+        "agy`id`",
+        "agy\nacp",
+        "\nagy",
+        "agy\n",
+        "agy\r",
+        "agy\x7f",
+        "agy 'quoted'",
+    ):
+        manager.cfg.agy_bin = bad_bin
+        with pytest.raises(ValueError):
+            manager._build_acp_command()
+
+
+def test_remote_strategy_agy_available_requires_ssh_client(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _remote_config(tmp_path)
+    manager = create_strategy_agy_manager(cfg)
+    monkeypatch.setattr("amaryl.agy_acp.shutil.which", lambda name: None)
+    assert manager.available is False
+
+
+def test_remote_strategy_agy_handoff_continues_via_ssh_acp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    spaced_dir = tmp_path / "remote agy bin"
+    spaced_dir.mkdir()
+    fake_script = Path(
+        shutil.copy2(_write_fake_script(tmp_path), spaced_dir / "fake_strategy_acp.py")
+    )
+    ssh_log = tmp_path / "ssh-calls.jsonl"
+    fake_ssh = _write_fake_ssh(tmp_path, ssh_log)
+    remote_home = tmp_path / "remote-home"
+    session_thread = _main_thread()
+    remote_sid = "native-remote-0001"
+    sessions_dir = remote_home / ".gemini" / "antigravity-strategy" / "sessions"
+    sessions_dir.mkdir(parents=True, exist_ok=True)
+    (sessions_dir / f"{remote_sid}.json").write_text(
+        json.dumps(
+            {
+                "sessionId": remote_sid,
+                "cwd": "/remote/workspace/strategy-agy",
+                "title": session_thread["title"],
+                "messages": session_thread["messages"],
+                "model": "strategy-model-1",
+                "thought": "high",
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg = _remote_config(
+        tmp_path,
+        ssh_host="agy-remote.example",
+        app_data_dir="antigravity-strategy",
+    )
+    cfg.agy_bin = str(fake_script)
+    monkeypatch.setenv("HOME", str(remote_home))
+    monkeypatch.setenv("PATH", f"{fake_ssh.parent}{os.pathsep}{os.environ.get('PATH', '')}")
+    monkeypatch.setenv("GH_TOKEN", "execution-secret-must-not-leak")
+    monkeypatch.setenv("BEADS_DIR", str(tmp_path / "execution-beads"))
+    scope_root = tmp_path / "strategy-scope"
+
+    async def _run() -> None:
+        handoff = StrategyAgyHandoff(cfg, scope_root=scope_root)
+        await handoff.start()
+        try:
+            assert handoff.ssh_host == "agy-remote.example"
+            assert handoff.app_data_dir == "antigravity-strategy"
+            assert handoff.scope.app_data_dir_name == "antigravity-strategy"
+            rows = await handoff.manager.list_saved_conversations_unscoped()
+            assert [row["sessionId"] for row in rows] == [remote_sid]
+            assert rows[0]["host"] == "agy-remote.example"
+            assert handoff.manager.discovery_host == "agy-remote.example"
+            preview = handoff.preview(
+                session_thread,
+                source_host="agy-remote.example",
+                source_app="Antigravity CLI",
+            )
+            key = preview["handoff_key"]
+            result = await handoff.confirm(
+                preview,
+                source_thread=session_thread,
+                native_session_id=remote_sid,
+            )
+            assert result["ok"] is True
+            assert result["session_id"] == remote_sid
+            assert [m["text"] for m in result["snapshot"]["messages"]] == [
+                "Prior strategy prompt",
+                "Prior strategy reply",
+            ]
+            await handoff.send_turn(key, "Remote strategy follow-up")
+            for _ in range(200):
+                cur = handoff.snapshot(key)
+                if cur.get("state") == "idle" and any(
+                    m.get("role") == "assistant" and "Strategy reply:" in m.get("text", "")
+                    for m in cur.get("messages", [])
+                ):
+                    break
+                await asyncio.sleep(0.05)
+            cur = handoff.snapshot(key)
+            assert cur["state"] == "idle"
+            assert cur["handoff"]["turns"] == 1
+            assert "Strategy reply:" in cur["messages"][-1]["text"]
+        finally:
+            await handoff.stop()
+
+    asyncio.run(_run())
+
+    ssh_calls = [
+        json.loads(line)
+        for line in ssh_log.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert ssh_calls
+    first = ssh_calls[0]
+    assert first["host"] == "agy-remote.example"
+    expected_remote = [
+        str(fake_script),
+        "acp",
+        "--stdio",
+        "--process-per-session",
+        "--app-data-dir",
+        "antigravity-strategy",
+        "--sandbox",
+    ]
+    expected_command = shlex.join(expected_remote)
+    assert first["args"] == [
+        "-T",
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ServerAliveInterval=30",
+        "--",
+        "agy-remote.example",
+        expected_command,
+    ]
+    assert first["remote"] == [expected_command]
+    assert first["command"] == expected_command
+    remote_cmd = shlex.split(first["command"])
+    assert remote_cmd == expected_remote
+    assert "--dangerously-skip-permissions" not in remote_cmd
+    assert "--settings" not in remote_cmd
+
+    launch = json.loads(
+        (remote_home / ".gemini" / "antigravity-strategy" / "launch.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert launch["home"] == str(remote_home)
+    assert launch["home"] != str(strategy_scope_paths(scope_root).home_dir)
+    assert launch["argv"] == remote_cmd[1:]
+    assert launch["strategy_env"] == "1"
+    for forbidden_key in (
+        "BEADS_DIR",
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "AMARYL_AGY_ACP",
+        "AMARYL_AGY_CHAIR_MAP",
+        "OP_SESSION",
+        "OPENCODE_SERVER",
+        "AGY_SESSION",
+        "ANTIGRAVITY_HOME",
+        "GOOGLE_APPLICATION_CREDENTIALS",
+    ):
+        assert forbidden_key not in launch["env_keys"]
+    assert not (remote_home / ".gemini" / "antigravity").exists()
+    assert list(remote_home.rglob("*.db")) == []
+    local_scope = strategy_scope_paths(scope_root)
+    assert (local_scope.state_dir / "agy-sessions.json").is_file()
+    assert local_scope.home_dir != remote_home

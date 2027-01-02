@@ -760,4 +760,6 @@ def create_strategy_agy_manager(
         enable_control_socket=False,
         strategy_scope=True,
         strategy_home=scope_cfg.state_dir.parent / "home",
+        ssh_host=scope_cfg.strategy_agy_ssh_host,
+        app_data_dir=scope_cfg.strategy_agy_app_data_dir or None,
     )

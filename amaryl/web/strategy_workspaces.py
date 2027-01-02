@@ -39,6 +39,8 @@ from ..config import (
     WorkspaceConfig,
     WorkspacePanelConfig,
     _parse_workspace_config,
+    resolve_strategy_agy_target,
+    validate_agy_app_data_dir,
 )
 from ..backend import validate_bead_id
 from .strategy import (
@@ -279,6 +281,8 @@ def snapshot_from_board(cfg: BoardConfig) -> dict[str, Any]:
     target_configs = getattr(cfg, "targets", None) or {}
     target_kinds = getattr(cfg, "target_kinds", None) or {}
     service_map = getattr(cfg, "target_service_json", None) or {}
+    ssh_map = getattr(cfg, "target_ssh_host", None) or {}
+    app_map = getattr(cfg, "target_app_data_dir", None) or {}
     target_names: list[str] = []
     if isinstance(target_kinds, dict):
         target_names.extend(str(key) for key in target_kinds)
@@ -298,14 +302,29 @@ def snapshot_from_board(cfg: BoardConfig) -> dict[str, Any]:
         entry: dict[str, Any] = {"kind": str(kind or "execution")}
         if isinstance(target, dict):
             service_json = target.get("service_json")
+            ssh_host = target.get("ssh_host")
+            app_data_dir = target.get("app_data_dir")
         elif target is not None:
             service_json = getattr(target, "service_json", None)
+            ssh_host = getattr(target, "ssh_host", "")
+            app_data_dir = getattr(target, "app_data_dir", "")
         else:
             service_json = None
+            ssh_host = ""
+            app_data_dir = ""
         if not service_json and isinstance(service_map, dict):
             service_json = service_map.get(key)
+        if not ssh_host and isinstance(ssh_map, dict):
+            ssh_host = ssh_map.get(key)
+        if not app_data_dir and isinstance(app_map, dict):
+            app_data_dir = app_map.get(key)
         if service_json:
             entry["service_json"] = str(service_json)
+        if ssh_host:
+            entry["ssh_host"] = str(ssh_host)
+        if str(kind or "execution") == "strategy" or ssh_host:
+            if app_data_dir:
+                entry["app_data_dir"] = str(app_data_dir)
         targets[key] = entry
     return _snapshot_from_parts(
         workspaces, groups, participants, targets, source="config", config_path=cfg.config_path
@@ -392,6 +411,8 @@ def apply_snapshot_to_board(cfg: BoardConfig, snap: dict[str, Any]) -> None:
     target_kinds: dict[str, str] = {}
     targets: dict[str, TargetConfig] = {}
     target_service_json: dict[str, Path] = {}
+    target_ssh_host: dict[str, str] = {}
+    target_app_data_dir: dict[str, str] = {}
     for key, raw in (snap.get("targets") or {}).items():
         if not isinstance(raw, dict):
             continue
@@ -401,10 +422,32 @@ def apply_snapshot_to_board(cfg: BoardConfig, snap: dict[str, Any]) -> None:
         service_path: Path | None = None
         if isinstance(raw_service, str) and raw_service.strip():
             service_path = Path(raw_service.strip()).expanduser()
+        raw_ssh = raw.get("ssh_host")
+        ssh_host = str(raw_ssh).strip() if isinstance(raw_ssh, str) else ""
+        raw_app = raw.get("app_data_dir")
+        app_data_dir = ""
+        if isinstance(raw_app, str) and raw_app.strip():
+            app_data_dir = validate_agy_app_data_dir(
+                raw_app, label=f"targets.{tid}.app_data_dir"
+            )
+            if kind != "strategy":
+                raise ValueError(
+                    f"targets.{tid}.app_data_dir: only kind='strategy' targets may use app_data_dir"
+                )
         target_kinds[tid] = kind
-        targets[tid] = TargetConfig(id=tid, kind=kind, service_json=service_path)
+        targets[tid] = TargetConfig(
+            id=tid,
+            kind=kind,
+            service_json=service_path,
+            ssh_host=ssh_host,
+            app_data_dir=app_data_dir,
+        )
         if service_path is not None:
             target_service_json[tid] = service_path
+        if ssh_host:
+            target_ssh_host[tid] = ssh_host
+        if app_data_dir:
+            target_app_data_dir[tid] = app_data_dir
     lock = getattr(cfg, "workspace_lock", None)
     with lock if lock is not None else nullcontext():
         cfg.workspaces = workspaces
@@ -413,6 +456,15 @@ def apply_snapshot_to_board(cfg: BoardConfig, snap: dict[str, Any]) -> None:
         cfg.targets = targets
         cfg.target_kinds = target_kinds
         cfg.target_service_json = target_service_json
+        cfg.target_ssh_host = target_ssh_host
+        cfg.target_app_data_dir = target_app_data_dir
+        # Clear any pinned transport before resolving so the snapshot is authoritative.
+        cfg.strategy_agy_ssh_host = ""
+        cfg.strategy_agy_app_data_dir = ""
+        cfg.strategy_agy_transport_override = False
+        resolved = resolve_strategy_agy_target(cfg)
+        cfg.strategy_agy_ssh_host = resolved.ssh_host
+        cfg.strategy_agy_app_data_dir = resolved.app_data_dir
 
 
 def _placeholder_for_error(exc: Exception, config_path: Path | None) -> dict[str, Any]:
@@ -629,6 +681,10 @@ def _serialize_managed_tables(snapshot: dict[str, Any]) -> str:
         ]
         if target.get("service_json"):
             target_fields.append(("service_json", _toml_str(target["service_json"])))
+        if target.get("ssh_host"):
+            target_fields.append(("ssh_host", _toml_str(target["ssh_host"])))
+        if target.get("app_data_dir"):
+            target_fields.append(("app_data_dir", _toml_str(target["app_data_dir"])))
         add_table(["targets", str(target_id)], target_fields)
 
     return "\n\n".join(blocks) + ("\n" if blocks else "")
@@ -670,11 +726,13 @@ class WorkspaceStore:
 
     def _decorate(self, snap: dict[str, Any]) -> dict[str, Any]:
         out = json.loads(json.dumps(snap))
-        # service_json is a host-local credential-descriptor path; keep it in the
-        # internal snapshot for reload/undo persistence but never expose it via the API.
+        # service_json is a host-local credential-descriptor path and ssh_host is a
+        # private remote host alias; keep both in the internal snapshot for reload/undo
+        # persistence but never expose them via the API.
         for target in (out.get("targets") or {}).values():
             if isinstance(target, dict):
                 target.pop("service_json", None)
+                target.pop("ssh_host", None)
         out["observed_at"] = _now_iso()
         out["history_depth"] = len(self._history)
         out["last_reload_ms"] = round(self._last_reload_ms, 3)
@@ -1696,6 +1754,14 @@ def _local_hostname() -> str:
     return name or "localhost"
 
 
+def _agy_discovery_host(preferred: str = "") -> str:
+    """Resolve a real discovery host label (configured ssh_host or local hostname)."""
+    clean = str(preferred or "").strip()
+    if clean and clean.lower() not in {"native", "unknown"}:
+        return clean
+    return _local_hostname()
+
+
 def _epoch_to_iso(raw: Any) -> str:
     """Convert OpenCode epoch milliseconds (or seconds) to ISO-8601 UTC."""
     try:
@@ -2001,8 +2067,13 @@ def discover_desktop_cli_originals(
     return out[:50]
 
 
-def discover_agy_originals(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """Shape isolated Strategy AGY saved conversations as verified originals."""
+def discover_agy_originals(
+    rows: Iterable[Mapping[str, Any]],
+    *,
+    host: str = "",
+) -> list[dict[str, Any]]:
+    """Shape Strategy AGY saved conversations as verified, continuable originals."""
+    fallback_host = _agy_discovery_host(host)
     out: list[dict[str, Any]] = []
     for row in rows or ():
         if not isinstance(row, Mapping):
@@ -2012,14 +2083,20 @@ def discover_agy_originals(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, 
             continue
         title = str(row.get("title") or "").strip() or "Untitled conversation"
         cwd = str(row.get("cwd") or "").strip()
+        raw_row_host = str(row.get("host") or "").strip()
+        if raw_row_host and raw_row_host.lower() not in {"native", "unknown"}:
+            row_host = raw_row_host
+        else:
+            row_host = fallback_host
+        updated_at = str(row.get("updatedAt") or row.get("updated_at") or "").strip()
         out.append(
             {
                 "client": "agy",
                 "raw_session_id": sid,
                 "title": title,
                 "directory": cwd,
-                "host": "native",
-                "updated_at": str(row.get("updatedAt") or "").strip(),
+                "host": row_host,
+                "updated_at": updated_at,
                 "source_thread": {
                     "thread_id": sid,
                     "title": title,
@@ -3430,7 +3507,7 @@ class StrategyWorkspaceService:
             try:
                 preview = agy.preview(
                     thread,
-                    source_host=str(original_copy.get("host") or "native"),
+                    source_host=str(original_copy.get("host") or _local_hostname()),
                     source_app=str(original_copy.get("app") or self.client_by_id[cid]["app"]),
                     destination_target="",
                 )

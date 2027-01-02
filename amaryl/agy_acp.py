@@ -15,7 +15,9 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
+import socket
 import stat
 import time
 from dataclasses import dataclass, field
@@ -58,11 +60,37 @@ from .agy_accounts import (
     write_carryover_store,
 )
 from .backend import stamp_now
-from .config import AgyAccountConfig, BoardConfig
+from .config import (
+    AGY_DEFAULT_APP_DATA_DIR,
+    AgyAccountConfig,
+    BoardConfig,
+    resolve_strategy_agy_target,
+    validate_agy_app_data_dir,
+    validate_agy_ssh_host,
+)
 from .widgets import attach_widgets
 
 TARGET_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_:.\-]{0,119}$")
 SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_\-]{3,127}$")
+REMOTE_AGY_BIN_RE = re.compile(r"^[A-Za-z0-9_./:@%+,\- ]+$")
+
+
+def validate_remote_agy_bin(raw: str) -> str:
+    """Validate the executable name or path sent to the remote login shell."""
+    if not isinstance(raw, str):
+        raise ValueError("remote agy bin: must be a non-empty string")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+        raise ValueError("remote agy bin: must not contain control characters")
+    cleaned = raw.strip()
+    if not cleaned:
+        raise ValueError("remote agy bin: must not be empty")
+    if cleaned.startswith("-"):
+        raise ValueError("remote agy bin: must not start with '-'")
+    if not REMOTE_AGY_BIN_RE.fullmatch(cleaned):
+        raise ValueError("remote agy bin: must not contain shell metacharacters")
+    return cleaned
+
+
 ALLOWED_IMAGE_MIMES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif"})
 MAX_IMAGE_B64_CHARS = 8_000_000  # ~6 MB decoded
 MAX_IMAGES_PER_PROMPT = 4
@@ -150,6 +178,17 @@ STRATEGY_ACP_ENV_ALLOWLIST = (
     "LOGNAME",
     "SHELL",
     "TZ",
+)
+# The local process for a remote Strategy ACP target is the SSH client, so it needs
+# the real HOME/PATH/agent socket to reach the Antigravity host. Execution secrets,
+# AGY/chair-map markers, gh shims and Strategy state paths stay excluded.
+STRATEGY_REMOTE_ACP_ENV_ALLOWLIST = (
+    *STRATEGY_ACP_ENV_ALLOWLIST,
+    "HOME",
+    "PATH",
+    "SSH_AUTH_SOCK",
+    "SSH_AGENT_PID",
+    "XDG_RUNTIME_DIR",
 )
 
 _ACTIVE_TOOL_STATUSES = frozenset({"in_progress", "pending", "running", "streaming", "started", "queued"})
@@ -381,6 +420,18 @@ def _atomic_write_json_0600(path: Path, payload: Any) -> None:
         os.chmod(path, 0o600)
     except OSError:
         pass
+
+
+def discovery_host_label(preferred: str = "") -> str:
+    """Real host label for Strategy discovery (configured SSH host or local hostname)."""
+    clean = str(preferred or "").strip()
+    if clean and clean.lower() not in {"native", "unknown"}:
+        return clean
+    try:
+        name = socket.gethostname().strip()
+    except Exception:
+        name = ""
+    return name or "localhost"
 
 
 def acp_launch_env(cfg: BoardConfig) -> dict[str, str]:
@@ -1164,6 +1215,8 @@ class AgyAcpManager:
         background_stall_seconds: float = BACKGROUND_STALL_SECONDS,
         strategy_scope: bool = False,
         strategy_home: Path | None = None,
+        ssh_host: str | None = None,
+        app_data_dir: str | None = None,
     ) -> None:
         self.cfg = cfg
         self._custom_command = command
@@ -1174,6 +1227,35 @@ class AgyAcpManager:
             if strategy_home is not None
             else ((cfg.state_dir.parent / "home") if strategy_scope else None)
         )
+        self._ssh_host = ""
+        self._strategy_app_data_dir = ""
+        if self._strategy_scope:
+            resolved_target = resolve_strategy_agy_target(cfg)
+            if ssh_host is None:
+                clean_ssh = resolved_target.ssh_host
+            elif str(ssh_host or "").strip():
+                clean_ssh = validate_agy_ssh_host(ssh_host, label="ssh_host")
+            else:
+                clean_ssh = ""
+            accounts = getattr(cfg, "agy_accounts", None) or {}
+            account_app = ""
+            if isinstance(accounts, dict):
+                strategy_account = accounts.get("strategy")
+                if strategy_account is not None:
+                    account_app = str(getattr(strategy_account, "app_data_dir", "") or "").strip()
+            if app_data_dir is None:
+                clean_app = (
+                    resolved_target.app_data_dir
+                    or account_app
+                    or AGY_DEFAULT_APP_DATA_DIR
+                )
+            elif str(app_data_dir or "").strip():
+                clean_app = validate_agy_app_data_dir(str(app_data_dir), label="app_data_dir")
+            else:
+                clean_app = AGY_DEFAULT_APP_DATA_DIR
+            clean_app = validate_agy_app_data_dir(clean_app, label="app_data_dir")
+            self._ssh_host = clean_ssh
+            self._strategy_app_data_dir = clean_app
         self._sessions: dict[str, AgySessionRecord] = {}
         self._by_sid: dict[str, str] = {}
         self._handoff_staging: dict[str, AgySessionRecord] = {}
@@ -1253,9 +1335,30 @@ class AgyAcpManager:
         return self._strategy_scope
 
     @property
+    def ssh_host(self) -> str:
+        return self._ssh_host
+
+    @property
+    def app_data_dir(self) -> str:
+        if self._strategy_app_data_dir:
+            return self._strategy_app_data_dir
+        if not self._strategy_scope:
+            acct = self._active_account()
+            return acct.app_data_dir if acct is not None else ""
+        return AGY_DEFAULT_APP_DATA_DIR
+
+    @property
+    def discovery_host(self) -> str:
+        return discovery_host_label(self._ssh_host)
+
+    @property
     def available(self) -> bool:
         if not self.cfg.agy_enabled:
             return False
+        if self._ssh_host:
+            # Remote Strategy targets run the official agy ACP server over SSH; no
+            # local agy executable is required, but the SSH client must be present.
+            return bool(shutil.which("ssh"))
         if self.cfg.demo or self._custom_command:
             return True
         return bool(self._resolve_bin())
@@ -1372,9 +1475,50 @@ class AgyAcpManager:
             return
         _atomic_write_json_0600(agy_chair_map_path(self.cfg), self._chair_map_payload())
 
+    def _remote_strategy_acp_env(self) -> dict[str, str]:
+        """Allowlisted local env for the SSH client that reaches the remote agy ACP host."""
+        env: dict[str, str] = {}
+        for key in STRATEGY_REMOTE_ACP_ENV_ALLOWLIST:
+            value = os.environ.get(key)
+            if value is not None and value != "":
+                env[key] = value
+        shim_dir = agy_gh_shim_dir()
+        try:
+            shim_resolved = shim_dir.expanduser().resolve()
+        except OSError:
+            shim_resolved = shim_dir
+        raw_path = os.environ.get("PATH", "")
+        parts: list[str] = []
+        for entry in raw_path.split(os.pathsep):
+            if not entry:
+                continue
+            entry_path = Path(entry)
+            if entry_path.name == "agy-bin":
+                continue
+            try:
+                resolved = entry_path.expanduser().resolve()
+            except OSError:
+                resolved = entry_path
+            if resolved == shim_resolved:
+                continue
+            parts.append(entry)
+        if parts:
+            env["PATH"] = os.pathsep.join(parts)
+        else:
+            env.pop("PATH", None)
+        if not env.get("HOME"):
+            try:
+                env["HOME"] = str(Path.home())
+            except Exception:
+                pass
+        env[AMARYL_STRATEGY_ACP_ENV] = "1"
+        return env
+
     def _acp_env(self) -> dict[str, str]:
         if not self._strategy_scope:
             return acp_launch_env(self.cfg)
+        if self._ssh_host:
+            return self._remote_strategy_acp_env()
         # Isolated strategy scope: build an allowlisted environment instead of inheriting
         # the host/execution environment, so no execution authority, credentials, gh shim,
         # chair map or account configuration can leak into the strategy ACP process.
@@ -2234,6 +2378,45 @@ class AgyAcpManager:
     def _build_acp_command(self, *, app_data_dir_override: str | None = None) -> list[str]:
         if self._custom_command:
             return list(self._custom_command)
+        override_app = (
+            validate_agy_app_data_dir(app_data_dir_override, label="app_data_dir")
+            if app_data_dir_override is not None
+            else None
+        )
+        if self._ssh_host:
+            remote_agy_bin = validate_remote_agy_bin(self.cfg.agy_bin)
+            remote_app_data_dir = override_app or validate_agy_app_data_dir(
+                self._strategy_app_data_dir or AGY_DEFAULT_APP_DATA_DIR,
+                label="app_data_dir",
+            )
+            remote_tokens = [
+                remote_agy_bin,
+                "acp",
+                "--stdio",
+                "--process-per-session",
+                "--app-data-dir",
+                remote_app_data_dir,
+            ]
+            if self._strategy_scope:
+                remote_tokens.append("--sandbox")
+            else:
+                if self.cfg.agy_dangerously_skip_permissions:
+                    remote_tokens.append("--dangerously-skip-permissions")
+                if self.cfg.agy_settings_file is not None:
+                    remote_tokens.extend(["--settings", str(self.cfg.agy_settings_file)])
+                if self.cfg.agy_sandbox:
+                    remote_tokens.append("--sandbox")
+            return [
+                "ssh",
+                "-T",
+                "-o",
+                "BatchMode=yes",
+                "-o",
+                "ServerAliveInterval=30",
+                "--",
+                self._ssh_host,
+                shlex.join(remote_tokens),
+            ]
         agy_bin = self._resolve_bin()
         if not agy_bin:
             raise RuntimeError("Antigravity CLI (`agy`) not found on PATH.")
@@ -2243,9 +2426,18 @@ class AgyAcpManager:
             "--stdio",
             "--process-per-session",
         ]
-        if app_data_dir_override is not None:
-            if app_data_dir_override:
-                cmd.extend(["--app-data-dir", app_data_dir_override])
+        if override_app is not None:
+            cmd.extend(["--app-data-dir", override_app])
+        elif self._strategy_scope:
+            cmd.extend(
+                [
+                    "--app-data-dir",
+                    validate_agy_app_data_dir(
+                        self._strategy_app_data_dir or AGY_DEFAULT_APP_DATA_DIR,
+                        label="app_data_dir",
+                    ),
+                ]
+            )
         else:
             acct = self._active_account()
             if acct is not None and acct.app_data_dir:
@@ -3811,7 +4003,7 @@ class AgyAcpManager:
         sessions = res.get("sessions")
         if not isinstance(sessions, list):
             return []
-        return [
+        rows = [
             {
                 "sessionId": str(s.get("sessionId") or ""),
                 "cwd": str(s.get("cwd") or clean_cwd),
@@ -3821,6 +4013,11 @@ class AgyAcpManager:
             for s in sessions
             if isinstance(s, dict) and s.get("sessionId")
         ][:50]
+        if hasattr(self, "_ssh_host"):
+            host_label = discovery_host_label(getattr(self, "_ssh_host", ""))
+            for row in rows:
+                row["host"] = host_label
+        return rows
 
     async def list_saved_conversations_unscoped(self) -> list[dict[str, Any]]:
         """List every native saved CLI conversation in this manager's isolated scope."""
@@ -3831,7 +4028,7 @@ class AgyAcpManager:
         sessions = res.get("sessions")
         if not isinstance(sessions, list):
             return []
-        return [
+        rows = [
             {
                 "sessionId": str(s.get("sessionId") or ""),
                 "cwd": str(s.get("cwd") or ""),
@@ -3841,6 +4038,11 @@ class AgyAcpManager:
             for s in sessions
             if isinstance(s, dict) and s.get("sessionId")
         ][:50]
+        if hasattr(self, "_ssh_host"):
+            host_label = discovery_host_label(getattr(self, "_ssh_host", ""))
+            for row in rows:
+                row["host"] = host_label
+        return rows
 
     async def list_saved_conversations(self, target_name: str) -> list[dict[str, Any]]:
         rec = self._sessions.get(target_name)

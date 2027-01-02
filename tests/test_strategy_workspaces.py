@@ -3364,6 +3364,85 @@ def test_workspace_snapshot_preserves_service_json_internally_and_redacts_api(
     assert "service_json" not in json.dumps(api_snap)
 
 
+def test_workspace_snapshot_preserves_ssh_transport_internally_and_redacts_api(
+    tmp_path: Path,
+) -> None:
+    from amaryl.web.strategy_workspaces import (
+        apply_snapshot_to_board,
+        snapshot_from_board,
+    )
+
+    text = VALID_CONFIG.replace(
+        '[targets.strategy-analyst]\nkind = "strategy"',
+        '[targets.strategy-analyst]\nkind = "strategy"\n'
+        'ssh_host = "strategy-remote.example"\n'
+        'app_data_dir = "antigravity-strategy"',
+    )
+    path = _write_cfg(tmp_path, text)
+    cfg = _demo_cfg(tmp_path, path)
+    internal = snapshot_from_board(cfg)
+    target = internal["targets"]["strategy-analyst"]
+    assert target["ssh_host"] == "strategy-remote.example"
+    assert target["app_data_dir"] == "antigravity-strategy"
+    assert cfg.strategy_agy_ssh_host == "strategy-remote.example"
+    assert cfg.strategy_agy_app_data_dir == "antigravity-strategy"
+
+    store = WorkspaceStore(cfg)
+    api_snap = store.snapshot()
+    assert api_snap["ok"] is True
+    assert "ssh_host" not in api_snap["targets"]["strategy-analyst"]
+    assert "ssh_host" not in json.dumps(api_snap)
+    assert api_snap["targets"]["strategy-analyst"]["app_data_dir"] == "antigravity-strategy"
+
+    plain = json.loads(json.dumps(internal))
+    plain["targets"]["strategy-analyst"].pop("ssh_host")
+    plain["targets"]["strategy-analyst"].pop("app_data_dir")
+    apply_snapshot_to_board(cfg, plain)
+    assert cfg.strategy_agy_ssh_host == ""
+    assert cfg.strategy_agy_app_data_dir == "antigravity-cli"
+    assert cfg.targets["strategy-analyst"].app_data_dir == ""
+    assert cfg.target_app_data_dir == {}
+
+
+def test_service_json_strategy_target_without_app_data_dir_stays_clean_in_snapshots(
+    tmp_path: Path,
+) -> None:
+    from amaryl.config import resolve_strategy_agy_target
+    from amaryl.web.strategy_workspaces import (
+        _serialize_managed_tables,
+        apply_snapshot_to_board,
+        snapshot_from_board,
+    )
+
+    text = VALID_CONFIG.replace(
+        '[targets.strategy-analyst]\nkind = "strategy"',
+        '[targets.strategy-analyst]\nkind = "strategy"\nservice_json = "service.json"',
+    )
+    path = _write_cfg(tmp_path, text)
+    cfg = _demo_cfg(tmp_path, path)
+    assert cfg.targets["strategy-analyst"].app_data_dir == ""
+    assert cfg.target_app_data_dir == {}
+    assert resolve_strategy_agy_target(cfg).app_data_dir == "antigravity-cli"
+
+    internal = snapshot_from_board(cfg)
+    target = internal["targets"]["strategy-analyst"]
+    assert target["service_json"] == str(tmp_path / "service.json")
+    assert "app_data_dir" not in target
+    assert "app_data_dir" not in _serialize_managed_tables(internal)
+
+    api_snap = WorkspaceStore(cfg).snapshot()
+    assert api_snap["ok"] is True
+    assert "app_data_dir" not in api_snap["targets"]["strategy-analyst"]
+    assert "app_data_dir" not in json.dumps(api_snap)
+
+    plain = json.loads(json.dumps(internal))
+    apply_snapshot_to_board(cfg, plain)
+    assert cfg.targets["strategy-analyst"].app_data_dir == ""
+    assert cfg.target_app_data_dir == {}
+    assert resolve_strategy_agy_target(cfg).app_data_dir == "antigravity-cli"
+    assert "app_data_dir" not in snapshot_from_board(cfg)["targets"]["strategy-analyst"]
+
+
 def test_service_json_rotation_keeps_established_session_and_original_handle(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

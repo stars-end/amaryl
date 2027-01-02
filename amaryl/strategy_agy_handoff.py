@@ -30,12 +30,19 @@ from .agy_acp import (
     agy_chair_map_path,
 )
 from .backend import stamp_now
-from .config import AgyAccountConfig, BoardConfig
+from .config import (
+    AGY_DEFAULT_APP_DATA_DIR,
+    AgyAccountConfig,
+    BoardConfig,
+    resolve_strategy_agy_target,
+    validate_agy_app_data_dir,
+    validate_agy_ssh_host,
+)
 
 HANDOFF_KEY_PREFIX = "agh1_"
 HANDOFF_REGISTRY_VERSION = 1
 STRATEGY_ACCOUNT_ID = "strategy"
-STRATEGY_APP_DATA_DIR = "antigravity-cli"
+STRATEGY_APP_DATA_DIR = AGY_DEFAULT_APP_DATA_DIR
 DESTINATION_HARNESS = "agy-acp"
 DESTINATION_SCOPE = "isolated-strategy"
 IMPORTED_DESTINATION_LABEL = "Imported"
@@ -92,10 +99,17 @@ class StrategyScopePaths:
         return self
 
 
-def strategy_scope_paths(root: str | Path) -> StrategyScopePaths:
+def strategy_scope_paths(
+    root: str | Path,
+    app_data_dir_name: str = STRATEGY_APP_DATA_DIR,
+) -> StrategyScopePaths:
     base = Path(root).expanduser().resolve()
     state_dir = base / "state"
     home_dir = base / "home"
+    clean_app_data_dir = validate_agy_app_data_dir(
+        app_data_dir_name or STRATEGY_APP_DATA_DIR,
+        label="app_data_dir",
+    )
     return StrategyScopePaths(
         root=base,
         config_dir=base / "config",
@@ -103,7 +117,7 @@ def strategy_scope_paths(root: str | Path) -> StrategyScopePaths:
         home_dir=home_dir,
         run_dir=base / "run",
         workspace_dir=base / "workspace",
-        app_data_dir_name=STRATEGY_APP_DATA_DIR,
+        app_data_dir_name=clean_app_data_dir,
         sessions_file=state_dir / "agy-sessions.json",
         queue_db=state_dir / "acp-queue.sqlite",
         telemetry_file=state_dir / "agy-turn-telemetry.jsonl",
@@ -189,16 +203,35 @@ def isolated_strategy_config(
     cfg: BoardConfig,
     *,
     scope_root: str | Path | None = None,
+    ssh_host: str | None = None,
+    app_data_dir: str | None = None,
 ) -> BoardConfig:
     """Clone ``cfg`` into an isolated Strategy ACP scope.
 
     Validates every collision with Execution paths, accounts, roster and workspaces
     before creating any directory, and forces embedded mode with sandbox on,
     skip-permissions off, no settings file, no roster and a single private account
-    whose app-data-dir lives under the isolated home directory.
+    whose app-data-dir lives under the isolated home directory (or is used by the
+    remote Antigravity CLI/ACP host when ``ssh_host`` is configured).
     """
+    resolved_target = resolve_strategy_agy_target(cfg)
+    if ssh_host is None:
+        effective_ssh_host = resolved_target.ssh_host
+    else:
+        effective_ssh_host = (
+            validate_agy_ssh_host(ssh_host, label="ssh_host")
+            if str(ssh_host or "").strip()
+            else ""
+        )
+    if app_data_dir is None:
+        effective_app_data_dir = resolved_target.app_data_dir or STRATEGY_APP_DATA_DIR
+    else:
+        effective_app_data_dir = validate_agy_app_data_dir(
+            str(app_data_dir or STRATEGY_APP_DATA_DIR),
+            label="app_data_dir",
+        )
     root = Path(scope_root).expanduser() if scope_root is not None else (cfg.state_dir / "strategy-agy")
-    paths = strategy_scope_paths(root)
+    paths = strategy_scope_paths(root, app_data_dir_name=effective_app_data_dir)
     _validate_strategy_scope_collisions(cfg, paths)
     paths.ensure()
     accounts = {
@@ -210,6 +243,9 @@ def isolated_strategy_config(
     }
     return replace(
         cfg,
+        strategy_agy_ssh_host=effective_ssh_host,
+        strategy_agy_app_data_dir=paths.app_data_dir_name,
+        strategy_agy_transport_override=True,
         demo=False,
         state_dir=paths.state_dir,
         credential_file=paths.config_dir / "board-token",
@@ -456,20 +492,53 @@ class StrategyAgyHandoff:
         *,
         scope_root: str | Path | None = None,
         command: list[str] | None = None,
+        ssh_host: str | None = None,
+        app_data_dir: str | None = None,
     ) -> None:
+        resolved_target = resolve_strategy_agy_target(cfg)
+        if ssh_host is None:
+            effective_ssh_host = resolved_target.ssh_host
+        else:
+            effective_ssh_host = (
+                validate_agy_ssh_host(ssh_host, label="ssh_host")
+                if str(ssh_host or "").strip()
+                else ""
+            )
+        if app_data_dir is None:
+            effective_app_data_dir = resolved_target.app_data_dir or STRATEGY_APP_DATA_DIR
+        else:
+            effective_app_data_dir = validate_agy_app_data_dir(
+                str(app_data_dir or STRATEGY_APP_DATA_DIR),
+                label="app_data_dir",
+            )
         root = scope_root if scope_root is not None else (cfg.state_dir / "strategy-agy")
-        self.scope = strategy_scope_paths(root)
+        self.scope = strategy_scope_paths(root, app_data_dir_name=effective_app_data_dir)
         # Validate all collisions before creating any scope directory.
-        self.cfg = isolated_strategy_config(cfg, scope_root=self.scope.root)
+        self.cfg = isolated_strategy_config(
+            cfg,
+            scope_root=self.scope.root,
+            ssh_host=effective_ssh_host,
+            app_data_dir=effective_app_data_dir,
+        )
         self.manager = AgyAcpManager(
             self.cfg,
             command=command,
             enable_control_socket=False,
             strategy_scope=True,
             strategy_home=self.scope.home_dir,
+            ssh_host=effective_ssh_host,
+            app_data_dir=effective_app_data_dir,
         )
         self.store = StrategyHandoffStore(self.scope.handoff_registry_file)
         self._snapshot_locks: dict[tuple[int, str], asyncio.Lock] = {}
+
+    @property
+    def ssh_host(self) -> str:
+        return self.manager.ssh_host
+
+    @property
+    def app_data_dir(self) -> str:
+        return self.manager.app_data_dir
 
     async def start(self) -> None:
         await self.manager.start()

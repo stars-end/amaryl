@@ -446,3 +446,16 @@ max_parallel = 2
 # [targets.strategy-analyst]
 # kind = "strategy"
 # service_json = "~/.local/state/opencode/service.json"
+#
+# Strategy Antigravity (agy CLI/ACP) targets can run the official `agy acp` server
+# on an Antigravity host over non-interactive SSH (`ssh -T -o BatchMode=yes ...`).
+# Amaryl keeps Strategy state, queue and telemetry isolated on the Amaryl host;
+# the remote agy uses its own CLI profile on that host.
+# Never set app_data_dir = "antigravity": that is the Desktop App store and
+# agy 1.5.20+ keeps Desktop App and CLI/ACP identities separate. Desktop App
+# chats are imported once from the CLI via /resume -> Other tab -> Enter, then Scan.
+#
+# [targets.strategy-agy]
+# kind = "strategy"
+# ssh_host = "antigravity-host"
+# app_data_dir = "antigravity-cli"
