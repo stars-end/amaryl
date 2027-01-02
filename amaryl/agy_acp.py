@@ -400,6 +400,29 @@ def acp_launch_env(cfg: BoardConfig) -> dict[str, str]:
     return env
 
 
+def strategy_beads_dir(cfg: BoardConfig) -> str:
+    """Shared Beads store handed to an isolated Strategy ACP process.
+
+    Strategy sessions may author their own strategy captures into the shared Beads
+    database, so BEADS_DIR is forwarded from ``[beads].beads_dir`` when configured,
+    else the ambient ``BEADS_DIR``, else the host's ``~/.beads-runtime/.beads`` when
+    that directory exists. Returns ``""`` when no store is configured or present.
+    """
+    configured = str(getattr(cfg, "beads_dir", "") or "").strip()
+    if configured:
+        return str(Path(configured).expanduser())
+    ambient = str(os.environ.get("BEADS_DIR") or "").strip()
+    if ambient:
+        return str(Path(ambient).expanduser())
+    try:
+        host_default = Path.home() / ".beads-runtime" / ".beads"
+        if host_default.is_dir():
+            return str(host_default.resolve())
+    except (OSError, RuntimeError):
+        return ""
+    return ""
+
+
 class SessionBusyError(RuntimeError):
     """Raised when an automated prompt targets a session with an active turn and steer=False."""
 
@@ -1355,6 +1378,8 @@ class AgyAcpManager:
         # Isolated strategy scope: build an allowlisted environment instead of inheriting
         # the host/execution environment, so no execution authority, credentials, gh shim,
         # chair map or account configuration can leak into the strategy ACP process.
+        # BEADS_DIR is the one shared-store location forwarded below so Strategy capture
+        # tools can write their own captures into the shared Beads database.
         env: dict[str, str] = {}
         for key in STRATEGY_ACP_ENV_ALLOWLIST:
             value = os.environ.get(key)
@@ -1389,6 +1414,9 @@ class AgyAcpManager:
         env["XDG_STATE_HOME"] = str(home / ".local" / "state")
         env["XDG_CACHE_HOME"] = str(home / ".cache")
         env[AMARYL_STRATEGY_ACP_ENV] = "1"
+        beads_dir = strategy_beads_dir(self.cfg)
+        if beads_dir:
+            env["BEADS_DIR"] = beads_dir
         return env
 
     def _save_persisted(self) -> None:

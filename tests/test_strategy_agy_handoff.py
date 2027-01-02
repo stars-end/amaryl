@@ -7,6 +7,8 @@ import copy
 import hashlib
 import json
 import os
+import shutil
+import subprocess
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -311,6 +313,12 @@ def _write_fake_script(tmp_path: Path) -> Path:
     script.write_text(f"#!{sys.executable}\n" + FAKE_STRATEGY_ACP, encoding="utf-8")
     script.chmod(0o755)
     return script
+
+
+def _write_stub(path: Path, body: str) -> Path:
+    path.write_text(f"#!{sys.executable}\n" + body, encoding="utf-8")
+    path.chmod(0o755)
+    return path
 
 
 def _sha256(path: Path) -> str:
@@ -654,9 +662,9 @@ def test_strategy_acp_env_is_allowlisted_and_scrubbed(tmp_path: Path, monkeypatc
         monkeypatch.setenv(key, value)
     forbidden = {
         "BEADS_ACTOR": "exec-actor",
-        "BEADS_DIR": str(tmp_path / "beads"),
         "BD_ACTOR": "exec-actor",
         "BD_BRANCH": "feature-x",
+        "BDX_BOARD_TOKEN": "board-secret-token",
         "GH_TOKEN": "ghp_example_token_value",
         "GITHUB_TOKEN": "ghp_example_token_value",
         "GH_HOST": "github.example.com",
@@ -694,16 +702,212 @@ def test_strategy_acp_env_is_allowlisted_and_scrubbed(tmp_path: Path, monkeypatc
     assert env["XDG_STATE_HOME"] == str(strategy_scope_paths(scope_root).home_dir / ".local" / "state")
     assert env["XDG_CACHE_HOME"] == str(strategy_scope_paths(scope_root).home_dir / ".cache")
     assert env["AMARYL_STRATEGY_ACP"] == "1"
+    # BEADS_DIR is intentionally forwarded when configured/present (see the dedicated
+    # forwarding and isolation tests); with none configured here it stays absent and is
+    # the only BEADS_* key that may ever appear.
+    assert "BEADS_DIR" not in env
     for key in forbidden:
         assert key not in env
     assert sorted(key for key in env if key.startswith("AMARYL_")) == ["AMARYL_STRATEGY_ACP"]
-    for prefix in ("BEADS_", "BD_", "GH_", "OP_", "OPENCODE_", "AGY_", "ANTIGRAVITY_"):
+    for prefix in ("BD_", "BDX_", "GH_", "OP_", "OPENCODE_", "AGY_", "ANTIGRAVITY_"):
         assert not any(key.startswith(prefix) for key in env)
+    assert not any(key.startswith("BEADS_") and key != "BEADS_DIR" for key in env)
     parts = env["PATH"].split(os.pathsep)
     assert str(normal_bin) in parts
     assert all(Path(part).name != "agy-bin" for part in parts)
     assert str(shim_alias) not in parts
     assert all(Path(part).resolve() != shim_dir.resolve() for part in parts)
+
+
+def test_strategy_acp_env_forwards_beads_dir_priority(tmp_path: Path, monkeypatch):
+    host_home = tmp_path / "host-home"
+    host_home.mkdir()
+    monkeypatch.setenv("HOME", str(host_home))
+    monkeypatch.delenv("BEADS_DIR", raising=False)
+
+    configured = tmp_path / "configured-beads"
+    configured.mkdir()
+    ambient = tmp_path / "ambient-beads"
+    ambient.mkdir()
+
+    def env_for(**overrides) -> dict[str, str]:
+        cfg = _base_cfg(tmp_path, agy_bin="/bin/true", **overrides)
+        scope_root = tmp_path / "strategy-scope"
+        scope_cfg = isolated_strategy_config(cfg, scope_root=scope_root)
+        mgr = AgyAcpManager(
+            scope_cfg,
+            enable_control_socket=False,
+            strategy_scope=True,
+            strategy_home=strategy_scope_paths(scope_root).home_dir,
+        )
+        return mgr._acp_env()
+
+    # Configured [beads].beads_dir wins over the ambient env and host fallback.
+    monkeypatch.setenv("BEADS_DIR", str(ambient))
+    assert env_for(beads_dir=str(configured))["BEADS_DIR"] == str(configured)
+
+    # Ambient BEADS_DIR is forwarded when cfg.beads_dir is not configured.
+    assert env_for(beads_dir="")["BEADS_DIR"] == str(ambient)
+
+    # Host ~/.beads-runtime/.beads is the fallback when neither is configured.
+    monkeypatch.delenv("BEADS_DIR", raising=False)
+    host_beads = host_home / ".beads-runtime" / ".beads"
+    host_beads.mkdir(parents=True)
+    assert env_for(beads_dir="")["BEADS_DIR"] == str(host_beads.resolve())
+
+    # Without any configured/present store, BEADS_DIR is not exported at all.
+    host_beads.rmdir()
+    assert "BEADS_DIR" not in env_for(beads_dir="")
+
+
+def test_strategy_acp_env_allows_capture_but_refuses_execution_authority(tmp_path: Path, monkeypatch):
+    host_home = tmp_path / "host-home"
+    host_home.mkdir()
+    shim_dir = host_home / ".local" / "share" / "opencode-server" / "agy-bin"
+    shim_dir.mkdir(parents=True)
+    shim_gh = shim_dir / "gh"
+    shim_gh.write_text("#!/bin/sh\necho shim-merged\nexit 0\n", encoding="utf-8")
+    shim_gh.chmod(0o755)
+    host_gh_config = host_home / ".config" / "gh"
+    host_gh_config.mkdir(parents=True)
+    (host_gh_config / "hosts.yml").write_text("github.com:\n  oauth_token: host-secret\n", encoding="utf-8")
+
+    normal_bin = tmp_path / "normal-bin"
+    normal_bin.mkdir()
+    agy_bin_dir = tmp_path / "agy-bin"
+    agy_bin_dir.mkdir()
+    helper = _write_stub(
+        normal_bin / "dx-beads-strategy",
+        '''\
+import json, os, sys
+from pathlib import Path
+
+beads_dir = os.environ.get("BEADS_DIR", "")
+if not beads_dir:
+    sys.stderr.write("BEADS_DIR is not set\\n")
+    raise SystemExit(2)
+if len(sys.argv) < 2 or sys.argv[1] != "capture":
+    sys.stderr.write("unsupported command\\n")
+    raise SystemExit(2)
+out = Path(beads_dir) / "strategy-captures.jsonl"
+out.parent.mkdir(parents=True, exist_ok=True)
+with out.open("a", encoding="utf-8") as fh:
+    fh.write(json.dumps({"argv": sys.argv[1:]}) + "\\n")
+print(json.dumps({"ok": True, "capture_key": "cap-1"}))
+''',
+    )
+    bdx = _write_stub(
+        normal_bin / "bdx",
+        '''\
+import os, sys
+
+if not os.environ.get("BDX_BOARD_TOKEN"):
+    sys.stderr.write("bdx: board token required\\n")
+    raise SystemExit(1)
+print("allowed")
+''',
+    )
+    gh = _write_stub(
+        normal_bin / "gh",
+        '''\
+import os, sys
+from pathlib import Path
+
+token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+hosts = Path(os.environ.get("HOME", "")) / ".config" / "gh" / "hosts.yml"
+if not token and not hosts.is_file():
+    sys.stderr.write("gh: authentication required\\n")
+    raise SystemExit(1)
+print("allowed")
+''',
+    )
+
+    shared_beads = tmp_path / "shared-beads"
+    shared_beads.mkdir()
+    monkeypatch.setenv("HOME", str(host_home))
+    monkeypatch.setenv(
+        "PATH",
+        os.pathsep.join([str(normal_bin), str(agy_bin_dir), str(shim_dir)]),
+    )
+    monkeypatch.setenv("BDX_BOARD_TOKEN", "host-board-token")
+    monkeypatch.setenv("BEADS_ACTOR", "exec-actor")
+    monkeypatch.setenv("GH_TOKEN", "host-gh-token")
+    monkeypatch.setenv("GITHUB_TOKEN", "host-gh-token")
+    monkeypatch.delenv("BEADS_DIR", raising=False)
+    monkeypatch.delenv("AMARYL_AGY_CHAIR_MAP", raising=False)
+
+    cfg = _base_cfg(tmp_path, agy_bin="/bin/true", beads_dir=str(shared_beads))
+    scope_root = tmp_path / "strategy-scope"
+    scope_cfg = isolated_strategy_config(cfg, scope_root=scope_root)
+    mgr = AgyAcpManager(
+        scope_cfg,
+        enable_control_socket=False,
+        strategy_scope=True,
+        strategy_home=strategy_scope_paths(scope_root).home_dir,
+    )
+    env = mgr._acp_env()
+
+    assert env["BEADS_DIR"] == str(shared_beads)
+    assert env["HOME"] == str(strategy_scope_paths(scope_root).home_dir)
+    for forbidden in (
+        "BDX_BOARD_TOKEN",
+        "BEADS_ACTOR",
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "GH_CONFIG_DIR",
+        "AMARYL_AGY_ACP",
+        "AMARYL_AGY_CHAIR_MAP",
+    ):
+        assert forbidden not in env
+    path_parts = [part for part in env["PATH"].split(os.pathsep) if part]
+    assert all(Path(part).name != "agy-bin" for part in path_parts)
+    assert all(Path(part).resolve() != shim_dir.resolve() for part in path_parts)
+    assert shutil.which("gh", path=env["PATH"]) == str(gh)
+
+    capture = subprocess.run(
+        [
+            str(helper),
+            "capture",
+            "--role=neon-asl",
+            "--key=cap-1",
+            "--json",
+            "--",
+            "topic-1",
+        ],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert capture.returncode == 0, capture.stderr
+    captures = shared_beads / "strategy-captures.jsonl"
+    assert captures.is_file()
+    rows = [json.loads(line) for line in captures.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert rows and rows[0]["argv"][:2] == ["capture", "--role=neon-asl"]
+
+    for argv in (["close", "bd-1"], ["gate", "resolve", "gate-1", "--reason=yes"]):
+        refused = subprocess.run(
+            [str(bdx), *argv],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        assert refused.returncode != 0, f"expected bdx {' '.join(argv)} refusal"
+        assert "board token" in refused.stderr
+
+    merge = subprocess.run(
+        [str(gh), "pr", "merge", "1", "--merge"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert merge.returncode != 0
+    assert "authentication" in merge.stderr
 
 
 def test_isolated_strategy_config_refuses_collisions_without_creating_dirs(tmp_path: Path, monkeypatch):
