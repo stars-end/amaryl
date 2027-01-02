@@ -5,7 +5,9 @@ deduped push, bounded opt-in assessment and founder-only state validation.
 from __future__ import annotations
 
 import asyncio
+import json
 import subprocess
+import threading
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -29,6 +31,7 @@ from amaryl.web.strategy import (
     collect_outcome_inbox,
     derive_outcome_lifecycle,
     normalize_outcome_acceptance,
+    outcome_inbox_rows,
     parse_outcome_comment,
 )
 from amaryl.web.strategy_workspaces import (
@@ -45,24 +48,24 @@ def _iso(dt) -> str:
 def _marker_comment(
     *,
     comment_id: str = "c-out-1",
-    author: str = "agent:astra",
+    author: str = "agent:role-alpha",
     created_at: str = "2026-01-02T00:00:00Z",
     **overrides: Any,
 ) -> dict[str, Any]:
     fields: dict[str, Any] = {
         "OUTCOME_KEY": "out-1",
-        "BEAD": "bd-out1",
+        "BEAD": "fx-out-1",
         "MODE": "atdd",
-        "ACCEPTOR": "astra",
+        "ACCEPTOR": "role-alpha",
         "BUILD": "build-1",
-        "REQUESTED": "false",
-        "DELIVERED": "true",
+        "REQUESTED": "run follow-up experiment",
+        "DELIVERED": "delivered outcome summary",
         "EVIDENCE": "evidence one",
         "IMPLICATIONS": "implication one",
-        "NOTIFY_ROLE": "astra-asl",
+        "NOTIFY_ROLE": "role-alpha",
         "NOTIFY_CONSENT": "true",
         "AUTO_ASSESS": "false",
-        "ACTOR": "astra",
+        "ACTOR": "role-alpha",
         "MODEL": "model-x",
         "AT": created_at,
     }
@@ -90,7 +93,7 @@ def _ack_comment(
     state: str,
     *,
     comment_id: str = "c-ack",
-    actor: str = "astra",
+    actor: str = "role-alpha",
     at: str = "2026-01-02T01:00:00Z",
     created_at: str = "2026-01-02T01:00:00Z",
 ) -> dict[str, Any]:
@@ -115,7 +118,7 @@ def _ack_comment(
 def _demo_raw(
     *,
     comments: list[dict[str, Any]],
-    issue_id: str = "bd-out1",
+    issue_id: str = "fx-out-1",
     status: str = "closed",
 ) -> dict[str, Any]:
     now = demo_now()
@@ -188,14 +191,16 @@ def test_strategy_module_exposes_outcome_acceptance_normalization():
     normalized = normalize_outcome_acceptance(
         {
             "outcome_key": "out-1",
-            "bead": "bd-out1",
+            "bead": "fx-out-1",
             "mode": "atdd",
             "acceptance_verdict": "accepted",
             "lifecycle_state": "closed",
             "outcome_spec": {"ref": "spec-ref-1"},
-            "read_states": {"astra-asl": "reviewed"},
+            "read_states": {"role-alpha": "reviewed"},
+            "requested": "run the intermediate experiment",
+            "delivered": "delivered experiment summary",
             "auto_assess": True,
-            "notify_roles": ["astra-asl", "neon-asl"],
+            "notify_roles": ["role-alpha", "role-beta"],
         }
     )
     assert normalized is not None
@@ -203,9 +208,18 @@ def test_strategy_module_exposes_outcome_acceptance_normalization():
     assert normalized["outcome_key"] == "out-1"
     assert normalized["lifecycle_state"] == "closed"
     assert normalized["outcome_spec_ref"] == "spec-ref-1"
-    assert normalized["read_states"] == {"astra-asl": "reviewed"}
+    assert normalized["read_states"] == {"role-alpha": "reviewed"}
+    assert normalized["requested"] == "run the intermediate experiment"
+    assert normalized["delivered"] == "delivered experiment summary"
+    assert isinstance(normalized["requested"], str)
+    assert isinstance(normalized["delivered"], str)
     assert normalized["auto_assess"] is True
-    assert normalized["notify_roles"] == ["astra-asl", "neon-asl"]
+    assert normalized["notify_roles"] == ["role-alpha", "role-beta"]
+
+    defaults = normalize_outcome_acceptance({"outcome_key": "out-default"})
+    assert defaults is not None
+    assert defaults["requested"] == ""
+    assert defaults["delivered"] == ""
 
 
 def test_outcome_lifecycle_contract_maps_linked_bead_status():
@@ -228,7 +242,10 @@ def test_high_priority_outcomes_excludes_routine_events():
     assert classify_outcome_priority({"mode": "atdd", "red_zone": True}) == "urgent"
     assert classify_outcome_priority({"mode": "atdd"}) == "high"
     assert classify_outcome_priority({"mode": "add"}) == "high"
-    assert classify_outcome_priority({"mode": "intermediate_experiment", "requested": True}) == "high"
+    assert classify_outcome_priority(
+        {"mode": "intermediate_experiment", "requested": "requested experiment summary"}
+    ) == "high"
+    assert classify_outcome_priority({"mode": "atdd", "red_zone": "revoked"}) == "high"
     assert classify_outcome_priority({"mode": "routine_pr"}) is None
     assert classify_outcome_priority({"mode": "worker_completion"}) is None
     assert classify_outcome_priority({"mode": "recoverable_failure"}) is None
@@ -239,9 +256,9 @@ def test_parse_outcome_comment_and_producer_ack_marker():
     parsed = parse_outcome_comment(
         _marker_comment(
             OUTCOME_KEY="out-9",
-            BEAD="bd-out9",
+            BEAD="fx-out-9",
             MODE="red_zone_gate",
-            NOTIFY_ROLE=["astra-asl", "neon-asl"],
+            NOTIFY_ROLE=["role-alpha", "role-beta"],
             EVIDENCE=["ev-1", "ev-2"],
             OUTCOME_SPEC_REF="spec-9",
         )
@@ -249,28 +266,32 @@ def test_parse_outcome_comment_and_producer_ack_marker():
     assert parsed is not None
     assert parsed["kind"] == "accepted"
     assert parsed["outcome_key"] == "out-9"
-    assert parsed["bead"] == "bd-out9"
-    assert parsed["notify_roles"] == ["astra-asl", "neon-asl"]
+    assert parsed["bead"] == "fx-out-9"
+    assert parsed["notify_roles"] == ["role-alpha", "role-beta"]
     assert parsed["evidence"] == ["ev-1", "ev-2"]
     assert parsed["outcome_spec_ref"] == "spec-9"
-    assert parsed["actor"] == "astra"
+    assert parsed["requested"] == "run follow-up experiment"
+    assert parsed["delivered"] == "delivered outcome summary"
+    assert isinstance(parsed["requested"], str)
+    assert isinstance(parsed["delivered"], str)
+    assert parsed["actor"] == "role-alpha"
     assert parsed["model"] == "model-x"
 
     ack = parse_outcome_comment(
         _ack_comment(
             "out-9",
-            "astra-asl",
+            "role-alpha",
             "reviewed",
-            actor="astra",
+            actor="role-alpha",
             at="2026-01-02T01:00:00Z",
         )
     )
     assert ack == {
         "kind": "ack",
         "outcome_key": "out-9",
-        "reader": "astra-asl",
+        "reader": "role-alpha",
         "state": "reviewed",
-        "actor": "astra",
+        "actor": "role-alpha",
         "at": "2026-01-02T01:00:00Z",
     }
     assert parse_outcome_comment({"text": "plain discussion comment"}) is None
@@ -282,29 +303,29 @@ def test_collect_accepted_outcomes_merges_projection_acks_and_founder_state():
             "accepted_outcomes": [
                 {
                     "outcome_key": "out-projected",
-                    "bead": "bd-proj",
+                    "bead": "fx-proj",
                     "mode": "atdd",
                     "outcome_spec": {"ref": "spec-projected"},
-                    "read_states": {"neon-asl": "unread"},
+                    "read_states": {"role-beta": "unread"},
                 },
                 {
                     "outcome_key": "out-gone",
-                    "bead": "bd-gone",
+                    "bead": "fx-gone",
                     "mode": "add",
                     "bead_missing": True,
                 },
                 {
                     "outcome_key": "out-routine",
-                    "bead": "bd-proj",
+                    "bead": "fx-proj",
                     "mode": "routine_pr",
                 },
             ]
         },
         {
-            "bd-topic": [
+            "fx-topic-1": [
                 _ack_comment(
                     "out-projected",
-                    "astra-asl",
+                    "role-alpha",
                     "reviewed",
                     comment_id="c-a1",
                     created_at="2026-01-02T01:00:00Z",
@@ -312,7 +333,7 @@ def test_collect_accepted_outcomes_merges_projection_acks_and_founder_state():
                 ),
                 _ack_comment(
                     "out-projected",
-                    "astra-asl",
+                    "role-alpha",
                     "review_later",
                     comment_id="c-a2",
                     created_at="2026-01-02T02:00:00Z",
@@ -320,7 +341,7 @@ def test_collect_accepted_outcomes_merges_projection_acks_and_founder_state():
                 ),
                 _ack_comment(
                     "out-projected",
-                    "neon-asl",
+                    "role-beta",
                     "reviewed",
                     comment_id="c-n1",
                     created_at="2026-01-02T01:30:00Z",
@@ -329,8 +350,8 @@ def test_collect_accepted_outcomes_merges_projection_acks_and_founder_state():
             ]
         },
         read_states={"out-projected": {"founder": "review_later"}},
-        bead_statuses={"bd-proj": "closed", "bd-gone": "closed"},
-        bead_missing={"bd-gone"},
+        bead_statuses={"fx-proj": "closed", "fx-gone": "closed"},
+        bead_missing={"fx-gone"},
     )
     by_key = {row["outcome_key"]: row for row in outcomes}
     projected = by_key["out-projected"]
@@ -340,12 +361,12 @@ def test_collect_accepted_outcomes_merges_projection_acks_and_founder_state():
     assert projected["outcome_spec_ref"] == "spec-projected"
     assert projected["priority"] == "high"
     assert projected["read_states"] == {
-        "astra-asl": "review_later",
-        "neon-asl": "reviewed",
+        "role-alpha": "review_later",
+        "role-beta": "reviewed",
         "founder": "review_later",
     }
-    assert projected["review_later_by"] == ["astra-asl", "founder"]
-    assert projected["reviewed_by"] == ["neon-asl"]
+    assert projected["review_later_by"] == ["founder", "role-alpha"]
+    assert projected["reviewed_by"] == ["role-beta"]
     assert "strategy_review_needed" not in projected
     assert "acceptance_verdict" not in projected
     gone = by_key["out-gone"]
@@ -360,20 +381,20 @@ def test_board_high_priority_outcomes_heals_from_beads_and_excludes_routine(
 ) -> None:
     cfg = _demo_cfg(tmp_path)
     comments = [
-        _marker_comment(comment_id="c-atdd", OUTCOME_KEY="out-atdd", BEAD="bd-out1", MODE="atdd"),
-        _marker_comment(comment_id="c-add", OUTCOME_KEY="out-add", BEAD="bd-out1", MODE="add"),
-        _marker_comment(comment_id="c-pr", OUTCOME_KEY="out-pr", BEAD="bd-out1", MODE="routine_pr"),
+        _marker_comment(comment_id="c-atdd", OUTCOME_KEY="out-atdd", BEAD="fx-out-1", MODE="atdd"),
+        _marker_comment(comment_id="c-add", OUTCOME_KEY="out-add", BEAD="fx-out-1", MODE="add"),
+        _marker_comment(comment_id="c-pr", OUTCOME_KEY="out-pr", BEAD="fx-out-1", MODE="routine_pr"),
         _marker_comment(
-            comment_id="c-worker", OUTCOME_KEY="out-worker", BEAD="bd-out1", MODE="worker_completion"
+            comment_id="c-worker", OUTCOME_KEY="out-worker", BEAD="fx-out-1", MODE="worker_completion"
         ),
         _marker_comment(
-            comment_id="c-fail", OUTCOME_KEY="out-fail", BEAD="bd-out1", MODE="recoverable_failure"
+            comment_id="c-fail", OUTCOME_KEY="out-fail", BEAD="fx-out-1", MODE="recoverable_failure"
         ),
         _marker_comment(
-            comment_id="c-urgent", OUTCOME_KEY="out-urgent", BEAD="bd-out1", MODE="red_zone_gate"
+            comment_id="c-urgent", OUTCOME_KEY="out-urgent", BEAD="fx-out-1", MODE="red_zone_gate"
         ),
         _marker_comment(
-            comment_id="c-missing", OUTCOME_KEY="out-missing", BEAD="bd-missing", MODE="atdd"
+            comment_id="c-missing", OUTCOME_KEY="out-missing", BEAD="fx-missing", MODE="atdd"
         ),
     ]
     monkeypatch.setattr(backend, "load_demo_raw", lambda now=None: _demo_raw(comments=comments))
@@ -400,7 +421,7 @@ def test_read_paths_do_not_spawn_strategy_helper_subprocesses(
 ) -> None:
     cfg = _demo_cfg(tmp_path)
     cfg.strategy_helper_cmd = "/nonexistent/dx-beads-strategy"
-    comments = [_marker_comment(OUTCOME_KEY="out-1", BEAD="bd-out1", MODE="atdd")]
+    comments = [_marker_comment(OUTCOME_KEY="out-1", BEAD="fx-out-1", MODE="atdd")]
     monkeypatch.setattr(backend, "load_demo_raw", lambda now=None: _demo_raw(comments=comments))
 
     def boom(*args: Any, **kwargs: Any) -> Any:
@@ -427,14 +448,14 @@ def test_overview_and_workspaces_expose_outcomes_with_independent_read_states(
 
     cfg = _demo_cfg(tmp_path)
     comments = [
-        _marker_comment(OUTCOME_KEY="out-1", BEAD="bd-out1", MODE="atdd"),
-        _ack_comment("out-1", "astra-asl", "reviewed", comment_id="c-ack-astra"),
+        _marker_comment(OUTCOME_KEY="out-1", BEAD="fx-out-1", MODE="atdd"),
+        _ack_comment("out-1", "role-alpha", "reviewed", comment_id="c-ack-alpha"),
         _ack_comment(
             "out-1",
-            "neon-asl",
+            "role-beta",
             "review_later",
-            comment_id="c-ack-neon",
-            actor="neon",
+            comment_id="c-ack-beta",
+            actor="role-beta",
         ),
     ]
     monkeypatch.setattr(backend, "load_demo_raw", lambda now=None: _demo_raw(comments=comments))
@@ -444,56 +465,56 @@ def test_overview_and_workspaces_expose_outcomes_with_independent_read_states(
     outcomes = {row["outcome_key"]: row for row in overview["accepted_outcomes"]}
     assert "out-1" in outcomes
     assert outcomes["out-1"]["read_states"] == {
-        "astra-asl": "reviewed",
-        "neon-asl": "review_later",
+        "role-alpha": "reviewed",
+        "role-beta": "review_later",
     }
-    assert outcomes["out-1"]["reviewed_by"] == ["astra-asl"]
-    assert outcomes["out-1"]["review_later_by"] == ["neon-asl"]
+    assert outcomes["out-1"]["reviewed_by"] == ["role-alpha"]
+    assert outcomes["out-1"]["review_later_by"] == ["role-beta"]
     assert outcomes["out-1"]["lifecycle_state"] == "closed"
 
     service = StrategyWorkspaceService(cfg=cfg, state_dir=tmp_path / "svc")
     snap = service.snapshot()
     assert snap["accepted_outcomes"][0]["outcome_key"] == "out-1"
 
-    # Founder state persists independently of Astra/Neon Beads comment states.
-    updated = service.set_outcome_state("bd-out1", "review_later", outcome_key="out-1")
+    # Founder state persists independently of other readers' Beads comment states.
+    updated = service.set_outcome_state("fx-out-1", "review_later", outcome_key="out-1")
     assert updated["read_states"]["founder"] == "review_later"
     row = updated["accepted_outcomes"][0]
-    assert row["read_states"]["astra-asl"] == "reviewed"
-    assert row["read_states"]["neon-asl"] == "review_later"
+    assert row["read_states"]["role-alpha"] == "reviewed"
+    assert row["read_states"]["role-beta"] == "review_later"
     assert row["read_states"]["founder"] == "review_later"
-    assert row["review_later_by"] == ["founder", "neon-asl"]
+    assert row["review_later_by"] == ["founder", "role-beta"]
 
     # Restart: founder state persists from the state file.
     restarted = StrategyWorkspaceService(cfg=cfg, state_dir=tmp_path / "svc")
     snap2 = restarted.snapshot()
     row2 = snap2["accepted_outcomes"][0]
     assert row2["read_states"]["founder"] == "review_later"
-    assert row2["read_states"]["astra-asl"] == "reviewed"
+    assert row2["read_states"]["role-alpha"] == "reviewed"
 
-    restarted.set_outcome_state("bd-out1", "reviewed", outcome_key="out-1")
+    restarted.set_outcome_state("fx-out-1", "reviewed", outcome_key="out-1")
     row3 = restarted.snapshot()["accepted_outcomes"][0]
     assert row3["read_states"]["founder"] == "reviewed"
-    assert row3["read_states"]["neon-asl"] == "review_later"
+    assert row3["read_states"]["role-beta"] == "review_later"
 
 
 def test_founder_only_state_validation_rejects_unknown_and_invalid(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     cfg = _demo_cfg(tmp_path, ASSESS_CONFIG)
-    comments = [_marker_comment(OUTCOME_KEY="out-1", BEAD="bd-out1", MODE="atdd")]
+    comments = [_marker_comment(OUTCOME_KEY="out-1", BEAD="fx-out-1", MODE="atdd")]
     monkeypatch.setattr(backend, "load_demo_raw", lambda now=None: _demo_raw(comments=comments))
     service = StrategyWorkspaceService(cfg=cfg, state_dir=tmp_path / "svc")
 
     with pytest.raises(StrategyWorkspaceNotFound):
         service.set_outcome_state("bd-unknown", "reviewed")
     with pytest.raises(StrategyWorkspaceError):
-        service.set_outcome_state("bd-out1", "bogus")
+        service.set_outcome_state("fx-out-1", "bogus")
 
-    updated = service.set_outcome_state("bd-out1", "reviewed", outcome_key="out-1")
+    updated = service.set_outcome_state("fx-out-1", "reviewed", outcome_key="out-1")
     assert updated["reader"] == "founder"
     assert updated["read_states"]["founder"] == "reviewed"
-    assert "astra-asl" not in updated["read_states"]
+    assert "role-alpha" not in updated["read_states"]
 
 
 def _outcome_row(key: str) -> dict[str, Any]:
@@ -502,7 +523,7 @@ def _outcome_row(key: str) -> dict[str, Any]:
         "key": key,
         "bead": f"bd-{key}",
         "mode": "atdd",
-        "acceptor": "astra",
+        "acceptor": "role-alpha",
         "priority": "high",
         "lifecycle_state": "closed",
         "bead_status": "closed",
@@ -627,21 +648,21 @@ kind = "strategy-overview"
 title = "Overview"
 order = 0
 
-[participants.astra-opencode]
+[participants.role-alpha-opencode]
 kind = "strategy"
-display = "Astra"
+display = "Role Alpha"
 role = "analyst"
 workspace = "asl"
 target = "opencode"
-aliases = ["astra", "astra-asl", "opencode"]
+aliases = ["role-alpha", "role-alpha-asl", "opencode"]
 
-[participants.neon-agy]
+[participants.role-beta-agy]
 kind = "strategy"
-display = "Neon"
+display = "Role Beta"
 role = "analyst"
 workspace = "asl"
 target = "agy"
-aliases = ["neon", "neon-asl", "agy"]
+aliases = ["role-beta", "role-beta-asl", "agy"]
 """
 
 
@@ -687,10 +708,10 @@ def test_assess_dispatches_only_connected_recipients_and_auto_assess_is_opt_in(
     comments = [
         _marker_comment(
             OUTCOME_KEY="out-1",
-            BEAD="bd-out1",
+            BEAD="fx-out-1",
             MODE="atdd",
             AUTO_ASSESS="false",
-            NOTIFY_ROLE=["astra-asl", "neon-asl", "ghost-asl"],
+            NOTIFY_ROLE=["role-alpha", "role-beta", "role-ghost"],
         ),
     ]
     monkeypatch.setattr(backend, "load_demo_raw", lambda now=None: _demo_raw(comments=comments))
@@ -715,17 +736,17 @@ def test_assess_dispatches_only_connected_recipients_and_auto_assess_is_opt_in(
     service.auto_assess_outcomes(outcomes)
     assert calls == []
 
-    result = service.assess_outcome("bd-out1", principal="demo")
+    result = service.assess_outcome("fx-out-1", principal="demo")
     assert result["outcome_key"] == "out-1"
     statuses = {row["recipient"]: row for row in result["recipient_statuses"]}
-    assert statuses["astra-asl"]["status"] == "delivered"
-    assert statuses["astra-asl"]["invited"] is True
-    assert statuses["astra-asl"]["delivered"] is True
-    assert statuses["neon-asl"]["status"] == "delivered"
-    assert statuses["neon-asl"]["delivered"] is True
-    assert statuses["ghost-asl"]["status"] == "not_connected"
-    assert statuses["ghost-asl"]["invited"] is False
-    assert statuses["ghost-asl"]["delivered"] is False
+    assert statuses["role-alpha"]["status"] == "delivered"
+    assert statuses["role-alpha"]["invited"] is True
+    assert statuses["role-alpha"]["delivered"] is True
+    assert statuses["role-beta"]["status"] == "delivered"
+    assert statuses["role-beta"]["delivered"] is True
+    assert statuses["role-ghost"]["status"] == "not_connected"
+    assert statuses["role-ghost"]["invited"] is False
+    assert statuses["role-ghost"]["delivered"] is False
     assert result["invited"] == 2
     assert result["delivered"] == 2
     assert len(calls) == 2
@@ -736,14 +757,14 @@ def test_assess_dispatches_only_connected_recipients_and_auto_assess_is_opt_in(
         _marker_comment(
             comment_id="c-auto",
             OUTCOME_KEY="out-auto",
-            BEAD="bd-out1",
+            BEAD="fx-out-1",
             MODE="atdd",
             AUTO_ASSESS="true",
-            NOTIFY_ROLE=["astra-asl"],
+            NOTIFY_ROLE=["role-alpha"],
         )
     ]
     monkeypatch.setattr(backend, "load_demo_raw", lambda now=None: _demo_raw(comments=auto_comments))
-    service.auto_assess_outcomes(service._accepted_outcomes())
+    service.auto_assess_outcomes(service._accepted_outcomes(refresh=True))
     assert len(calls) == 1
     auto_state = service.outcome_store.assessment_for("out-auto")
     assert auto_state is not None
@@ -761,10 +782,10 @@ def test_auto_assess_retries_are_bounded_and_cooled_down(
     comments = [
         _marker_comment(
             OUTCOME_KEY="out-retry",
-            BEAD="bd-out1",
+            BEAD="fx-out-1",
             MODE="atdd",
             AUTO_ASSESS="true",
-            NOTIFY_ROLE=["astra-asl"],
+            NOTIFY_ROLE=["role-alpha"],
         )
     ]
     monkeypatch.setattr(backend, "load_demo_raw", lambda now=None: _demo_raw(comments=comments))
@@ -821,18 +842,18 @@ def test_outcome_http_routes_board_overview_workspaces_state_and_assess(
     comments = [
         _marker_comment(
             OUTCOME_KEY="out-1",
-            BEAD="bd-out1",
+            BEAD="fx-out-1",
             MODE="atdd",
             AUTO_ASSESS="false",
-            NOTIFY_ROLE=["astra-asl", "ghost-asl"],
+            NOTIFY_ROLE=["role-alpha", "role-ghost"],
         ),
         _marker_comment(
             comment_id="c-routine",
             OUTCOME_KEY="out-pr",
-            BEAD="bd-out1",
+            BEAD="fx-out-1",
             MODE="routine_pr",
         ),
-        _ack_comment("out-1", "astra-asl", "reviewed", comment_id="c-ack-astra"),
+        _ack_comment("out-1", "role-alpha", "reviewed", comment_id="c-ack-alpha"),
     ]
     monkeypatch.setattr(backend, "load_demo_raw", lambda now=None: _demo_raw(comments=comments))
     app = create_app(cfg, unsafe_demo_auth=True, start_poller=False)
@@ -845,7 +866,7 @@ def test_outcome_http_routes_board_overview_workspaces_state_and_assess(
     assert "out-pr" not in board_rows
     assert board_rows["out-1"]["lifecycle_state"] == "closed"
     assert board_rows["out-1"]["priority"] == "high"
-    assert board_rows["out-1"]["read_states"]["astra-asl"] == "reviewed"
+    assert board_rows["out-1"]["read_states"]["role-alpha"] == "reviewed"
 
     overview = client.get("/api/strategy/overview")
     assert overview.status_code == 200
@@ -864,9 +885,9 @@ def test_outcome_http_routes_board_overview_workspaces_state_and_assess(
     state_resp = _signed_post(
         client,
         "POST",
-        "/api/strategy/workspaces/outcomes/bd-out1/state",
+        "/api/strategy/workspaces/outcomes/fx-out-1/state",
         action="strategy_outcome_state",
-        issue_id="bd-out1",
+        issue_id="fx-out-1",
         body={"state": "review_later", "outcome_key": "out-1"},
     )
     assert state_resp.status_code == 200, state_resp.text
@@ -875,39 +896,39 @@ def test_outcome_http_routes_board_overview_workspaces_state_and_assess(
     assert state_body["reader"] == "founder"
     row = {r["outcome_key"]: r for r in state_body["accepted_outcomes"]}["out-1"]
     assert row["read_states"]["founder"] == "review_later"
-    assert row["read_states"]["astra-asl"] == "reviewed"
+    assert row["read_states"]["role-alpha"] == "reviewed"
 
     # The /ack alias is founder-only; a supplied reader cannot overwrite Beads ACKs.
     ack_resp = _signed_post(
         client,
         "POST",
-        "/api/strategy/workspaces/outcomes/bd-out1/ack",
+        "/api/strategy/workspaces/outcomes/fx-out-1/ack",
         action="strategy_outcome_ack",
-        issue_id="bd-out1",
-        body={"state": "reviewed", "outcome_key": "out-1", "reader": "astra-asl"},
+        issue_id="fx-out-1",
+        body={"state": "reviewed", "outcome_key": "out-1", "reader": "role-alpha"},
     )
     assert ack_resp.status_code == 200, ack_resp.text
     ack_body = ack_resp.json()
     assert ack_body["reader"] == "founder"
     row = {r["outcome_key"]: r for r in ack_body["accepted_outcomes"]}["out-1"]
     assert row["read_states"]["founder"] == "reviewed"
-    assert row["read_states"]["astra-asl"] == "reviewed"
+    assert row["read_states"]["role-alpha"] == "reviewed"
 
     # No connected recipients: assess is truthful and dispatches nothing.
     assess_resp = _signed_post(
         client,
         "POST",
-        "/api/strategy/workspaces/outcomes/bd-out1/assess",
+        "/api/strategy/workspaces/outcomes/fx-out-1/assess",
         action="strategy_outcome_assess",
-        issue_id="bd-out1",
+        issue_id="fx-out-1",
         body={"outcome_key": "out-1"},
     )
     assert assess_resp.status_code == 200, assess_resp.text
     assess_body = assess_resp.json()
     assert assess_body["delivered"] == 0
     assert {row["recipient"]: row["status"] for row in assess_body["recipient_statuses"]} == {
-        "astra-asl": "not_connected",
-        "ghost-asl": "not_connected",
+        "role-alpha": "not_connected",
+        "role-ghost": "not_connected",
     }
 
     # Seed a connected recipient; explicit assess delivers only to it.
@@ -923,18 +944,18 @@ def test_outcome_http_routes_board_overview_workspaces_state_and_assess(
     assess_connected = _signed_post(
         client,
         "POST",
-        "/api/strategy/workspaces/outcomes/bd-out1/assess",
+        "/api/strategy/workspaces/outcomes/fx-out-1/assess",
         action="strategy_outcome_assess",
-        issue_id="bd-out1",
+        issue_id="fx-out-1",
         body={"outcome_key": "out-1"},
     )
     assert assess_connected.status_code == 200, assess_connected.text
     connected_body = assess_connected.json()
     statuses = {row["recipient"]: row for row in connected_body["recipient_statuses"]}
-    assert statuses["astra-asl"]["status"] == "delivered"
-    assert statuses["astra-asl"]["invited"] is True
-    assert statuses["astra-asl"]["delivered"] is True
-    assert statuses["ghost-asl"]["status"] == "not_connected"
+    assert statuses["role-alpha"]["status"] == "delivered"
+    assert statuses["role-alpha"]["invited"] is True
+    assert statuses["role-alpha"]["delivered"] is True
+    assert statuses["role-ghost"]["status"] == "not_connected"
     assert connected_body["invited"] == 1
     assert connected_body["delivered"] == 1
     assert len(delivered) == 1
@@ -942,3 +963,339 @@ def test_outcome_http_routes_board_overview_workspaces_state_and_assess(
     assert assessment is not None
     assert assessment["delivered"] == 1
     assert assessment["done"] is True
+
+
+def test_outcome_flags_fail_closed_for_unrecognized_tokens():
+    from amaryl.web.strategy import _outcome_flag
+
+    for token in ("1", "true", "TRUE", "yes", "Y", "on"):
+        assert _outcome_flag(token) is True
+    for token in ("", "0", "false", "no", "off", "disabled", "revoked", "denied", "unknown"):
+        assert _outcome_flag(token) is False
+    assert _outcome_flag(None) is False
+    assert _outcome_flag([]) is False
+    assert _outcome_flag({}) is False
+    assert _outcome_flag(True) is True
+    assert _outcome_flag(False) is False
+    assert _outcome_flag(1) is True
+    assert _outcome_flag(0) is False
+    assert _outcome_flag(2) is True
+
+    for value in ("revoked", "disabled", "off", "denied", "false", "0", ""):
+        revoked = normalize_outcome_acceptance(
+            {
+                "outcome_key": "out-flags",
+                "auto_assess": value,
+                "notify_consent": value,
+                "bead_missing": value,
+                "red_zone": value,
+            }
+        )
+        assert revoked is not None
+        assert revoked["auto_assess"] is False
+        assert revoked["notify_consent"] is False
+        assert revoked["bead_missing"] is False
+        assert classify_outcome_priority({**revoked, "mode": "atdd"}) == "high"
+
+    enabled = parse_outcome_comment(
+        _marker_comment(
+            OUTCOME_KEY="out-on",
+            BEAD="fx-out-1",
+            AUTO_ASSESS="on",
+            NOTIFY_CONSENT="YES",
+        )
+    )
+    assert enabled is not None
+    assert enabled["auto_assess"] is True
+    assert enabled["notify_consent"] is True
+
+
+def test_outcome_inbox_rows_preserves_requested_and_delivered_strings():
+    outcomes = collect_accepted_outcomes(
+        {
+            "accepted_outcomes": [
+                {
+                    "outcome_key": "out-text",
+                    "bead": "fx-proj",
+                    "mode": "atdd",
+                    "requested": "  run the follow-up experiment  ",
+                }
+            ]
+        },
+        {
+            "fx-topic-1": [
+                _marker_comment(
+                    OUTCOME_KEY="out-text",
+                    BEAD="fx-proj",
+                    MODE="atdd",
+                    REQUESTED=None,
+                    DELIVERED="delivered outcome summary",
+                )
+            ]
+        },
+    )
+    row = outcome_inbox_rows(outcomes)[0]
+    assert row["requested"] == "run the follow-up experiment"
+    assert row["delivered"] == "delivered outcome summary"
+    assert isinstance(row["requested"], str)
+    assert isinstance(row["delivered"], str)
+
+
+def test_read_state_partition_keeps_each_reader_in_one_list():
+    outcomes = collect_accepted_outcomes(
+        {
+            "accepted_outcomes": [
+                {
+                    "outcome_key": "out-partition",
+                    "bead": "fx-proj",
+                    "mode": "atdd",
+                    "read_states": {
+                        "role-alpha": "unread",
+                        "role-beta": "review_later",
+                        "legacy-only": "reviewed",
+                    },
+                    "unread_by": ["role-alpha"],
+                    "review_later_by": ["role-beta", "stale-reader"],
+                    "reviewed_by": ["stale-reader"],
+                }
+            ]
+        },
+        {
+            "fx-topic-1": [
+                _ack_comment("out-partition", "role-alpha", "reviewed", comment_id="c-p1"),
+                _ack_comment(
+                    "out-partition",
+                    "role-beta",
+                    "review_later",
+                    comment_id="c-p2",
+                    created_at="2026-01-02T01:00:00Z",
+                    at="2026-01-02T01:00:00Z",
+                ),
+                _ack_comment(
+                    "out-partition",
+                    "role-beta",
+                    "unread",
+                    comment_id="c-p3",
+                    created_at="2026-01-02T02:00:00Z",
+                    at="2026-01-02T02:00:00Z",
+                ),
+            ]
+        },
+        read_states={"out-partition": {"founder": "review_later", "role-alpha": "review_later"}},
+    )
+    row = {r["outcome_key"]: r for r in outcomes}["out-partition"]
+    assert row["read_states"]["role-alpha"] == "review_later"
+    assert row["read_states"]["role-beta"] == "unread"
+    assert row["read_states"]["founder"] == "review_later"
+    assert row["read_states"]["legacy-only"] == "reviewed"
+    reviewed = set(row["reviewed_by"])
+    review_later = set(row["review_later_by"])
+    unread = set(row["unread_by"])
+    assert reviewed == {"legacy-only"}
+    assert review_later == {"founder", "role-alpha", "stale-reader"}
+    assert unread == {"role-beta"}
+    assert not (reviewed & review_later)
+    assert not (reviewed & unread)
+    assert not (review_later & unread)
+    assert sum("stale-reader" in group for group in (reviewed, review_later, unread)) == 1
+
+
+def test_snapshot_reads_cached_outcomes_without_bdx_and_never_under_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _demo_cfg(tmp_path)
+    comments = [_marker_comment(OUTCOME_KEY="out-1", BEAD="fx-out-1", MODE="atdd")]
+    monkeypatch.setattr(backend, "load_demo_raw", lambda now=None: _demo_raw(comments=comments))
+    store = OutcomeInboxStore(state_dir=cfg.state_dir)
+    poller = BoardPoller(cfg, outcome_store=store)
+    _work, board = poller._fetch_work_sync()
+    assert {row["outcome_key"] for row in board["high_priority_outcomes"]} == {"out-1"}
+    assert store.cached_outcomes() is not None
+
+    def boom(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("cached snapshot read spawned a subprocess")
+
+    monkeypatch.setattr(subprocess, "run", boom)
+    monkeypatch.setattr(backend, "load_strategy_outcome_inputs", boom)
+
+    service = StrategyWorkspaceService(
+        cfg=cfg, state_dir=tmp_path / "svc", outcome_store=store
+    )
+    snap = service.snapshot()
+    assert {row["outcome_key"] for row in snap["accepted_outcomes"]} == {"out-1"}
+    with service._lock:
+        public = service._public_snapshot(service._load_locked())
+    assert {row["outcome_key"] for row in public["accepted_outcomes"]} == {"out-1"}
+
+
+def test_snapshot_empty_cache_refreshes_outside_service_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _demo_cfg(tmp_path)
+    comments = [_marker_comment(OUTCOME_KEY="out-1", BEAD="fx-out-1", MODE="atdd")]
+    monkeypatch.setattr(backend, "load_demo_raw", lambda now=None: _demo_raw(comments=comments))
+    service = StrategyWorkspaceService(cfg=cfg, state_dir=tmp_path / "svc")
+    lock_states: list[bool] = []
+    original = service._load_accepted_outcomes_from_beads
+
+    def guarded() -> list[dict[str, Any]]:
+        lock_states.append(service._lock._is_owned())
+        return original()
+
+    monkeypatch.setattr(service, "_load_accepted_outcomes_from_beads", guarded)
+    snap = service.snapshot()
+    assert lock_states == [False]
+    assert {row["outcome_key"] for row in snap["accepted_outcomes"]} == {"out-1"}
+
+
+def test_build_overview_offloads_blocking_outcome_reads_from_event_loop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from amaryl.web import strategy as strategy_module
+
+    cfg = _demo_cfg(tmp_path)
+    main_thread = threading.get_ident()
+    seen_threads: list[int] = []
+
+    def fake_collect(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        seen_threads.append(threading.get_ident())
+        return []
+
+    monkeypatch.setattr(strategy_module, "collect_outcome_inbox", fake_collect)
+
+    cfg.strategy_helper_cmd = ""
+    overview = asyncio.run(strategy_module.build_overview(cfg))
+    assert overview["available"] is False
+    assert seen_threads and seen_threads[-1] != main_thread
+
+    cfg.strategy_helper_cmd = "/nonexistent/dx-beads-strategy"
+
+    async def failing_helper(*args: Any, **kwargs: Any) -> Any:
+        raise strategy_module.HelperFailure("helper_failed")
+
+    monkeypatch.setattr(strategy_module, "_run_helper", failing_helper)
+    seen_threads.clear()
+    overview_failed = asyncio.run(strategy_module.build_overview(cfg))
+    assert overview_failed["available"] is False
+    assert seen_threads and seen_threads[-1] != main_thread
+
+    async def empty_helper(*args: Any, **kwargs: Any) -> Any:
+        return {"homes": [], "participants": []}
+
+    monkeypatch.setattr(strategy_module, "_run_helper", empty_helper)
+    seen_threads.clear()
+    overview_ok = asyncio.run(strategy_module.build_overview(cfg))
+    assert overview_ok["available"] is True
+    assert seen_threads and seen_threads[-1] != main_thread
+
+
+def test_empty_first_poll_seeds_push_state_then_first_outcome_pushes_once(
+    tmp_path: Path,
+) -> None:
+    cfg = _demo_cfg(tmp_path)
+    cfg.push_edge_url = "https://edge.example"
+    cfg.needs_you_push_enabled = True
+    store_path = cfg.state_dir / "strategy-outcome-inbox.json"
+    store = OutcomeInboxStore(path=store_path)
+    bridge = _FakePushBridge()
+    poller = BoardPoller(cfg, push_bridge=bridge, outcome_store=store)
+
+    async def scenario() -> None:
+        poller.dispatch_outcome_pushes([])
+        await asyncio.sleep(0.05)
+        assert bridge.sent == []
+        assert store.push_seeded is True
+        assert json.loads(store_path.read_text(encoding="utf-8"))["push_seeded"] is True
+
+        poller.dispatch_outcome_pushes([_outcome_row("out-1")])
+        await asyncio.sleep(0.05)
+        assert len(bridge.sent) == 1
+        assert "out-1" in bridge.sent[0]["tag"]
+
+        poller.dispatch_outcome_pushes([_outcome_row("out-1")])
+        await asyncio.sleep(0.05)
+        assert len(bridge.sent) == 1
+
+    asyncio.run(scenario())
+
+
+def test_preseed_state_write_does_not_seed_pushes_and_restart_does_not_flood(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _demo_cfg(tmp_path, ASSESS_CONFIG)
+    comments = [_marker_comment(OUTCOME_KEY="out-1", BEAD="fx-out-1", MODE="atdd")]
+    monkeypatch.setattr(backend, "load_demo_raw", lambda now=None: _demo_raw(comments=comments))
+    store_path = cfg.state_dir / "strategy-outcome-inbox.json"
+    service = StrategyWorkspaceService(
+        cfg=cfg,
+        state_dir=tmp_path / "svc",
+        outcome_store=OutcomeInboxStore(path=store_path),
+    )
+    updated = service.set_outcome_state("fx-out-1", "reviewed", outcome_key="out-1")
+    assert updated["read_states"]["founder"] == "reviewed"
+    assert store_path.is_file()
+    raw = json.loads(store_path.read_text(encoding="utf-8"))
+    assert raw["push_seeded"] is False
+    restarted_store = OutcomeInboxStore(path=store_path)
+    assert restarted_store.push_seeded is False
+    assert restarted_store.cold_start is True
+
+    auto_store = OutcomeInboxStore(path=tmp_path / "auto-outcomes.json")
+    auto_store.record_auto_assess_attempt("out-auto", {"invited": 0, "delivered": 0})
+    assert auto_store.push_seeded is False
+
+    cfg.push_edge_url = "https://edge.example"
+    cfg.needs_you_push_enabled = True
+    bridge = _FakePushBridge()
+    poller = BoardPoller(cfg, push_bridge=bridge, outcome_store=restarted_store)
+
+    async def scenario() -> None:
+        historical = [_outcome_row("out-1"), _outcome_row("out-2")]
+        poller.dispatch_outcome_pushes(historical)
+        await asyncio.sleep(0.05)
+        assert bridge.sent == []
+        assert restarted_store.push_seeded is True
+
+        poller.dispatch_outcome_pushes(historical + [_outcome_row("out-3")])
+        await asyncio.sleep(0.05)
+        assert len(bridge.sent) == 1
+        assert "out-3" in bridge.sent[0]["tag"]
+
+    asyncio.run(scenario())
+
+
+def test_legacy_push_seen_file_is_treated_as_seeded_without_reflush(
+    tmp_path: Path,
+) -> None:
+    cfg = _demo_cfg(tmp_path)
+    cfg.push_edge_url = "https://edge.example"
+    cfg.needs_you_push_enabled = True
+    store_path = cfg.state_dir / "strategy-outcome-inbox.json"
+    store_path.parent.mkdir(parents=True, exist_ok=True)
+    store_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "states": {},
+                "push_seen": {"out-1": "legacy-signature"},
+                "assessments": {},
+            }
+        ),
+        encoding="utf-8",
+    )
+    store = OutcomeInboxStore(path=store_path)
+    assert store.push_seeded is True
+    bridge = _FakePushBridge()
+    poller = BoardPoller(cfg, push_bridge=bridge, outcome_store=store)
+
+    async def scenario() -> None:
+        poller.dispatch_outcome_pushes([_outcome_row("out-1")])
+        await asyncio.sleep(0.05)
+        assert bridge.sent == []
+
+        poller.dispatch_outcome_pushes([_outcome_row("out-1"), _outcome_row("out-2")])
+        await asyncio.sleep(0.05)
+        assert len(bridge.sent) == 1
+        assert "out-2" in bridge.sent[0]["tag"]
+
+    asyncio.run(scenario())

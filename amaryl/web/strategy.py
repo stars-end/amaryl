@@ -1931,7 +1931,8 @@ def _normalize_home(
 
 async def build_overview(cfg: Any) -> dict[str, Any]:
     if not getattr(cfg, "strategy_helper_cmd", None):
-        return {**unavailable("helper_unconfigured"), "accepted_outcomes": collect_outcome_inbox(cfg, [])}
+        accepted_outcomes = await asyncio.to_thread(collect_outcome_inbox, cfg, [])
+        return {**unavailable("helper_unconfigured"), "accepted_outcomes": accepted_outcomes}
     observed = observed_at()
     try:
         list_data, voices_data = await asyncio.gather(
@@ -1939,7 +1940,8 @@ async def build_overview(cfg: Any) -> dict[str, Any]:
             _run_helper(cfg, "voices"),
         )
     except HelperFailure as exc:
-        return {**unavailable(exc.reason), "accepted_outcomes": collect_outcome_inbox(cfg, [])}
+        accepted_outcomes = await asyncio.to_thread(collect_outcome_inbox, cfg, [])
+        return {**unavailable(exc.reason), "accepted_outcomes": accepted_outcomes}
 
     homes_raw = _extract_entries(list_data, ("homes", "items", "strategy_homes", "issues", "records"), key_field="id")
     voices_raw = _extract_entries(voices_data, ("participants", "voices", "roles", "members"), key_field="role")
@@ -2057,13 +2059,14 @@ async def build_overview(cfg: Any) -> dict[str, Any]:
             )
         )
 
+    accepted_outcomes = await asyncio.to_thread(collect_outcome_inbox, cfg, outcome_payloads)
     return {
         "available": True,
         "observed_at": observed,
         "homes": homes,
         "participants": participants,
         "collaborators": collaborators,
-        "accepted_outcomes": collect_outcome_inbox(cfg, outcome_payloads),
+        "accepted_outcomes": accepted_outcomes,
     }
 
 
@@ -3923,8 +3926,8 @@ _OUTCOME_DEFAULTS: dict[str, Any] = {
     "mode": "",
     "acceptor": "",
     "build": "",
-    "requested": False,
-    "delivered": False,
+    "requested": "",
+    "delivered": "",
     "evidence": [],
     "implications": [],
     "notify_roles": [],
@@ -3945,16 +3948,19 @@ _OUTCOME_DEFAULTS: dict[str, Any] = {
 
 
 def _outcome_flag(value: Any) -> bool:
+    """Fail-closed boolean coercion for outcome marker flags.
+
+    Only an explicit boolean true, a nonzero number, or a known truthy token
+    enables a flag; every other value (including "revoked", "disabled", "off",
+    "denied", empty strings, and arbitrary objects) stays false.
+    """
     if isinstance(value, bool):
         return value
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
+    if isinstance(value, (int, float)):
         return value != 0
     if isinstance(value, str):
-        text = value.strip().lower()
-        if text in {"", "0", "false", "no", "n", "none", "null", "not_requested", "not requested"}:
-            return False
-        return True
-    return bool(value)
+        return value.strip().lower() in {"1", "true", "yes", "y", "on"}
+    return False
 
 
 def _normalize_read_state(value: Any) -> str:
@@ -4047,6 +4053,8 @@ def normalize_outcome_acceptance(raw: Any) -> dict[str, Any] | None:
         "mode": ("mode", "beads_mode", "outcome_mode"),
         "acceptor": ("acceptor", "accepted_by"),
         "build": ("build", "build_ref", "sha"),
+        "requested": ("requested", "experiment_requested"),
+        "delivered": ("delivered",),
         "actor": ("actor",),
         "model": ("model",),
         "at": ("at", "accepted_at", "timestamp", "created_at"),
@@ -4063,8 +4071,6 @@ def normalize_outcome_acceptance(raw: Any) -> dict[str, Any] | None:
             values[field] = _text(raw_value)
 
     bool_fields: dict[str, tuple[str, ...]] = {
-        "requested": ("requested", "experiment_requested"),
-        "delivered": ("delivered",),
         "notify_consent": ("notify_consent", "consent"),
         "auto_assess": ("auto_assess",),
         "bead_missing": ("bead_missing",),
@@ -4101,8 +4107,8 @@ def normalize_outcome_acceptance(raw: Any) -> dict[str, Any] | None:
         "mode": values.get("mode", ""),
         "acceptor": values.get("acceptor", ""),
         "build": values.get("build", ""),
-        "requested": bool(values.get("requested")),
-        "delivered": bool(values.get("delivered")),
+        "requested": values.get("requested", ""),
+        "delivered": values.get("delivered", ""),
         "evidence": values.get("evidence", []),
         "implications": values.get("implications", []),
         "notify_roles": values.get("notify_roles", []),
@@ -4353,6 +4359,65 @@ def classify_outcome_priority(outcome: Mapping[str, Any]) -> str | None:
     return "high"
 
 
+def _partition_outcome_readers(
+    entry: Mapping[str, Any], rs: Mapping[str, Any]
+) -> tuple[list[str], list[str], list[str]]:
+    """Strictly partition readers across reviewed/review_later/unread lists.
+
+    Final read_states entries override legacy list-only readers so a reader
+    appears in at most one list after ACK transitions or founder overrides.
+    """
+    states: dict[str, str] = {}
+    for field, state in (
+        ("unread_by", "unread"),
+        ("review_later_by", "review_later"),
+        ("reviewed_by", "reviewed"),
+    ):
+        for raw_reader in entry.get(field) or []:
+            reader = str(raw_reader).strip().lower()
+            if reader and reader not in states:
+                states[reader] = state
+    for raw_reader, raw_state in (rs or {}).items():
+        reader = str(raw_reader).strip().lower()
+        state = _normalize_read_state(raw_state)
+        if reader and state:
+            states[reader] = state
+    reviewed = sorted(reader for reader, state in states.items() if state == "reviewed")
+    review_later = sorted(reader for reader, state in states.items() if state == "review_later")
+    unread = sorted(reader for reader, state in states.items() if state == "unread")
+    return reviewed, review_later, unread
+
+
+def overlay_outcome_read_states(
+    outcomes: list[dict[str, Any]],
+    read_states: Mapping[str, Any] | None,
+) -> list[dict[str, Any]]:
+    """Apply local founder read states to cached outcomes without spawning reads."""
+    out: list[dict[str, Any]] = []
+    for outcome in outcomes or []:
+        if not isinstance(outcome, Mapping):
+            continue
+        entry = dict(outcome)
+        rs = dict(entry.get("read_states") or {})
+        override = (
+            read_states.get(str(entry.get("outcome_key") or ""))
+            if isinstance(read_states, Mapping)
+            else None
+        )
+        if isinstance(override, Mapping):
+            for reader, state in override.items():
+                norm = _normalize_read_state(state)
+                if isinstance(reader, str) and reader.strip() and norm:
+                    rs[reader.strip().lower()] = norm
+        reviewed, review_later, unread = _partition_outcome_readers(entry, rs)
+        entry["read_states"] = rs
+        entry["reviewed_by"] = reviewed
+        entry["review_later_by"] = review_later
+        entry["unread_by"] = unread
+        out.append(entry)
+    return out
+
+
 def collect_accepted_outcomes(
     payloads: Any = None,
     comments_by_id: Any = None,
@@ -4429,20 +4494,11 @@ def collect_accepted_outcomes(
                     norm_state = _normalize_read_state(state)
                     if isinstance(reader, str) and reader and norm_state:
                         rs[reader.lower()] = norm_state
-        reviewed = {str(x).lower() for x in (entry.get("reviewed_by") or [])}
-        review_later = {str(x).lower() for x in (entry.get("review_later_by") or [])}
-        unread = {str(x).lower() for x in (entry.get("unread_by") or [])}
-        for reader, state in rs.items():
-            if state == "reviewed":
-                reviewed.add(reader)
-            elif state == "review_later":
-                review_later.add(reader)
-            elif state == "unread":
-                unread.add(reader)
+        reviewed_list, review_later_list, unread_list = _partition_outcome_readers(entry, rs)
         bead = str(entry.get("bead") or "")
         if bead and isinstance(bead_statuses, Mapping) and bead in bead_statuses:
             entry["bead_status"] = _text(bead_statuses.get(bead)).lower()
-        missing_flag = bool(entry.get("bead_missing"))
+        missing_flag = _outcome_flag(entry.get("bead_missing"))
         if bead:
             if isinstance(bead_missing, Mapping):
                 missing_flag = missing_flag or bool(bead_missing.get(bead))
@@ -4454,9 +4510,9 @@ def collect_accepted_outcomes(
                 entry[field] = list(default) if isinstance(default, list) else dict(default) if isinstance(default, dict) else default
         entry["key"] = entry["outcome_key"]
         entry["read_states"] = rs
-        entry["reviewed_by"] = sorted(reviewed)
-        entry["review_later_by"] = sorted(review_later)
-        entry["unread_by"] = sorted(unread)
+        entry["reviewed_by"] = reviewed_list
+        entry["review_later_by"] = review_later_list
+        entry["unread_by"] = unread_list
         lifecycle = derive_outcome_lifecycle(entry)
         entry["lifecycle_state"] = lifecycle
         priority = classify_outcome_priority(entry)
@@ -4501,8 +4557,8 @@ def outcome_inbox_rows(outcomes: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "mode": outcome.get("mode") or "",
                 "acceptor": outcome.get("acceptor") or "",
                 "build": outcome.get("build") or "",
-                "requested": bool(outcome.get("requested")),
-                "delivered": bool(outcome.get("delivered")),
+                "requested": _text(outcome.get("requested")),
+                "delivered": _text(outcome.get("delivered")),
                 "evidence": list(outcome.get("evidence") or []),
                 "implications": list(outcome.get("implications") or []),
                 "notify_roles": list(outcome.get("notify_roles") or []),
@@ -4592,10 +4648,11 @@ class OutcomeInboxStore:
         self._lock = threading.RLock()
         self._clock = clock if callable(clock) else time.time
         self._loaded = False
-        self._cold_start = False
+        self._push_seeded = False
         self._states: dict[str, dict[str, str]] = {}
         self._push_seen: dict[str, str] = {}
         self._assessments: dict[str, dict[str, Any]] = {}
+        self._outcomes_cache: list[dict[str, Any]] | None = None
 
     @property
     def path(self) -> Path | None:
@@ -4608,7 +4665,7 @@ class OutcomeInboxStore:
         if self._path is None:
             return
         if not self._path.is_file():
-            self._cold_start = True
+            self._push_seeded = False
             return
         try:
             raw = json.loads(self._path.read_text(encoding="utf-8"))
@@ -4633,6 +4690,13 @@ class OutcomeInboxStore:
             for key, sig in list(seen.items())[-self._MAX_KEYS :]:
                 if isinstance(key, str) and isinstance(sig, str) and key:
                     self._push_seen[key] = sig
+        raw_seeded = raw.get("push_seeded")
+        if isinstance(raw_seeded, bool):
+            self._push_seeded = raw_seeded
+        else:
+            # Legacy state files predate explicit seeding: non-empty dedupe state
+            # proves outcomes were already claimed, so treat them as seeded.
+            self._push_seeded = bool(self._push_seen)
         assessments = raw.get("assessments")
         if isinstance(assessments, dict):
             for key, row in list(assessments.items())[-self._MAX_KEYS :]:
@@ -4646,6 +4710,7 @@ class OutcomeInboxStore:
             "version": 1,
             "states": self._states,
             "push_seen": self._push_seen,
+            "push_seeded": self._push_seeded,
             "assessments": self._assessments,
         }
         try:
@@ -4664,7 +4729,25 @@ class OutcomeInboxStore:
     def cold_start(self) -> bool:
         with self._lock:
             self._ensure_loaded_locked()
-            return self._cold_start
+            return not self._push_seeded
+
+    @property
+    def push_seeded(self) -> bool:
+        with self._lock:
+            self._ensure_loaded_locked()
+            return self._push_seeded
+
+    def set_cached_outcomes(self, outcomes: list[dict[str, Any]]) -> None:
+        """Cache the last full outcome projection shared with workspace reads."""
+        clean = [dict(outcome) for outcome in outcomes if isinstance(outcome, Mapping)]
+        with self._lock:
+            self._outcomes_cache = clean
+
+    def cached_outcomes(self) -> list[dict[str, Any]] | None:
+        with self._lock:
+            if self._outcomes_cache is None:
+                return None
+            return [dict(outcome) for outcome in self._outcomes_cache]
 
     def states_for(self, outcome_key: str) -> dict[str, str]:
         with self._lock:
@@ -4698,12 +4781,14 @@ class OutcomeInboxStore:
         """Claim outcomes that have never been pushed; cold start seeds silently."""
         with self._lock:
             self._ensure_loaded_locked()
-            if self._cold_start:
-                self._cold_start = False
+            if not self._push_seeded:
                 for outcome in outcomes:
                     key = str(outcome.get("outcome_key") or outcome.get("key") or "")
                     if key and key not in self._push_seen:
                         self._push_seen[key] = _outcome_push_signature(outcome)
+                if len(self._push_seen) > self._MAX_KEYS:
+                    self._push_seen = dict(list(self._push_seen.items())[-self._MAX_KEYS :])
+                self._push_seeded = True
                 self._save_locked()
                 return []
             fresh: list[dict[str, Any]] = []

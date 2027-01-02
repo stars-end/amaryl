@@ -386,6 +386,8 @@ def serialize_board_state(
         bead_statuses=bead_statuses,
     )
     high_priority_outcomes = outcome_inbox_rows(outcomes)
+    if outcome_store is not None:
+        outcome_store.set_cached_outcomes(outcomes)
 
     return {
         "focus_title": str(st.get("focus_title") or "IN PROGRESS"),
@@ -668,8 +670,6 @@ class BoardPoller:
             for outcome in outcomes
             if isinstance(outcome, dict) and outcome.get("priority") in {"urgent", "high"}
         ]
-        if not rows:
-            return
         if not self._can_dispatch_pushes(enabled=self.cfg.needs_you_push_enabled):
             return
         fresh = self.outcome_store.claim_new_outcomes(rows)

@@ -1801,7 +1801,7 @@ def create_app(
         request: Request,
         caller: CallerIdentity = Depends(require_caller),
     ) -> JSONResponse:
-        """Founder-only alias for /state; Astra/Neon reader states stay Beads-authored."""
+        """Founder-only alias for /state; other readers' states stay Beads-authored."""
         body = await _optional_json_body(request)
         try:
             safe_id = validate_bead_id(bead_id)

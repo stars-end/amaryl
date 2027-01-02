@@ -42,6 +42,7 @@ from ..backend import validate_bead_id
 from .strategy import (
     OutcomeInboxStore,
     collect_accepted_outcomes,
+    overlay_outcome_read_states,
 )
 from ..strategy_handles import (
     HANDOFF_KEY_PREFIX,
@@ -1864,6 +1865,7 @@ class StrategyWorkspaceService:
         self.state_dir = base
         self.state_path = base / "workspace.json"
         self._lock = threading.RLock()
+        self._outcome_refresh_lock = threading.Lock()
         self._inflight: set[str] = set()
         self._clock = clock or time.time
         self.registry = registry if registry is not None else StrategyHandleRegistry(
@@ -2149,16 +2151,17 @@ class StrategyWorkspaceService:
             "reason": "" if available else "strategy_workspace_unavailable",
             "no_sync_notice": NO_SYNC_NOTICE,
             "omissions": list(HANDOFF_OMISSIONS),
-            "accepted_outcomes": self._accepted_outcomes(),
+            "accepted_outcomes": self._cached_accepted_outcomes(),
         }
 
     def snapshot(self) -> dict[str, Any]:
+        self._ensure_outcomes_cached()
         with self._lock:
             return self._public_snapshot(self._load_locked())
 
     # -- accepted outcome inbox ------------------------------------------
 
-    def _accepted_outcomes(self) -> list[dict[str, Any]]:
+    def _load_accepted_outcomes_from_beads(self) -> list[dict[str, Any]]:
         comments: dict[str, Any] = {}
         bead_statuses: dict[str, str] = {}
         bead_missing: set[str] = set()
@@ -2198,8 +2201,34 @@ class StrategyWorkspaceService:
         except Exception:
             return []
 
-    def _find_outcome(self, bead_id: str, outcome_key: str = "") -> dict[str, Any] | None:
-        outcomes = self._accepted_outcomes()
+    def _refresh_accepted_outcomes(self, *, force: bool = True) -> None:
+        with self._outcome_refresh_lock:
+            if not force and self.outcome_store.cached_outcomes() is not None:
+                return
+            outcomes = self._load_accepted_outcomes_from_beads()
+            self.outcome_store.set_cached_outcomes(outcomes)
+
+    def _ensure_outcomes_cached(self) -> None:
+        if self.outcome_store.cached_outcomes() is None:
+            self._refresh_accepted_outcomes(force=False)
+
+    def _cached_accepted_outcomes(self) -> list[dict[str, Any]]:
+        cached = self.outcome_store.cached_outcomes()
+        if cached is None:
+            return []
+        return overlay_outcome_read_states(cached, self.outcome_store.all_states())
+
+    def _accepted_outcomes(self, *, refresh: bool = False) -> list[dict[str, Any]]:
+        if refresh:
+            self._refresh_accepted_outcomes(force=True)
+        else:
+            self._ensure_outcomes_cached()
+        return self._cached_accepted_outcomes()
+
+    def _find_outcome(
+        self, bead_id: str, outcome_key: str = "", *, refresh: bool = False
+    ) -> dict[str, Any] | None:
+        outcomes = self._accepted_outcomes(refresh=refresh)
         if outcome_key:
             for outcome in outcomes:
                 if str(outcome.get("outcome_key") or "") == outcome_key:
@@ -2221,7 +2250,7 @@ class StrategyWorkspaceService:
         """Persist Founder's local Inbox read state for a known accepted outcome.
 
         This is a founder-only reader (unread / reviewed / review_later). It never
-        writes Beads per-reader acknowledgements for Astra or Neon readers.
+        writes Beads per-reader acknowledgements for other readers.
         """
         bead = ""
         if str(bead_id or "").strip():
@@ -2232,7 +2261,9 @@ class StrategyWorkspaceService:
                 "Unknown outcome read state.",
                 payload={"reason": "invalid_outcome_state"},
             )
-        target = self._find_outcome(bead, outcome_key=str(outcome_key or "").strip())
+        target = self._find_outcome(
+            bead, outcome_key=str(outcome_key or "").strip(), refresh=True
+        )
         if target is None:
             raise StrategyWorkspaceNotFound("Unknown accepted outcome.")
         key = str(target.get("outcome_key") or outcome_key or bead)
@@ -2246,7 +2277,7 @@ class StrategyWorkspaceService:
             "reader": reader,
             "state": normalized,
             "read_states": readers,
-            "accepted_outcomes": self._accepted_outcomes(),
+            "accepted_outcomes": self._cached_accepted_outcomes(),
         }
 
     def _outcome_setup_any_principal(
@@ -2305,7 +2336,9 @@ class StrategyWorkspaceService:
         if isinstance(outcome, Mapping):
             target: Mapping[str, Any] | None = outcome
         else:
-            target = self._find_outcome(bead, outcome_key=str(outcome_key or "").strip())
+            target = self._find_outcome(
+                bead, outcome_key=str(outcome_key or "").strip(), refresh=True
+            )
         if target is None:
             raise StrategyWorkspaceNotFound("Unknown accepted outcome.")
         key = str(target.get("outcome_key") or outcome_key or bead)
@@ -2485,6 +2518,7 @@ class StrategyWorkspaceService:
         *,
         reservation: str = "",
     ) -> dict[str, Any]:
+        self._ensure_outcomes_cached()
         with self._lock:
             if reservation:
                 if set(self._inflight) != {reservation}:

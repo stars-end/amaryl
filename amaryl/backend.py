@@ -1825,7 +1825,7 @@ def load_strategy_outcome_inputs(cfg: BoardConfig) -> dict[str, Any]:
 
     Reads Beads directly so accepted-outcome markers surface on board/workspace
     reads even when the Strategy helper is offline. Linked work-record statuses
-    come from the loaded records plus at most one batched list read.
+    come from the loaded records plus targeted show reads for missing links.
     """
     if cfg.demo:
         raw = load_demo_raw()
@@ -1864,24 +1864,15 @@ def load_strategy_outcome_inputs(cfg: BoardConfig) -> dict[str, Any]:
         if isinstance(r, dict) and r.get("id")
     }
     linked = _outcome_linked_bead_ids(comments_by_id)
-    unresolved = [bead for bead in linked if bead not in bead_statuses]
     bead_missing: set[str] = set()
-    if unresolved:
-        result = _bd_json_result(
-            cfg,
-            ["--readonly", "list", "--flat", "--json", "--limit", "0", "--status", "all"],
-        )
-        if result.ok:
-            wanted = set(unresolved)
-            found: set[str] = set()
-            for row in result.rows:
-                if not isinstance(row, dict):
-                    continue
-                rid = str(row.get("id") or "")
-                if rid in wanted:
-                    bead_statuses[rid] = str(row.get("status") or "")
-                    found.add(rid)
-            bead_missing = wanted - found
+    for bead in linked:
+        if bead in bead_statuses:
+            continue
+        item = load_issue(cfg, bead)
+        if isinstance(item, dict) and item.get("id"):
+            bead_statuses[str(item.get("id"))] = str(item.get("status") or "")
+        else:
+            bead_missing.add(bead)
     return {
         "records": records,
         "comments_by_id": comments_by_id,
