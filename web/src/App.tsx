@@ -229,10 +229,11 @@ export function App() {
   const isPhone = useMedia('(max-width: 767px)')
   const isNarrow = useMedia('(max-width: 1023px)')
   const isCoarse = useMedia('(pointer: coarse)')
-  const isStandalone = useMedia('(display-mode: standalone)')
-  // Native named windows are a desktop pointer affordance only; phones and
-  // standalone PWAs stay in-app and never call window.open.
-  const canOpenWindows = !isNarrow && !isCoarse && !isStandalone
+  // Named windows are a desktop pointer affordance; an installed desktop PWA
+  // (standalone display-mode at desktop width with a fine pointer) is the
+  // primary consumer and keeps them. Only narrow or coarse-pointer
+  // (phone/tablet touch) stay in-app and never call window.open.
+  const canOpenWindows = !isNarrow && !isCoarse
   // Shared width breakpoints (lib/feedDock.ts / styles.css): the pinned Feed docks at wide,
   // and is docked open by default at ultra unless the user explicitly closed or unpinned it.
   const isWide = useMedia(WIDE_QUERY)
@@ -3116,8 +3117,11 @@ export function App() {
   // Amaryl only opens the directly addressable workspace URL in a new window.
   const launchWorkspaceWindow = useCallback((workspace: string) => {
     if (!canOpenWindows) return
-    openNamedWorkspaceWindow(workspace)
-  }, [canOpenWindows])
+    if (openNamedWorkspaceWindow(workspace)) return
+    showToast('Browser blocked the ' + (workspace === 'strategy' ? 'Strategy' : 'Execution') + ' window. Allow popups or switch here.', {
+      action: { label: 'Open here', onClick: () => navigate({ name: 'workspace', workspace }) },
+    })
+  }, [canOpenWindows, showToast, navigate])
   const paletteItems = useMemo<PaletteItem[]>(() => {
     const items: PaletteItem[] = needs.map((i) => ({
       id: `ask:${i.id}`,
@@ -3156,22 +3160,24 @@ export function App() {
         run: () => navigate({ name: 'workspace', workspace: ws.id }),
       })
     }
-    items.push({
-      id: 'window:execution',
-      group: 'Actions',
-      label: 'Open Execution window',
-      keywords: 'workspace multi window new tab execution',
-      icon: <Columns2 size={14} />,
-      run: () => launchWorkspaceWindow('execution'),
-    })
-    items.push({
-      id: 'window:strategy',
-      group: 'Actions',
-      label: 'Open Strategy window',
-      keywords: 'workspace multi window new tab strategy',
-      icon: <Compass size={14} />,
-      run: () => launchWorkspaceWindow('strategy'),
-    })
+    if (canOpenWindows) {
+      items.push({
+        id: 'window:execution',
+        group: 'Actions',
+        label: 'Open Execution window',
+        keywords: 'workspace multi window new tab execution',
+        icon: <Columns2 size={14} />,
+        run: () => launchWorkspaceWindow('execution'),
+      })
+      items.push({
+        id: 'window:strategy',
+        group: 'Actions',
+        label: 'Open Strategy window',
+        keywords: 'workspace multi window new tab strategy',
+        icon: <Compass size={14} />,
+        run: () => launchWorkspaceWindow('strategy'),
+      })
+    }
     items.push({
       id: 'view:fleet-usage',
       group: 'Go to',
@@ -3334,7 +3340,7 @@ export function App() {
       items.push(...pane)
     }
     return items
-  }, [needs, model, notifications.unreadAgy, navigate, openAsk, openSession, sync, restartable, opencodeDown, panes, copyId, openDiscussion, scopes?.products, board?.leads, appearance.scheme, handleAppearanceChange, openSettings, configuredWorkspaces])
+  }, [needs, model, notifications.unreadAgy, navigate, openAsk, openSession, sync, restartable, opencodeDown, panes, copyId, openDiscussion, scopes?.products, board?.leads, appearance.scheme, handleAppearanceChange, openSettings, configuredWorkspaces, canOpenWindows, launchWorkspaceWindow])
 
   // ---- render ----
   const loading = !board && !loadError
