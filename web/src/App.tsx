@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Activity, Columns2, Compass, Copy, Home, Inbox, Layers, LayoutGrid, MessagesSquare, Package, Palette as PaletteIcon, Plus, RefreshCw, RotateCcw, Settings, Share2, Sparkles, SquarePen, Terminal, Users, X } from 'lucide-react'
 import { askQuestion, BUILD_STALE_EVENT, deleteAgySession, deliverAgain, markNotNeeded, fetchAlerts, UNREACHABLE, focusSession, getAgyAccounts, getAgySessions, getBoard, getClientBuildId, getDetail, getEvals, getFleetActivity, getShippingSpeed, getHealth, getQueue, getTelemetryStatus, getScopes, getUsage, getWork, refreshProductScope, resolveAlert, sendAgyPrompt, sendOpenCodePrompt, submitAnswer, submitBeadAction, submitParkOrDefer, switchAgyAccount, triggerRefresh } from './api'
-import { useRoute, parseHash, routeHash, workspaceForRoute, workspaceRouteFor, STRATEGY_WORKSPACE, type Route, type StrategySection } from './app/route'
+import { useRoute, parseHash, routeHash, workspaceForRoute, workspaceRouteFor, isStrategyRoute, STRATEGY_WORKSPACE, type Route, type StrategySection } from './app/route'
+import { openNamedWorkspaceWindow } from './app/windows'
 import { useWorkspaceConfig } from './hooks/useWorkspaceConfig'
 import { WorkspaceConfigBanner } from './shell/WorkspaceConfigBanner'
 import { WorkspacePanels } from './views/WorkspacePanels'
@@ -227,6 +228,11 @@ export function App() {
   const [railSubmitting, setRailSubmitting] = useState(false)
   const isPhone = useMedia('(max-width: 767px)')
   const isNarrow = useMedia('(max-width: 1023px)')
+  const isCoarse = useMedia('(pointer: coarse)')
+  const isStandalone = useMedia('(display-mode: standalone)')
+  // Native named windows are a desktop pointer affordance only; phones and
+  // standalone PWAs stay in-app and never call window.open.
+  const canOpenWindows = !isNarrow && !isCoarse && !isStandalone
   // Shared width breakpoints (lib/feedDock.ts / styles.css): the pinned Feed docks at wide,
   // and is docked open by default at ultra unless the user explicitly closed or unpinned it.
   const isWide = useMedia(WIDE_QUERY)
@@ -301,7 +307,7 @@ export function App() {
   const workspaceKind = workspaceKindForRoute(workspaceSnapshot, route)
   const customWorkspace = route.name === 'workspace' && route.workspace !== 'execution' && route.workspace !== STRATEGY_WORKSPACE
   const mainCanvasRoute = route.name === 'session' || (route.name === 'workspace' && route.workspace === 'execution')
-  const strategyWindow = route.name === 'strategy' || (route.name === 'workspace' && route.workspace === STRATEGY_WORKSPACE)
+  const strategyWindow = isStrategyRoute(route)
   const activeConfiguredWorkspace = route.name === 'workspace' ? workspaceById(workspaceSnapshot, route.workspace) : null
   const routeTabRef = useRef(route.name === 'fleet' ? route.tab || 'activity' : 'activity')
   routeTabRef.current = route.name === 'fleet' ? route.tab || 'activity' : 'activity'
@@ -3109,10 +3115,9 @@ export function App() {
   // Native browser/PWA window actions: the OS owns placement (top/bottom, monitor),
   // Amaryl only opens the directly addressable workspace URL in a new window.
   const launchWorkspaceWindow = useCallback((workspace: string) => {
-    const url = new URL(window.location.href)
-    url.hash = routeHash({ name: 'workspace', workspace })
-    window.open(url.toString(), '_blank', 'noopener')
-  }, [])
+    if (!canOpenWindows) return
+    openNamedWorkspaceWindow(workspace)
+  }, [canOpenWindows])
   const paletteItems = useMemo<PaletteItem[]>(() => {
     const items: PaletteItem[] = needs.map((i) => ({
       id: `ask:${i.id}`,
@@ -3650,6 +3655,7 @@ export function App() {
         unreadTargets={notifications.unreadTargets}
         unreadAgy={notifications.unreadAgy}
         onOpenSessions={() => setSheetOpen(true)}
+        onOpenStrategyWindow={canOpenWindows ? () => launchWorkspaceWindow('strategy') : undefined}
         onToggleFeed={() => toggleFeed()}
         onNeeds={() => navigate({ name: 'needs' })}
         notificationsEnabled={notifications.browserEnabled}
@@ -3837,13 +3843,13 @@ export function App() {
         onResolveGate={onResolveReviewGate}
       />
     )
-  else if (route.name === 'strategy') view = renderStrategyPanel(route.section || 'overview', route.topicId)
-  else if (route.name === 'workspace' && route.workspace === STRATEGY_WORKSPACE)
+  else if (isStrategyRoute(route))
     view = (
       <PairedStrategyView
         section={route.section}
         topicId={route.topicId}
-        onNavigate={navigate}
+        canOpenWindows={canOpenWindows}
+        onNavigate={(next) => navigate(workspaceRouteFor(route, next))}
       />
     )
   else if (customWorkspace) {
@@ -3877,7 +3883,7 @@ export function App() {
       data-route={route.name}
       data-workspace={workspaceId}
     >
-      {!isPhone && !(route.name === 'workspace' && route.workspace === STRATEGY_WORKSPACE) && (
+      {!isPhone && !strategyWindow && (
         <Sidebar variant="side" collapsed={collapsed} onToggleCollapsed={() => setCollapsed((v) => !v)} {...sidebarProps} />
       )}
 
