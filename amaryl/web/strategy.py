@@ -8,13 +8,16 @@ arbitrary helper keys are never forwarded.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import os
 import re
 import subprocess
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
-from urllib.parse import urlsplit
+from typing import Any, Mapping
+from urllib.parse import quote, urlsplit
 
 from ..backend import validate_bead_id
 
@@ -1927,7 +1930,7 @@ def _normalize_home(
 
 async def build_overview(cfg: Any) -> dict[str, Any]:
     if not getattr(cfg, "strategy_helper_cmd", None):
-        return unavailable("helper_unconfigured")
+        return {**unavailable("helper_unconfigured"), "accepted_outcomes": collect_outcome_inbox(cfg, [])}
     observed = observed_at()
     try:
         list_data, voices_data = await asyncio.gather(
@@ -1935,7 +1938,7 @@ async def build_overview(cfg: Any) -> dict[str, Any]:
             _run_helper(cfg, "voices"),
         )
     except HelperFailure as exc:
-        return unavailable(exc.reason)
+        return {**unavailable(exc.reason), "accepted_outcomes": collect_outcome_inbox(cfg, [])}
 
     homes_raw = _extract_entries(list_data, ("homes", "items", "strategy_homes", "issues", "records"), key_field="id")
     voices_raw = _extract_entries(voices_data, ("participants", "voices", "roles", "members"), key_field="role")
@@ -1979,11 +1982,13 @@ async def build_overview(cfg: Any) -> dict[str, Any]:
 
     homes: list[dict[str, Any]] = []
     resume_participants: list[Any] = []
+    outcome_payloads: list[Any] = []
     for _home_id, entry, data, reason in results:
         if reason is not None:
             homes.append(_normalize_home(entry, None, available=False, reason=reason))
             continue
         homes.append(_normalize_home(entry, data, available=True, reason=None))
+        outcome_payloads.append(data)
         for source in _sections(data):
             participants_raw = _ci_get(source, "participants")
             if participants_raw is not None:
@@ -2057,6 +2062,7 @@ async def build_overview(cfg: Any) -> dict[str, Any]:
         "homes": homes,
         "participants": participants,
         "collaborators": collaborators,
+        "accepted_outcomes": collect_outcome_inbox(cfg, outcome_payloads),
     }
 
 
@@ -2823,6 +2829,7 @@ def _empty_forum(reason: str, observed: str, since_revision: int | None) -> dict
         "linked_outcomes": [],
         "implementation_outcomes": [],
         "experiment_outcomes": [],
+        "accepted_outcomes": [],
         "post_synthesis_changes": False,
         "late_corrections": [],
         "cursor_status": "",
@@ -2974,6 +2981,7 @@ def _normalize_forum(
         linked_outcomes = _normalize_outcome_items(ob_pick("linked_outcomes"))
     implementation_outcomes = _normalize_outcome_items(cp_pick("implementation_outcomes"))
     experiment_outcomes = _normalize_outcome_items(cp_pick("experiment_outcomes"))
+    accepted_outcomes = collect_accepted_outcomes(catchup_data)
     post_raw = cp_pick("post_synthesis_changes")
     post_synthesis = cp_pick("post_synthesis")
     post_changes: bool | None
@@ -3106,6 +3114,7 @@ def _normalize_forum(
         "linked_outcomes": linked_outcomes,
         "implementation_outcomes": implementation_outcomes,
         "experiment_outcomes": experiment_outcomes,
+        "accepted_outcomes": accepted_outcomes,
         "post_synthesis_changes": bool(post_changes),
         "late_corrections": late_corrections,
         "cursor_status": cursor_status,
@@ -3350,6 +3359,9 @@ async def build_topic(cfg: Any, issue_id: str, since_revision: int | None = None
         observed=observed,
     )
     payload["forum"] = forum
+    payload["accepted_outcomes"] = collect_accepted_outcomes(
+        None if isinstance(catchup_data, BaseException) else catchup_data
+    )
     return payload
 
 
@@ -3865,3 +3877,1020 @@ async def build_index(cfg: Any) -> dict[str, Any]:
         "entries": entries,
         "warnings": warnings,
     }
+
+# ---------------------------------------------------------------------------
+# Accepted outcome projection (strategy_outcome_return_v1)
+# ---------------------------------------------------------------------------
+
+OUTCOME_ACCEPTANCE_SCHEMA = "strategy_outcome_return_v1"
+OUTCOME_ACCEPTED_MARKER = "STRATEGY_OUTCOME_ACCEPTED"
+OUTCOME_ACK_MARKER = "OUTCOME_ACK"
+OUTCOME_READ_STATES = ("unread", "reviewed", "review_later")
+OUTCOME_LIFECYCLE_STATES = (
+    "accepted",
+    "superseded",
+    "late_correction",
+    "review_needed",
+    "bead_missing",
+    "unknown",
+)
+_OUTCOME_ROUTINE_MODES = frozenset(
+    {
+        "routine",
+        "routine_pr",
+        "routine_pr_merge",
+        "pr",
+        "pr_merge",
+        "pr_merged",
+        "merge",
+        "merged",
+        "worker_completion",
+        "worker_completed",
+        "worker_complete",
+        "completion",
+        "recoverable_failure",
+        "recoverable",
+        "transient_failure",
+        "retryable_failure",
+        "ci_failure",
+        "heartbeat",
+        "status",
+    }
+)
+_OUTCOME_URGENT_MODES = frozenset(
+    {"red_zone_gate", "premise_invalidated", "red_zone", "red_zone_escalation"}
+)
+_OUTCOME_DEFAULTS: dict[str, Any] = {
+    "outcome_key": "",
+    "key": "",
+    "bead": "",
+    "mode": "",
+    "acceptor": "",
+    "build": "",
+    "requested": False,
+    "delivered": False,
+    "evidence": [],
+    "implications": [],
+    "notify_roles": [],
+    "notify_consent": False,
+    "auto_assess": False,
+    "actor": "",
+    "model": "",
+    "at": "",
+    "revision": None,
+    "acceptance_verdict": "",
+    "outcome_spec_ref": "",
+    "bead_status": "",
+    "bead_missing": False,
+    "read_states": {},
+    "reviewed_by": [],
+    "review_later_by": [],
+    "unread_by": [],
+}
+
+
+def _outcome_flag(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return value != 0
+    if isinstance(value, str):
+        text = value.strip().lower()
+        if text in {"", "0", "false", "no", "n", "none", "null", "not_requested", "not requested"}:
+            return False
+        return True
+    return bool(value)
+
+
+def _normalize_read_state(value: Any) -> str:
+    text = _text(value).lower().replace("-", "_").replace(" ", "_")
+    if text in {"review_later", "later", "deferred", "reviewlater"}:
+        return "review_later"
+    if text in {"reviewed", "review", "read", "done"}:
+        return "reviewed"
+    if text in {"unread", "new", "open"}:
+        return "unread"
+    return ""
+
+
+def _normalize_acceptance_verdict(value: Any) -> str:
+    text = _text(value).lower().replace("-", "_").replace(" ", "_")
+    if text in {"accepted", "accept", "acceptance"}:
+        return "accepted"
+    if text in {"superseded", "supersede", "superseded_by", "replaced"}:
+        return "superseded"
+    if text in {"late_correction", "late_corrections", "late_correction_received", "correction"}:
+        return "late_correction"
+    if text in {
+        "review_needed",
+        "needs_review",
+        "strategy_review_needed",
+        "needs_strategy_review",
+        "review",
+    }:
+        return "review_needed"
+    if text in {"bead_missing", "missing"}:
+        return "bead_missing"
+    if text in {"rejected", "reject"}:
+        return "rejected"
+    return ""
+
+
+def _outcome_text_list(value: Any) -> list[str]:
+    out: list[str] = []
+    for entry in _as_list(value):
+        if isinstance(entry, Mapping):
+            entry = _ci_get(entry, "text", "summary", "title", "value", "detail") or ""
+        text = _text(entry)
+        if text and text not in out:
+            out.append(text)
+    return out
+
+
+def _outcome_role_list(value: Any) -> list[str]:
+    out: list[str] = []
+    for entry in _as_list(value):
+        if isinstance(entry, Mapping):
+            entry = _ci_get(entry, "role", "recipient", "id", "name") or ""
+        for part in re.split(r"[,;]+", str(entry or "")):
+            text = _text(part)
+            if text and text not in out:
+                out.append(text)
+    return out
+
+
+def normalize_outcome_acceptance(raw: Any) -> dict[str, Any] | None:
+    """Normalize one accepted-outcome record from a projection or marker comment."""
+    if not isinstance(raw, Mapping):
+        return None
+    present: set[str] = set()
+    outcome_key = _text(_ci_get(raw, "outcome_key", "key", "outcome", "id"))
+    bead = _text(_ci_get(raw, "bead", "bead_id", "issue_id", "reference_bead"))
+    if outcome_key:
+        present.add("outcome_key")
+    if bead:
+        present.add("bead")
+    if not outcome_key and bead:
+        outcome_key = bead
+    if not outcome_key:
+        return None
+
+    raw_verdict = _ci_get(raw, "acceptance_verdict", "verdict", "outcome_verdict")
+    if isinstance(raw_verdict, Mapping):
+        raw_verdict = _ci_get(raw_verdict, "verdict", "state", "status")
+    verdict = _normalize_acceptance_verdict(raw_verdict)
+    if raw_verdict is not None:
+        present.add("acceptance_verdict")
+
+    raw_lifecycle = _ci_get(raw, "lifecycle_state")
+    lifecycle_hint = _normalize_acceptance_verdict(raw_lifecycle)
+    if raw_lifecycle is not None:
+        present.add("lifecycle_state")
+
+    raw_spec = _ci_get(raw, "outcome_spec_ref", "outcome_spec", "spec_ref", "outcome_spec_link")
+    spec_ref = ""
+    if isinstance(raw_spec, Mapping):
+        spec_ref = _text(_ci_get(raw_spec, "ref", "reference", "id", "bead", "link"))
+    else:
+        spec_ref = _text(raw_spec)
+    if raw_spec is not None:
+        present.add("outcome_spec_ref")
+
+    raw_read_states = _ci_get(raw, "read_states", "readers")
+    read_states: dict[str, str] = {}
+    if isinstance(raw_read_states, Mapping):
+        for reader, state in raw_read_states.items():
+            r = _text(reader).lower()
+            s = _normalize_read_state(state)
+            if r and s:
+                read_states[r] = s
+        present.add("read_states")
+
+    def _by_list(key: str) -> list[str]:
+        raw_value = _ci_get(raw, key)
+        if raw_value is None:
+            return []
+        present.add(key)
+        return [str(x).strip().lower() for x in _outcome_text_list(raw_value) if str(x).strip()]
+
+    reviewed_by = _by_list("reviewed_by")
+    review_later_by = _by_list("review_later_by")
+    unread_by = _by_list("unread_by")
+
+    field_sources: dict[str, tuple[str, ...]] = {
+        "mode": ("mode", "beads_mode", "outcome_mode"),
+        "acceptor": ("acceptor", "accepted_by"),
+        "build": ("build", "build_ref", "sha"),
+        "actor": ("actor",),
+        "model": ("model",),
+        "at": ("at", "accepted_at", "timestamp", "created_at"),
+        "bead_status": ("bead_status", "status"),
+    }
+    values: dict[str, Any] = {}
+    for field, keys in field_sources.items():
+        raw_value = _ci_get(raw, *keys)
+        if raw_value is not None:
+            present.add(field)
+        if field == "bead_status":
+            values[field] = _text(raw_value).lower()
+        else:
+            values[field] = _text(raw_value)
+
+    bool_fields: dict[str, tuple[str, ...]] = {
+        "requested": ("requested", "experiment_requested"),
+        "delivered": ("delivered",),
+        "notify_consent": ("notify_consent", "consent"),
+        "auto_assess": ("auto_assess",),
+        "bead_missing": ("bead_missing",),
+    }
+    for field, keys in bool_fields.items():
+        raw_value = _ci_get(raw, *keys)
+        if raw_value is not None:
+            present.add(field)
+        values[field] = _outcome_flag(raw_value)
+
+    for field, keys in (
+        ("evidence", ("evidence",)),
+        ("implications", ("implications",)),
+    ):
+        raw_value = _ci_get(raw, *keys)
+        if raw_value is not None:
+            present.add(field)
+        values[field] = _outcome_text_list(raw_value)
+
+    raw_roles = _ci_get(raw, "notify_roles", "notify_role", "roles")
+    if raw_roles is not None:
+        present.add("notify_roles")
+    values["notify_roles"] = _outcome_role_list(raw_roles)
+
+    raw_revision = _ci_get(raw, "revision")
+    if raw_revision is not None:
+        present.add("revision")
+    values["revision"] = _int_or_none(raw_revision)
+
+    normalized: dict[str, Any] = {
+        "outcome_key": outcome_key,
+        "key": outcome_key,
+        "bead": bead or outcome_key,
+        "mode": values.get("mode", ""),
+        "acceptor": values.get("acceptor", ""),
+        "build": values.get("build", ""),
+        "requested": bool(values.get("requested")),
+        "delivered": bool(values.get("delivered")),
+        "evidence": values.get("evidence", []),
+        "implications": values.get("implications", []),
+        "notify_roles": values.get("notify_roles", []),
+        "notify_consent": bool(values.get("notify_consent")),
+        "auto_assess": bool(values.get("auto_assess")),
+        "actor": values.get("actor", ""),
+        "model": values.get("model", ""),
+        "at": values.get("at", ""),
+        "revision": values.get("revision"),
+        "acceptance_verdict": verdict,
+        "outcome_spec_ref": spec_ref,
+        "lifecycle_state": lifecycle_hint,
+        "bead_status": values.get("bead_status", ""),
+        "bead_missing": bool(values.get("bead_missing")),
+        "read_states": read_states,
+        "reviewed_by": reviewed_by,
+        "review_later_by": review_later_by,
+        "unread_by": unread_by,
+        "_present": tuple(sorted(present)),
+    }
+    return normalized
+
+
+def _merge_outcome_entries(existing: dict[str, Any], new: dict[str, Any]) -> dict[str, Any]:
+    merged = dict(existing)
+    present = set(existing.get("_present") or ()) | set(new.get("_present") or ())
+    new_present = set(new.get("_present") or ())
+    for field, value in new.items():
+        if field in {"_present", "outcome_key", "key"}:
+            continue
+        if field not in new_present:
+            continue
+        if field in {"evidence", "implications", "notify_roles", "reviewed_by", "review_later_by", "unread_by"}:
+            combined = list(merged.get(field) or [])
+            for item in value or []:
+                if item not in combined:
+                    combined.append(item)
+            merged[field] = combined
+        elif field == "read_states":
+            states = dict(merged.get(field) or {})
+            states.update(value or {})
+            merged[field] = states
+        elif field == "acceptance_verdict" and not value:
+            continue
+        elif field == "lifecycle_state" and not value:
+            continue
+        else:
+            merged[field] = value
+    merged["_present"] = tuple(sorted(present))
+    return merged
+
+
+def _outcome_raw_list(payload: Any, depth: int = 0) -> list[dict[str, Any]]:
+    if depth > 4:
+        return []
+    out: list[dict[str, Any]] = []
+    if isinstance(payload, (list, tuple)):
+        for entry in payload:
+            if isinstance(entry, Mapping):
+                if _ci_has(entry, "outcome_key", "key", "bead", "bead_id"):
+                    out.append(dict(entry))
+                else:
+                    out.extend(_outcome_raw_list(entry, depth + 1))
+            elif isinstance(entry, str):
+                parsed = parse_outcome_comment(entry)
+                if parsed and parsed.get("kind") == "accepted":
+                    out.append(parsed)
+        return out
+    if isinstance(payload, Mapping):
+        found = _ci_get(payload, "accepted_outcomes")
+        if isinstance(found, (list, tuple)):
+            out.extend(_outcome_raw_list(list(found), depth + 1))
+        for key in ("forum", "data", "result", "resume", "payload", "catchup", "sections", "state"):
+            nested = payload.get(key)
+            if isinstance(nested, (Mapping, list, tuple)):
+                out.extend(_outcome_raw_list(nested, depth + 1))
+        if not isinstance(found, (list, tuple)) and _ci_has(payload, "outcome_key"):
+            out.append(dict(payload))
+    return out
+
+
+def _outcome_comment_text(comment: Any) -> str:
+    if isinstance(comment, str):
+        return comment
+    if isinstance(comment, Mapping):
+        for key in ("text", "body", "content", "message", "note"):
+            value = _ci_get(comment, key)
+            if isinstance(value, str) and value.strip():
+                return value
+    return ""
+
+
+def _outcome_comment_append(fields: dict[str, list[str]], raw_key: str, raw_value: str) -> None:
+    key = re.sub(r"[^A-Za-z0-9]+", "_", str(raw_key or "").strip()).strip("_").upper()
+    value = str(raw_value or "").strip()
+    if not key or not value:
+        return
+    fields.setdefault(key, []).append(value)
+
+
+def parse_outcome_comment(comment: Any) -> dict[str, Any] | None:
+    """Parse a BeadsMode outcome acceptance or reader-ack marker comment."""
+    text = _outcome_comment_text(comment)
+    if not text:
+        return None
+    marker_kind = ""
+    if re.search(r"\bSTRATEGY_OUTCOME_ACCEPTED\b", text, re.I):
+        marker_kind = "accepted"
+    elif re.search(r"\bOUTCOME_ACK\b", text, re.I):
+        marker_kind = "ack"
+    else:
+        return None
+    fields: dict[str, list[str]] = {}
+    marker_re = (
+        re.compile(r"\bSTRATEGY_OUTCOME_ACCEPTED\b", re.I)
+        if marker_kind == "accepted"
+        else re.compile(r"\bOUTCOME_ACK\b", re.I)
+    )
+    inline_re = re.compile(r"([A-Za-z][A-Za-z0-9_-]*)\s*[:=]\s*([^\s,;]+)")
+    known_prefix_re = re.compile(
+        r"^(STRATEGY_OUTCOME_ACCEPTED|OUTCOME_KEY|BEAD|BEAD_ID|MODE|ACCEPTOR|BUILD|REQUESTED|DELIVERED|"
+        r"EVIDENCE|IMPLICATIONS|NOTIFY_ROLE|NOTIFY_ROLES|NOTIFY_CONSENT|AUTO_ASSESS|ACTOR|MODEL|AT|"
+        r"OUTCOME_ACK|READER|STATE|ACCEPTANCE_VERDICT|VERDICT|OUTCOME_SPEC_REF|SPEC_REF|REVISION)\b[\s:=,-]*(.*)$",
+        re.I,
+    )
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        line = re.sub(r"^[-*+]\s+", "", line)
+        if marker_re.search(line):
+            remainder = marker_re.sub("", line, count=1).strip()
+            if remainder:
+                for match in inline_re.finditer(remainder):
+                    _outcome_comment_append(fields, match.group(1), match.group(2))
+            continue
+        match = re.match(r"^([A-Za-z][A-Za-z0-9 _-]{0,40}?)\s*[:=]\s*(.*)$", line)
+        if match:
+            _outcome_comment_append(fields, match.group(1), match.group(2))
+            continue
+        match = known_prefix_re.match(line)
+        if match:
+            _outcome_comment_append(fields, match.group(1), match.group(2))
+
+    def first(*names: str) -> str | None:
+        for name in names:
+            values = fields.get(name)
+            if values:
+                return values[-1]
+        return None
+
+    if marker_kind == "ack":
+        outcome_key = _text(first("OUTCOME_KEY", "KEY"))
+        reader = _text(first("READER", "ROLE")).lower() or "founder"
+        state = _normalize_read_state(first("STATE", "STATUS"))
+        if not outcome_key or not state:
+            return None
+        return {
+            "kind": "ack",
+            "outcome_key": outcome_key,
+            "reader": reader,
+            "state": state,
+            "at": _text(first("AT")),
+        }
+
+    roles: list[str] = []
+    for raw_role in fields.get("NOTIFY_ROLE", []) + fields.get("NOTIFY_ROLES", []):
+        for part in re.split(r"[,;\s]+", raw_role):
+            role = _text(part)
+            if role and role not in roles:
+                roles.append(role)
+    raw = {
+        "outcome_key": first("OUTCOME_KEY", "KEY"),
+        "bead": first("BEAD", "BEAD_ID"),
+        "mode": first("MODE"),
+        "acceptor": first("ACCEPTOR"),
+        "build": first("BUILD"),
+        "requested": first("REQUESTED"),
+        "delivered": first("DELIVERED"),
+        "evidence": fields.get("EVIDENCE", []),
+        "implications": fields.get("IMPLICATIONS", []),
+        "notify_roles": roles,
+        "notify_consent": first("NOTIFY_CONSENT"),
+        "auto_assess": first("AUTO_ASSESS"),
+        "actor": first("ACTOR"),
+        "model": first("MODEL"),
+        "at": first("AT"),
+        "revision": first("REVISION"),
+        "acceptance_verdict": first("ACCEPTANCE_VERDICT", "VERDICT") or "accepted",
+        "outcome_spec_ref": first("OUTCOME_SPEC_REF", "SPEC_REF"),
+    }
+    normalized = normalize_outcome_acceptance(raw)
+    if normalized is None:
+        return None
+    normalized["kind"] = "accepted"
+    return normalized
+
+
+def derive_outcome_lifecycle(outcome: Mapping[str, Any]) -> str:
+    """Derive lifecycle from the explicit acceptance verdict, never from bead status."""
+    if not isinstance(outcome, Mapping):
+        return "unknown"
+    verdict = _normalize_acceptance_verdict(
+        _ci_get(outcome, "acceptance_verdict", "verdict", "outcome_verdict")
+    )
+    if verdict in {"accepted", "superseded", "late_correction", "review_needed", "bead_missing"}:
+        return verdict
+    if _outcome_flag(_ci_get(outcome, "bead_missing")):
+        return "bead_missing"
+    lifecycle = _normalize_acceptance_verdict(_ci_get(outcome, "lifecycle_state", "state"))
+    if lifecycle in {"accepted", "superseded", "late_correction", "review_needed", "bead_missing"}:
+        return lifecycle
+    return "unknown"
+
+
+def classify_outcome_priority(outcome: Mapping[str, Any]) -> str | None:
+    """Map an outcome to urgent/high or None when it is routine noise."""
+    if not isinstance(outcome, Mapping):
+        return None
+    mode_raw = _text(_ci_get(outcome, "mode", "beads_mode", "outcome_mode"))
+    mode = mode_raw.lower().replace("-", "_").replace(" ", "_")
+    if mode in _OUTCOME_URGENT_MODES or _outcome_flag(_ci_get(outcome, "red_zone")):
+        return "urgent"
+    if (
+        mode in _OUTCOME_ROUTINE_MODES
+        or "routine" in mode
+        or "recoverable" in mode
+        or "completion" in mode
+        or mode.startswith("worker_")
+        or mode.startswith("pr_")
+        or mode.endswith("_merge")
+        or mode.startswith("merge_")
+        or "_pr_" in mode
+    ):
+        return None
+    lifecycle = derive_outcome_lifecycle(outcome)
+    if lifecycle in {"review_needed", "bead_missing"}:
+        return "high"
+    if lifecycle == "accepted":
+        return "high"
+    if "experiment" in mode and _outcome_flag(_ci_get(outcome, "requested")):
+        return "high"
+    return None
+
+
+def collect_accepted_outcomes(
+    payloads: Any = None,
+    comments_by_id: Any = None,
+    *,
+    read_states: Mapping[str, Any] | None = None,
+    bead_statuses: Mapping[str, Any] | None = None,
+    bead_missing: Mapping[str, Any] | set[str] | list[str] | tuple[str, ...] | None = None,
+) -> list[dict[str, Any]]:
+    """Merge projection entries, Beads marker comments and founder read states."""
+    raws: list[dict[str, Any]] = []
+    if payloads is not None:
+        if isinstance(payloads, Mapping) or isinstance(payloads, (list, tuple)):
+            raws.extend(_outcome_raw_list(payloads))
+        else:
+            raws.extend(_outcome_raw_list(list(payloads)))
+
+    ack_states: dict[str, dict[str, str]] = {}
+    comment_rows: list[Any] = []
+    if isinstance(comments_by_id, Mapping):
+        for rows in comments_by_id.values():
+            if isinstance(rows, (list, tuple)):
+                comment_rows.extend(rows)
+            else:
+                comment_rows.append(rows)
+    elif isinstance(comments_by_id, (list, tuple)):
+        comment_rows.extend(comments_by_id)
+    for row in comment_rows:
+        parsed = parse_outcome_comment(row)
+        if not parsed:
+            continue
+        if parsed.get("kind") == "ack":
+            key = str(parsed.get("outcome_key") or "")
+            reader = str(parsed.get("reader") or "founder")
+            state = str(parsed.get("state") or "")
+            if key and state:
+                ack_states.setdefault(key, {})[reader] = state
+        else:
+            raws.append(parsed)
+
+    def _raw_at(item: Mapping[str, Any]) -> str:
+        # Marker comments without a timestamp must still override projection rows.
+        return _text(_ci_get(item, "at", "created_at", "timestamp")) or "\uffff"
+
+    merged_by_key: dict[str, dict[str, Any]] = {}
+    order: list[str] = []
+    for raw in sorted(raws, key=_raw_at):
+        normalized = normalize_outcome_acceptance(raw)
+        if normalized is None:
+            continue
+        key = str(normalized["outcome_key"])
+        if key not in merged_by_key:
+            merged_by_key[key] = normalized
+            order.append(key)
+        else:
+            merged_by_key[key] = _merge_outcome_entries(merged_by_key[key], normalized)
+
+    out: list[dict[str, Any]] = []
+    for key in order:
+        entry = dict(merged_by_key[key])
+        entry.pop("_present", None)
+        rs = dict(entry.get("read_states") or {})
+        for reader, state in (ack_states.get(key) or {}).items():
+            rs[reader] = state
+        if isinstance(read_states, Mapping):
+            override = read_states.get(key)
+            if isinstance(override, Mapping):
+                for reader, state in override.items():
+                    norm_state = _normalize_read_state(state)
+                    if isinstance(reader, str) and reader and norm_state:
+                        rs[reader.lower()] = norm_state
+        reviewed = {str(x).lower() for x in (entry.get("reviewed_by") or [])}
+        review_later = {str(x).lower() for x in (entry.get("review_later_by") or [])}
+        unread = {str(x).lower() for x in (entry.get("unread_by") or [])}
+        for reader, state in rs.items():
+            if state == "reviewed":
+                reviewed.add(reader)
+            elif state == "review_later":
+                review_later.add(reader)
+            elif state == "unread":
+                unread.add(reader)
+        bead = str(entry.get("bead") or "")
+        if bead and isinstance(bead_statuses, Mapping) and bead in bead_statuses:
+            entry["bead_status"] = _text(bead_statuses.get(bead)).lower()
+        missing_flag = bool(entry.get("bead_missing"))
+        if bead:
+            if isinstance(bead_missing, Mapping):
+                missing_flag = missing_flag or bool(bead_missing.get(bead))
+            elif isinstance(bead_missing, (set, list, tuple)):
+                missing_flag = missing_flag or bead in bead_missing
+        entry["bead_missing"] = missing_flag
+        for field, default in _OUTCOME_DEFAULTS.items():
+            if field not in entry:
+                entry[field] = list(default) if isinstance(default, list) else dict(default) if isinstance(default, dict) else default
+        entry["key"] = entry["outcome_key"]
+        entry["acceptance_verdict"] = entry.get("acceptance_verdict") or ""
+        entry["read_states"] = rs
+        entry["reviewed_by"] = sorted(reviewed)
+        entry["review_later_by"] = sorted(review_later)
+        entry["unread_by"] = sorted(unread)
+        lifecycle = derive_outcome_lifecycle(entry)
+        entry["lifecycle_state"] = lifecycle
+        priority = classify_outcome_priority(entry)
+        entry["priority"] = priority
+        entry["strategy_review_needed"] = lifecycle in {"review_needed", "bead_missing"}
+        entry["red_zone"] = priority == "urgent"
+        out.append(entry)
+
+    rank = {"urgent": 0, "high": 1}
+    out.sort(key=lambda row: str(row.get("outcome_key") or ""))
+    out.sort(key=lambda row: str(row.get("at") or ""), reverse=True)
+    out.sort(key=lambda row: rank.get(str(row.get("priority") or ""), 2))
+    return out
+
+
+def _outcome_row_title(outcome: Mapping[str, Any]) -> str:
+    mode = str(outcome.get("mode") or "").replace("_", " ").strip()
+    bead = str(outcome.get("bead") or outcome.get("outcome_key") or "").strip()
+    if outcome.get("strategy_review_needed"):
+        base = "Strategy review needed"
+    elif outcome.get("priority") == "urgent":
+        base = "Urgent outcome"
+    else:
+        base = "Accepted outcome"
+    if mode:
+        base = f"{base}: {mode}"
+    if bead:
+        base = f"{base} ({bead})"
+    return sanitize_text(base)[:160]
+
+
+def outcome_inbox_rows(outcomes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Project non-routine accepted outcomes into Inbox priority rows."""
+    rows: list[dict[str, Any]] = []
+    for outcome in outcomes:
+        priority = outcome.get("priority")
+        if priority not in {"urgent", "high"}:
+            continue
+        rows.append(
+            {
+                "outcome_key": outcome.get("outcome_key") or "",
+                "key": outcome.get("outcome_key") or "",
+                "bead": outcome.get("bead") or "",
+                "title": _outcome_row_title(outcome),
+                "mode": outcome.get("mode") or "",
+                "acceptor": outcome.get("acceptor") or "",
+                "build": outcome.get("build") or "",
+                "requested": bool(outcome.get("requested")),
+                "delivered": bool(outcome.get("delivered")),
+                "evidence": list(outcome.get("evidence") or []),
+                "implications": list(outcome.get("implications") or []),
+                "notify_roles": list(outcome.get("notify_roles") or []),
+                "notify_consent": bool(outcome.get("notify_consent")),
+                "auto_assess": bool(outcome.get("auto_assess")),
+                "actor": outcome.get("actor") or "",
+                "model": outcome.get("model") or "",
+                "at": outcome.get("at") or "",
+                "revision": outcome.get("revision"),
+                "acceptance_verdict": outcome.get("acceptance_verdict") or "",
+                "outcome_spec_ref": outcome.get("outcome_spec_ref") or "",
+                "lifecycle_state": outcome.get("lifecycle_state") or "unknown",
+                "bead_status": outcome.get("bead_status") or "",
+                "bead_missing": bool(outcome.get("bead_missing")),
+                "read_states": dict(outcome.get("read_states") or {}),
+                "reviewed_by": list(outcome.get("reviewed_by") or []),
+                "review_later_by": list(outcome.get("review_later_by") or []),
+                "unread_by": list(outcome.get("unread_by") or []),
+                "priority": priority,
+                "tier": "urgent" if priority == "urgent" else "high",
+                "strategy_review_needed": bool(outcome.get("strategy_review_needed")),
+                "red_zone": bool(outcome.get("red_zone")),
+            }
+        )
+    return rows
+
+
+def _outcome_push_signature(outcome: Mapping[str, Any]) -> str:
+    parts = {
+        "outcome_key": str(outcome.get("outcome_key") or outcome.get("key") or ""),
+        "bead": str(outcome.get("bead") or ""),
+        "at": str(outcome.get("at") or ""),
+        "acceptance_verdict": str(outcome.get("acceptance_verdict") or ""),
+        "mode": str(outcome.get("mode") or ""),
+    }
+    encoded = json.dumps(parts, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()[:24]
+
+
+def format_outcome_push_payload(outcome: Mapping[str, Any]) -> dict[str, str]:
+    """Build a Web Push payload for a newly accepted non-routine outcome."""
+    key = str(outcome.get("outcome_key") or outcome.get("key") or "").strip()
+    bead = str(outcome.get("bead") or key).strip()
+    mode = str(outcome.get("mode") or "").strip()
+    priority = str(outcome.get("priority") or classify_outcome_priority(outcome) or "high")
+    if priority == "urgent":
+        prefix = "Urgent outcome"
+        severity = "critical"
+    elif outcome.get("strategy_review_needed"):
+        prefix = "Strategy review needed"
+        severity = "warning"
+    else:
+        prefix = "Accepted outcome"
+        severity = "warning"
+    title = prefix + (f": {mode}" if mode else "")
+    bits = [
+        str(outcome.get("acceptor") or "").strip(),
+        mode,
+        str(outcome.get("bead") or "").strip(),
+    ]
+    body = sanitize_text(" · ".join(bit for bit in bits if bit) or "Accepted outcome waiting in Amaryl.")
+    url = f"/#/needs/{quote(bead, safe='')}" if bead else "/#/needs"
+    tag = f"amaryl:outcome:{key}"[:120] if key else "amaryl:outcome"
+    return {
+        "title": sanitize_text(title)[:120] or "Accepted outcome",
+        "body": body[:1000] or "Accepted outcome waiting in Amaryl.",
+        "url": url[:500],
+        "tag": tag,
+        "severity": severity,
+        "urgency": "high",
+    }
+
+
+class OutcomeInboxStore:
+    """Persistent founder read states, push dedupe and assessment records."""
+
+    _MAX_KEYS = 500
+
+    def __init__(
+        self,
+        path: Path | str | None = None,
+        *,
+        state_dir: Path | str | None = None,
+    ) -> None:
+        if path is not None:
+            self._path: Path | None = Path(path).expanduser()
+        elif state_dir is not None:
+            self._path = Path(state_dir).expanduser() / "strategy-outcome-inbox.json"
+        else:
+            self._path = None
+        self._lock = threading.RLock()
+        self._loaded = False
+        self._cold_start = False
+        self._states: dict[str, dict[str, str]] = {}
+        self._push_seen: dict[str, str] = {}
+        self._assessments: dict[str, dict[str, Any]] = {}
+
+    @property
+    def path(self) -> Path | None:
+        return self._path
+
+    def _ensure_loaded_locked(self) -> None:
+        if self._loaded:
+            return
+        self._loaded = True
+        if self._path is None:
+            return
+        if not self._path.is_file():
+            self._cold_start = True
+            return
+        try:
+            raw = json.loads(self._path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if not isinstance(raw, dict):
+            return
+        states = raw.get("states")
+        if isinstance(states, dict):
+            for key, readers in states.items():
+                if not isinstance(key, str) or not isinstance(readers, dict):
+                    continue
+                clean_readers: dict[str, str] = {}
+                for reader, state in readers.items():
+                    norm = _normalize_read_state(state)
+                    if isinstance(reader, str) and reader and norm:
+                        clean_readers[reader.lower()] = norm
+                if clean_readers:
+                    self._states[key] = clean_readers
+        seen = raw.get("push_seen")
+        if isinstance(seen, dict):
+            for key, sig in list(seen.items())[-self._MAX_KEYS :]:
+                if isinstance(key, str) and isinstance(sig, str) and key:
+                    self._push_seen[key] = sig
+        assessments = raw.get("assessments")
+        if isinstance(assessments, dict):
+            for key, row in list(assessments.items())[-self._MAX_KEYS :]:
+                if isinstance(key, str) and isinstance(row, dict):
+                    self._assessments[key] = dict(row)
+
+    def _save_locked(self) -> None:
+        if self._path is None:
+            return
+        payload = {
+            "version": 1,
+            "states": self._states,
+            "push_seen": self._push_seen,
+            "assessments": self._assessments,
+        }
+        try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._path.with_name(self._path.name + ".tmp")
+            tmp.write_text(json.dumps(payload, sort_keys=True, indent=2), encoding="utf-8")
+            try:
+                os.chmod(tmp, 0o600)
+            except OSError:
+                pass
+            os.replace(tmp, self._path)
+        except OSError:
+            pass
+
+    @property
+    def cold_start(self) -> bool:
+        with self._lock:
+            self._ensure_loaded_locked()
+            return self._cold_start
+
+    def states_for(self, outcome_key: str) -> dict[str, str]:
+        with self._lock:
+            self._ensure_loaded_locked()
+            return dict(self._states.get(str(outcome_key or ""), {}))
+
+    def all_states(self) -> dict[str, dict[str, str]]:
+        with self._lock:
+            self._ensure_loaded_locked()
+            return {key: dict(value) for key, value in self._states.items()}
+
+    def set_state(self, outcome_key: str, state: str, *, reader: str = "founder") -> dict[str, str]:
+        key = str(outcome_key or "").strip()
+        norm_state = _normalize_read_state(state)
+        if not key:
+            raise ValueError("outcome_key is required")
+        if not norm_state:
+            raise ValueError("invalid outcome state")
+        reader_key = str(reader or "founder").strip().lower() or "founder"
+        with self._lock:
+            self._ensure_loaded_locked()
+            readers = self._states.setdefault(key, {})
+            readers[reader_key] = norm_state
+            if len(self._states) > self._MAX_KEYS:
+                keys = list(self._states.keys())[-self._MAX_KEYS :]
+                self._states = {k: self._states[k] for k in keys}
+            self._save_locked()
+            return dict(readers)
+
+    def claim_new_outcomes(self, outcomes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Claim outcomes that have never been pushed; cold start seeds silently."""
+        with self._lock:
+            self._ensure_loaded_locked()
+            if self._cold_start:
+                self._cold_start = False
+                for outcome in outcomes:
+                    key = str(outcome.get("outcome_key") or outcome.get("key") or "")
+                    if key and key not in self._push_seen:
+                        self._push_seen[key] = _outcome_push_signature(outcome)
+                self._save_locked()
+                return []
+            fresh: list[dict[str, Any]] = []
+            changed = False
+            for outcome in outcomes:
+                key = str(outcome.get("outcome_key") or outcome.get("key") or "")
+                if not key or key in self._push_seen:
+                    continue
+                self._push_seen[key] = _outcome_push_signature(outcome)
+                fresh.append(outcome)
+                changed = True
+            if changed:
+                if len(self._push_seen) > self._MAX_KEYS:
+                    self._push_seen = dict(list(self._push_seen.items())[-self._MAX_KEYS :])
+                self._save_locked()
+            return fresh
+
+    def assessment_for(self, outcome_key: str) -> dict[str, Any] | None:
+        with self._lock:
+            self._ensure_loaded_locked()
+            row = self._assessments.get(str(outcome_key or ""))
+            return dict(row) if isinstance(row, dict) else None
+
+    def mark_assessed(self, outcome_key: str, result: Mapping[str, Any]) -> None:
+        key = str(outcome_key or "").strip()
+        if not key:
+            return
+        with self._lock:
+            self._ensure_loaded_locked()
+            self._assessments[key] = {
+                "at": observed_at(),
+                "invited": int(result.get("invited") or 0),
+                "delivered": int(result.get("delivered") or 0),
+            }
+            if len(self._assessments) > self._MAX_KEYS:
+                keys = list(self._assessments.keys())[-self._MAX_KEYS :]
+                self._assessments = {k: self._assessments[k] for k in keys}
+            self._save_locked()
+
+
+def run_helper_sync(
+    cfg: Any,
+    subcommand: str,
+    *args: str,
+    since_revision: int | None = None,
+) -> Any:
+    """Synchronous allowlisted helper invocation for poller/read paths."""
+    if not getattr(cfg, "strategy_helper_cmd", None):
+        raise HelperFailure("helper_unconfigured")
+    try:
+        argv = build_helper_argv(cfg, subcommand, *args, since_revision=since_revision)
+    except ValueError as exc:
+        reason = "helper_unconfigured" if "not configured" in str(exc) else "invalid_helper_arguments"
+        raise HelperFailure(reason) from exc
+    timeout = _helper_timeout(cfg)
+    try:
+        proc = subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        raise HelperFailure("helper_not_found") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise HelperFailure("helper_timeout") from exc
+    except OSError as exc:
+        raise HelperFailure("helper_failed") from exc
+    if proc.returncode != 0:
+        raise HelperFailure("helper_failed")
+    raw = (proc.stdout or "").strip()
+    if not raw:
+        raise HelperFailure("invalid_json")
+    try:
+        return json.loads(raw)
+    except ValueError as exc:
+        raise HelperFailure("invalid_json") from exc
+
+
+def collect_projection_outcome_payloads(
+    cfg: Any,
+    strategy_records: Any = None,
+    comments_by_id: Mapping[str, Any] | None = None,
+    *,
+    max_records: int = 8,
+) -> list[Any]:
+    """Best-effort projection payloads for strategy records via the read-only helper."""
+    payloads: list[Any] = []
+    if not getattr(cfg, "strategy_helper_cmd", None):
+        return payloads
+    ids: list[str] = []
+    if isinstance(strategy_records, (list, tuple)):
+        for record in strategy_records:
+            if isinstance(record, Mapping):
+                iid = _text(_ci_get(record, "id", "issue_id", "bead"))
+            else:
+                iid = _text(record)
+            if iid and iid not in ids:
+                ids.append(iid)
+    if isinstance(comments_by_id, Mapping):
+        for iid in comments_by_id:
+            text = _text(iid)
+            if text and text not in ids:
+                ids.append(text)
+    for iid in ids[:max_records]:
+        if not iid or _is_disposable_record(iid):
+            continue
+        for subcommand in ("resume", "catchup"):
+            try:
+                data = run_helper_sync(cfg, subcommand, iid)
+            except HelperFailure:
+                continue
+            if _outcome_raw_list(data):
+                payloads.append(data)
+                break
+    return payloads
+
+
+def collect_outcome_inbox(
+    cfg: Any,
+    payloads: Any = None,
+    *,
+    outcome_store: OutcomeInboxStore | None = None,
+) -> list[dict[str, Any]]:
+    """Accepted outcomes from helper projections plus Beads marker comments."""
+    records: list[Any] = []
+    comments: Mapping[str, Any] = {}
+    if cfg is not None:
+        try:
+            from .. import backend as _backend
+
+            inputs = _backend.load_strategy_outcome_inputs(cfg)
+            records = list(inputs.get("records") or [])
+            comments = inputs.get("comments_by_id") or {}
+        except Exception:
+            records = []
+            comments = {}
+    if payloads is None:
+        payloads = collect_projection_outcome_payloads(cfg, records, comments)
+    bead_statuses = {
+        str(record.get("id")): str(record.get("status") or "")
+        for record in records
+        if isinstance(record, Mapping) and record.get("id")
+    }
+    read_states: dict[str, Any] = {}
+    if outcome_store is not None:
+        read_states = outcome_store.all_states()
+    elif cfg is not None and getattr(cfg, "state_dir", None) is not None:
+        try:
+            read_states = OutcomeInboxStore(state_dir=cfg.state_dir).all_states()
+        except Exception:
+            read_states = {}
+    return collect_accepted_outcomes(
+        payloads,
+        comments,
+        read_states=read_states,
+        bead_statuses=bead_statuses,
+    )
+

@@ -31,6 +31,13 @@ from .push import (
     format_needs_you_push_payloads,
     format_review_hold_push_payload,
 )
+from .strategy import (
+    OutcomeInboxStore,
+    collect_accepted_outcomes,
+    collect_projection_outcome_payloads,
+    format_outcome_push_payload,
+    outcome_inbox_rows,
+)
 
 STALE_DAYS = 30
 QUEUE_SOURCE_STATES = frozenset({"complete", "partial", "unavailable"})
@@ -49,7 +56,12 @@ def _capacity_known(lead: dict[str, Any], key: str) -> bool:
     return key in lead
 
 
-def serialize_board_state(cfg: BoardConfig, st: dict[str, Any]) -> dict[str, Any]:
+def serialize_board_state(
+    cfg: BoardConfig,
+    st: dict[str, Any],
+    *,
+    outcome_store: OutcomeInboxStore | None = None,
+) -> dict[str, Any]:
     """Serialize full `backend.load_state()` into the TUI-parity Web board snapshot."""
     ref_now = demo_now() if cfg.demo else None
     fts = st.get("focus_activity_ts") or {}
@@ -346,6 +358,38 @@ def serialize_board_state(cfg: BoardConfig, st: dict[str, Any]) -> dict[str, Any
             "closed_at": issue.get("closed_at"),
         })
 
+    strategy_comments = st.get("strategy_comments_by_id")
+    if not isinstance(strategy_comments, dict):
+        strategy_comments = {}
+    extra_comments = st.get("comments_by_id")
+    if isinstance(extra_comments, dict):
+        merged_comments = dict(extra_comments)
+        merged_comments.update(strategy_comments)
+        strategy_comments = merged_comments
+    projection_payloads = collect_projection_outcome_payloads(
+        cfg, st.get("strategy") or [], strategy_comments
+    )
+    bead_statuses = {
+        str(issue.get("id") or ""): str(issue.get("status") or "")
+        for issue in (st.get("strategy") or [])
+        if isinstance(issue, dict) and issue.get("id")
+    }
+    founder_states: dict[str, Any] = {}
+    if outcome_store is not None:
+        founder_states = outcome_store.all_states()
+    elif getattr(cfg, "state_dir", None) is not None:
+        try:
+            founder_states = OutcomeInboxStore(state_dir=cfg.state_dir).all_states()
+        except Exception:
+            founder_states = {}
+    outcomes = collect_accepted_outcomes(
+        projection_payloads,
+        strategy_comments,
+        read_states=founder_states,
+        bead_statuses=bead_statuses,
+    )
+    high_priority_outcomes = outcome_inbox_rows(outcomes)
+
     return {
         "focus_title": str(st.get("focus_title") or "IN PROGRESS"),
         "focus_mode": str(st.get("focus_mode") or ""),
@@ -362,6 +406,7 @@ def serialize_board_state(cfg: BoardConfig, st: dict[str, Any]) -> dict[str, Any
         "all_issues": all_issues,
         "deferred": deferred,
         "strategy": strategy,
+        "high_priority_outcomes": high_priority_outcomes,
         "lanes": st.get("work_view") or [],
         "internals": {
             "version": __version__,
@@ -396,6 +441,7 @@ class BoardPoller:
         alert_priority: AlertPriorityService | None = None,
         push_bridge: WebPushBridge | None = None,
         notification_tracker: NotificationPushTracker | None = None,
+        outcome_store: OutcomeInboxStore | None = None,
     ) -> None:
         self.cfg = cfg
         self._demo_overlay_fn = demo_overlay_fn
@@ -408,6 +454,8 @@ class BoardPoller:
         self.notification_tracker = notification_tracker or NotificationPushTracker(
             None if cfg.demo else (cfg.state_dir / "pushed-notifications.json")
         )
+        self.outcome_store = outcome_store or OutcomeInboxStore(state_dir=cfg.state_dir)
+        self.outcome_assessor: Callable[[list[dict[str, Any]]], Any] | None = None
         self._demo_seeded_needs = False
         self._demo_seeded_holds = False
         self._push_tasks: set[asyncio.Task[Any]] = set()
@@ -436,6 +484,7 @@ class BoardPoller:
             "all_issues": [],
             "deferred": [],
             "strategy": [],
+            "high_priority_outcomes": [],
             "lanes": [],
             "internals": {"version": __version__, "demo": bool(cfg.demo)},
             "as_of": None,
@@ -615,6 +664,22 @@ class BoardPoller:
             return False
         return True
 
+    def dispatch_outcome_pushes(self, outcomes: list[dict[str, Any]]) -> None:
+        """Schedule Web Push for newly accepted non-routine outcomes, deduped across restarts."""
+        rows = [
+            outcome
+            for outcome in outcomes
+            if isinstance(outcome, dict) and outcome.get("priority") in {"urgent", "high"}
+        ]
+        if not rows:
+            return
+        if not self._can_dispatch_pushes(enabled=self.cfg.needs_you_push_enabled):
+            return
+        fresh = self.outcome_store.claim_new_outcomes(rows)
+        if not fresh:
+            return
+        self._schedule_push_payloads([format_outcome_push_payload(outcome) for outcome in fresh])
+
     def dispatch_alert_pushes(self, alerts: list[dict[str, Any]]) -> None:
         """Schedule non-blocking Web Push sends for newly active critical/error blockers."""
         pushable = [a for a in alerts if self.is_push_worthy_alert(a)]
@@ -739,7 +804,7 @@ class BoardPoller:
 
     def _fetch_work_sync(self) -> tuple[dict[str, Any], dict[str, Any]]:
         st = load_state(self.cfg)
-        board = serialize_board_state(self.cfg, st)
+        board = serialize_board_state(self.cfg, st, outcome_store=self.outcome_store)
         if self._demo_board_overlay_fn is not None:
             board = self._demo_board_overlay_fn(board)
         work = {
@@ -978,6 +1043,13 @@ class BoardPoller:
                 self._board_hash = new_board_hash
                 self._broadcast("board_changed", board)
             self.dispatch_review_hold_pushes(list(board.get("review_holds") or []), complete=True)
+            high_priority_outcomes = list(board.get("high_priority_outcomes") or [])
+            self.dispatch_outcome_pushes(high_priority_outcomes)
+            if self.outcome_assessor is not None and high_priority_outcomes:
+                try:
+                    await asyncio.to_thread(self.outcome_assessor, high_priority_outcomes)
+                except Exception:
+                    pass
             # Scoring touches SQLite; keep it off the event loop.
             await asyncio.to_thread(self._maintain_effectiveness, board)
             return work

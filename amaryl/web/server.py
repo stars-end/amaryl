@@ -142,6 +142,7 @@ from .strategy_workspaces import (
 from .push import WebPushBridge
 from .session_events import SessionEventMonitor
 from .strategy import (
+    OutcomeInboxStore,
     build_index as strategy_index,
     build_overview as strategy_overview,
     build_topic as strategy_topic,
@@ -721,6 +722,7 @@ def create_app(
     alert_store = AlertStore.from_config(cfg)
     alert_priority = AlertPriorityService(cfg)
     push_bridge = WebPushBridge(cfg, client=push_client)
+    outcome_store = OutcomeInboxStore(state_dir=cfg.state_dir)
     poller = BoardPoller(
         cfg,
         demo_overlay_fn=_apply_demo_overlay if cfg.demo else None,
@@ -728,6 +730,7 @@ def create_app(
         alert_store=alert_store,
         alert_priority=alert_priority,
         push_bridge=push_bridge,
+        outcome_store=outcome_store,
     )
     agy_manager = create_agy_manager(cfg)
     strategy_agy_holder: dict[str, Any] = {}
@@ -1364,7 +1367,9 @@ def create_app(
         discovery=_strategy_discovery,
         share_deliverer=_build_share_deliverer(cfg),
         share_reader=_build_share_reader(cfg),
+        outcome_store=outcome_store,
     )
+    poller.outcome_assessor = strategy_workspace_service.auto_assess_outcomes
     app.state.strategy_workspace = strategy_workspace_service
     app.state.strategy_agy_handoff = _strategy_agy_handoff
 
@@ -1765,6 +1770,76 @@ def create_app(
     @app.get("/api/strategy/workspaces")
     async def api_strategy_workspaces(_: CallerIdentity = Depends(require_caller)) -> JSONResponse:
         return await _strategy_workspace_call(strategy_workspace_service.snapshot)
+
+    @app.post("/api/strategy/workspaces/outcomes/{bead_id}/state")
+    async def api_strategy_outcome_state(
+        bead_id: str,
+        request: Request,
+        caller: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        body = await _optional_json_body(request)
+        try:
+            safe_id = validate_bead_id(bead_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return await _strategy_authorized_call(
+            strategy_workspace_service.set_outcome_state,
+            safe_id,
+            str(body.get("state") or ""),
+            outcome_key=str(body.get("outcome_key") or ""),
+            principal=_caller_principal(caller),
+            caller=caller,
+            action="strategy_outcome_state",
+            issue_id=safe_id,
+            request_body=body,
+        )
+
+    @app.post("/api/strategy/workspaces/outcomes/{bead_id}/ack")
+    async def api_strategy_outcome_ack(
+        bead_id: str,
+        request: Request,
+        caller: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        body = await _optional_json_body(request)
+        try:
+            safe_id = validate_bead_id(bead_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return await _strategy_authorized_call(
+            strategy_workspace_service.set_outcome_state,
+            safe_id,
+            str(body.get("state") or body.get("reader_state") or ""),
+            outcome_key=str(body.get("outcome_key") or ""),
+            principal=_caller_principal(caller),
+            caller=caller,
+            action="strategy_outcome_ack",
+            issue_id=safe_id,
+            request_body=body,
+        )
+
+    @app.post("/api/strategy/workspaces/outcomes/{bead_id}/assess")
+    async def api_strategy_outcome_assess(
+        bead_id: str,
+        request: Request,
+        caller: CallerIdentity = Depends(require_caller),
+    ) -> JSONResponse:
+        body = await _optional_json_body(request)
+        try:
+            safe_id = validate_bead_id(bead_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        recipients = body.get("recipients")
+        return await _strategy_authorized_call(
+            strategy_workspace_service.assess_outcome,
+            safe_id,
+            outcome_key=str(body.get("outcome_key") or ""),
+            recipients=[str(x) for x in recipients] if isinstance(recipients, list) else None,
+            principal=_caller_principal(caller),
+            caller=caller,
+            action="strategy_outcome_assess",
+            issue_id=safe_id,
+            request_body=body,
+        )
 
     @app.post("/api/strategy/workspaces/select")
     async def api_strategy_workspaces_select(

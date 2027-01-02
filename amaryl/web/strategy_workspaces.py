@@ -38,6 +38,12 @@ from ..config import (
     WorkspacePanelConfig,
     _parse_workspace_config,
 )
+from ..backend import validate_bead_id
+from .strategy import (
+    OutcomeInboxStore,
+    collect_accepted_outcomes,
+    collect_projection_outcome_payloads,
+)
 from ..strategy_handles import (
     HANDOFF_KEY_PREFIX,
     HANDOFF_OMISSIONS,
@@ -1841,6 +1847,7 @@ class StrategyWorkspaceService:
         discovery: Callable[..., Iterable[Mapping[str, Any]]] | None = None,
         share_deliverer: Callable[..., Any] | None = None,
         share_reader: Callable[..., Any] | None = None,
+        outcome_store: OutcomeInboxStore | None = None,
     ) -> None:
         self.cfg = cfg
         self.projects = strategy_workspace_projects(cfg)
@@ -1883,6 +1890,12 @@ class StrategyWorkspaceService:
         self._discovery = discovery
         self._share_deliverer = share_deliverer
         self._share_reader = share_reader
+        if outcome_store is not None:
+            self.outcome_store = outcome_store
+        elif cfg is not None and getattr(cfg, "state_dir", None) is not None:
+            self.outcome_store = OutcomeInboxStore(state_dir=cfg.state_dir)
+        else:
+            self.outcome_store = OutcomeInboxStore(path=base / "strategy-outcome-inbox.json")
 
     def bind_event_loop(self, loop: Any) -> None:
         self._loop_bridge.bind(loop)
@@ -2135,11 +2148,257 @@ class StrategyWorkspaceService:
             "reason": "" if available else "strategy_workspace_unavailable",
             "no_sync_notice": NO_SYNC_NOTICE,
             "omissions": list(HANDOFF_OMISSIONS),
+            "accepted_outcomes": self._accepted_outcomes(),
         }
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             return self._public_snapshot(self._load_locked())
+
+    # -- accepted outcome inbox ------------------------------------------
+
+    def _accepted_outcomes(self) -> list[dict[str, Any]]:
+        if self.cfg is None:
+            payloads: list[Any] = []
+            comments: dict[str, Any] = {}
+            bead_statuses: dict[str, str] = {}
+        else:
+            try:
+                from .. import backend as _backend
+
+                inputs = _backend.load_strategy_outcome_inputs(self.cfg)
+                records = inputs.get("records") or []
+                comments = inputs.get("comments_by_id") or {}
+                payloads = collect_projection_outcome_payloads(self.cfg, records, comments)
+                bead_statuses = {
+                    str(record.get("id")): str(record.get("status") or "")
+                    for record in records
+                    if isinstance(record, Mapping) and record.get("id")
+                }
+            except Exception:
+                payloads = []
+                comments = {}
+                bead_statuses = {}
+        try:
+            return collect_accepted_outcomes(
+                payloads,
+                comments,
+                read_states=self.outcome_store.all_states(),
+                bead_statuses=bead_statuses,
+            )
+        except Exception:
+            return []
+
+    def _find_outcome(self, bead_id: str, outcome_key: str = "") -> dict[str, Any] | None:
+        outcomes = self._accepted_outcomes()
+        if outcome_key:
+            for outcome in outcomes:
+                if str(outcome.get("outcome_key") or "") == outcome_key:
+                    return outcome
+        if bead_id:
+            for outcome in outcomes:
+                if str(outcome.get("bead") or "") == bead_id:
+                    return outcome
+        return None
+
+    def set_outcome_state(
+        self,
+        bead_id: str,
+        state: str,
+        *,
+        outcome_key: str = "",
+        principal: str = "founder",
+    ) -> dict[str, Any]:
+        bead = ""
+        if str(bead_id or "").strip():
+            bead = validate_bead_id(str(bead_id))
+        normalized = str(state or "").strip().lower().replace("-", "_")
+        if normalized not in {"reviewed", "review_later", "unread"}:
+            raise StrategyWorkspaceError(
+                "Unknown outcome read state.",
+                payload={"reason": "invalid_outcome_state"},
+            )
+        target = self._find_outcome(bead, outcome_key=str(outcome_key or "").strip())
+        key = str(outcome_key or "").strip()
+        if target is not None:
+            key = str(target.get("outcome_key") or key or bead)
+        if not key:
+            key = bead
+        if not key:
+            raise StrategyWorkspaceError(
+                "An outcome key or Bead id is required.",
+                payload={"reason": "missing_outcome_key"},
+            )
+        reader = "founder"
+        readers = self.outcome_store.set_state(key, normalized, reader=reader)
+        return {
+            "ok": True,
+            "outcome_key": key,
+            "key": key,
+            "bead": str((target or {}).get("bead") or bead),
+            "reader": reader,
+            "state": normalized,
+            "read_states": readers,
+            "accepted_outcomes": self._accepted_outcomes(),
+        }
+
+    def _outcome_setup_any_principal(
+        self,
+        state: Mapping[str, Any],
+        project: str,
+        client: str,
+    ) -> dict[str, Any] | None:
+        projects = state.get("projects") if isinstance(state.get("projects"), Mapping) else {}
+        row = projects.get(project) if isinstance(projects, Mapping) else None
+        setups = row.get("setups") if isinstance(row, Mapping) else None
+        setup = setups.get(client) if isinstance(setups, Mapping) else None
+        if not isinstance(setup, Mapping):
+            return None
+        if client == "opencode":
+            if not str(setup.get("session_handle") or "").strip():
+                return None
+        elif client == "agy":
+            if not str(setup.get("handoff_key") or "").strip():
+                return None
+        else:
+            return None
+        return dict(setup)
+
+    def _outcome_assessment_prompt(self, outcome: Mapping[str, Any], key: str) -> str:
+        lines = [
+            "Strategy outcome assessment requested.",
+            f"Outcome: {key}",
+            f"Bead: {outcome.get('bead') or ''}",
+            f"Mode: {outcome.get('mode') or ''}",
+            f"Acceptor: {outcome.get('acceptor') or ''}",
+        ]
+        spec_ref = str(outcome.get("outcome_spec_ref") or "").strip()
+        if spec_ref:
+            lines.append(f"Outcome spec: {spec_ref}")
+        evidence = [str(item) for item in (outcome.get("evidence") or []) if str(item).strip()]
+        if evidence:
+            lines.append("Evidence: " + "; ".join(evidence[:3]))
+        implications = [str(item) for item in (outcome.get("implications") or []) if str(item).strip()]
+        if implications:
+            lines.append("Implications: " + "; ".join(implications[:3]))
+        lines.append("Please independently assess this accepted outcome in Beads.")
+        return redact_strategy_text("\n".join(lines))
+
+    def assess_outcome(
+        self,
+        bead_id: str,
+        *,
+        outcome_key: str = "",
+        recipients: Any = None,
+        principal: str = "",
+    ) -> dict[str, Any]:
+        bead = validate_bead_id(str(bead_id or ""))
+        target = self._find_outcome(bead, outcome_key=str(outcome_key or "").strip())
+        if target is None:
+            raise StrategyWorkspaceNotFound("Unknown accepted outcome.")
+        key = str(target.get("outcome_key") or outcome_key or bead)
+        roles = self._normalize_share_roles(
+            recipients if recipients is not None else target.get("notify_roles")
+        )
+        with self._lock:
+            state = self._load_locked()
+        default_project = self.project_ids[0] if self.project_ids else ""
+        rows: list[dict[str, Any]] = []
+        for role in roles:
+            row: dict[str, Any] = {
+                "recipient": role,
+                "role": role,
+                "status": "not_connected",
+                "invited": False,
+                "delivered": False,
+                "reason": "recipient_not_connected",
+                "error": "",
+                "slot": "",
+            }
+            slot = self._resolve_recipient_slot(
+                role, default_project=default_project, state=state
+            )
+            if slot is None:
+                rows.append(row)
+                continue
+            project, client = slot
+            row["slot"] = f"{project}:{client}"
+            if principal:
+                setup = self._share_active_setup(state, project, client, principal)
+            else:
+                setup = self._outcome_setup_any_principal(state, project, client)
+            if setup is None:
+                rows.append(row)
+                continue
+            effective_principal = principal or str(setup.get("principal") or "founder")
+            text = self._outcome_assessment_prompt(target, key)
+            ok, reason = self._dispatch_share_prompt(
+                client,
+                setup,
+                text,
+                principal=effective_principal,
+                idempotency_key=f"outcome-assess:{key}:{role}",
+            )
+            if ok:
+                row.update(
+                    {
+                        "status": "delivered",
+                        "invited": True,
+                        "delivered": True,
+                        "reason": "",
+                        "error": "",
+                    }
+                )
+            else:
+                row.update(
+                    {
+                        "status": "failed",
+                        "invited": True,
+                        "delivered": False,
+                        "reason": reason,
+                        "error": reason,
+                    }
+                )
+            rows.append(row)
+        invited = sum(1 for row in rows if row.get("invited"))
+        delivered = sum(1 for row in rows if row.get("delivered"))
+        result = {
+            "ok": True,
+            "outcome_key": key,
+            "key": key,
+            "bead": bead,
+            "recipients": roles,
+            "recipient_statuses": rows,
+            "invited": invited,
+            "delivered": delivered,
+            "connected": invited,
+            "auto_assessed": not bool(principal),
+        }
+        if principal or invited > 0 or delivered > 0:
+            self.outcome_store.mark_assessed(key, result)
+        return result
+
+    def auto_assess_outcomes(self, outcomes: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+        results: list[dict[str, Any]] = []
+        for outcome in outcomes or []:
+            if not isinstance(outcome, Mapping):
+                continue
+            if not outcome.get("auto_assess"):
+                continue
+            if outcome.get("priority") not in {"urgent", "high"}:
+                continue
+            key = str(outcome.get("outcome_key") or outcome.get("key") or "").strip()
+            bead = str(outcome.get("bead") or key).strip()
+            if not key or not bead:
+                continue
+            if self.outcome_store.assessment_for(key) is not None:
+                continue
+            try:
+                result = self.assess_outcome(bead, outcome_key=key, principal="")
+            except Exception:
+                continue
+            results.append(result)
+        return results
 
     # -- mutation plumbing ------------------------------------------------
 

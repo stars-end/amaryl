@@ -1758,6 +1758,11 @@ def _assemble_state(
         if parsed:
             peer_reviews_by_id[str(cid)] = parsed
 
+    strategy_ids = {str(i.get("id") or "") for i in strategy if i.get("id")}
+    strategy_comments_by_id = {
+        iid: list((comments_by_id or {}).get(iid) or [])
+        for iid in strategy_ids
+    }
     now_iso = now.strftime("%Y-%m-%dT%H:%M:%SZ")
     return {
         "work_view": work_view,
@@ -1783,12 +1788,40 @@ def _assemble_state(
         "all_issues": union_by_id(needs, focus_now, wip, triage_recent, triage_old, closed_clean, all_open),
         "deferred": deferred,
         "strategy": strategy,
+        "strategy_comments_by_id": strategy_comments_by_id,
         "roster_source": roster_source,
         "roster_error": roster_error,
         "lead_status_error": lead_status_error,
         "demo": cfg.demo,
         "queue_source_state": "complete" if cfg.demo else "unavailable",
     }
+
+
+def load_strategy_outcome_inputs(cfg: BoardConfig) -> dict[str, Any]:
+    """Strategy records and their comments for Inbox outcome healing.
+
+    Reads Beads directly so accepted-outcome markers surface on board/workspace
+    reads even when the Strategy helper is offline.
+    """
+    if cfg.demo:
+        raw = load_demo_raw()
+        issues = raw["issues"]
+        records = [
+            i for i in issues
+            if {"strategy-home", "strategy-topic"} & {str(l).lower() for l in (i.get("labels") or [])}
+        ]
+        comments_by_id = {
+            str(i.get("id")): list((raw.get("comments_by_id") or {}).get(str(i.get("id")), []))
+            for i in records
+            if i.get("id")
+        }
+        return {"records": records, "comments_by_id": comments_by_id}
+    records = union_by_id(
+        _bd_json(cfg, ["--readonly", "list", "--flat", "--json", "--limit", "0", "--label", "strategy-home", "--status", "all"], strict=False),
+        _bd_json(cfg, ["--readonly", "list", "--flat", "--json", "--limit", "0", "--label", "strategy-topic", "--status", "all"], strict=False),
+    )
+    comments_by_id = comments_for(cfg, [r for r in records if r.get("id")], fresh=True)
+    return {"records": records, "comments_by_id": comments_by_id}
 
 
 def load_state(cfg: BoardConfig) -> dict[str, Any]:
@@ -1904,8 +1937,8 @@ def load_state(cfg: BoardConfig) -> dict[str, Any]:
         reverse=True,
     )
     candidates = union_by_id(vals["human_gates"], vals["human_labeled"], vals["extra_needs"], vals["focus_labeled"], recent_wip[:12])[:18]
-    comments_by_id = comments_for(cfg, [c for c in candidates if c.get("id")])
     strategy_records = union_by_id(vals["strategy_homes"], vals["strategy_topics"])
+    comments_by_id = comments_for(cfg, [c for c in union_by_id(candidates, strategy_records) if c.get("id")])
 
     return _assemble_state(
         cfg,
