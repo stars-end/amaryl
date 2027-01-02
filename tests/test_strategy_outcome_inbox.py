@@ -32,6 +32,7 @@ from amaryl.web.strategy import (
     derive_outcome_lifecycle,
     normalize_outcome_acceptance,
     outcome_inbox_rows,
+    outcome_record_meta,
     parse_outcome_comment,
 )
 from amaryl.web.strategy_workspaces import (
@@ -120,13 +121,14 @@ def _demo_raw(
     comments: list[dict[str, Any]],
     issue_id: str = "fx-out-1",
     status: str = "closed",
+    labels: list[str] | None = None,
 ) -> dict[str, Any]:
     now = demo_now()
     issue = {
         "id": issue_id,
         "title": "Strategy topic",
         "status": status,
-        "labels": ["strategy-topic"],
+        "labels": list(labels) if labels is not None else ["strategy-topic"],
         "priority": 2,
         "assignee": "",
         "created_at": _iso(now - timedelta(minutes=90)),
@@ -376,6 +378,58 @@ def test_collect_accepted_outcomes_merges_projection_acks_and_founder_state():
     assert by_key["out-routine"]["priority"] is None
 
 
+def test_outcome_record_meta_derives_project_and_topic_from_strategy_records(tmp_path: Path) -> None:
+    cfg = _demo_cfg(tmp_path)
+    meta = outcome_record_meta(
+        [
+            {"id": "topic-alpha", "labels": ["strategy-topic", "domain-alpha"]},
+            {"id": "topic-explicit", "project": "domain-beta", "labels": ["strategy-topic", "domain-alpha"]},
+            {"id": "home-alpha", "labels": ["strategy-home", "domain-alpha"]},
+        ],
+        cfg,
+    )
+    assert meta["topic-alpha"] == {"project": "domain-alpha", "topic": "topic-alpha"}
+    assert meta["topic-explicit"] == {"project": "domain-beta", "topic": "topic-explicit"}
+    assert meta["home-alpha"] == {"project": "domain-alpha", "topic": ""}
+
+    # Marker lines win over record metadata; record metadata fills absent marker fields.
+    overridden = collect_accepted_outcomes(
+        None,
+        {
+            "topic-alpha": [
+                _marker_comment(
+                    comment_id="c-marker-override",
+                    OUTCOME_KEY="out-override",
+                    BEAD="fx-out-1",
+                    MODE="atdd",
+                    PROJECT="marker-project",
+                    TOPIC="marker-topic",
+                )
+            ]
+        },
+        record_meta={"topic-alpha": {"project": "domain-alpha", "topic": "topic-alpha"}},
+    )
+    assert overridden[0]["project"] == "marker-project"
+    assert overridden[0]["topic"] == "marker-topic"
+
+    derived = collect_accepted_outcomes(
+        None,
+        {
+            "topic-alpha": [
+                _marker_comment(
+                    comment_id="c-marker-derived",
+                    OUTCOME_KEY="out-derived",
+                    BEAD="fx-out-1",
+                    MODE="atdd",
+                )
+            ]
+        },
+        record_meta={"topic-alpha": {"project": "domain-alpha", "topic": "topic-alpha"}},
+    )
+    assert derived[0]["project"] == "domain-alpha"
+    assert derived[0]["topic"] == "topic-alpha"
+
+
 def test_board_high_priority_outcomes_heals_from_beads_and_excludes_routine(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -414,6 +468,39 @@ def test_board_high_priority_outcomes_heals_from_beads_and_excludes_routine(
     assert rows["out-missing"]["priority"] == "high"
     assert rows["out-urgent"]["priority"] == "urgent"
     assert rows["out-urgent"]["red_zone"] is True
+
+
+def test_board_high_priority_outcomes_carry_project_and_topic_from_strategy_records(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _demo_cfg(tmp_path)
+    comments = [
+        _marker_comment(comment_id="c-atdd", OUTCOME_KEY="out-1", BEAD="fx-out-1", MODE="atdd"),
+        _marker_comment(comment_id="c-pr", OUTCOME_KEY="out-pr", BEAD="fx-out-1", MODE="routine_pr"),
+    ]
+    monkeypatch.setattr(
+        backend,
+        "load_demo_raw",
+        lambda now=None: _demo_raw(comments=comments, labels=["strategy-topic", "domain-alpha"]),
+    )
+    state = backend.load_state(cfg)
+    board = serialize_board_state(cfg, state)
+    rows = {row["outcome_key"]: row for row in board["high_priority_outcomes"]}
+    assert "out-1" in rows
+    assert "out-pr" not in rows
+    assert rows["out-1"]["project"] == "domain-alpha"
+    assert rows["out-1"]["topic"] == "fx-out-1"
+
+    inbox = collect_outcome_inbox(cfg)
+    inbox_rows = {row["outcome_key"]: row for row in inbox}
+    assert inbox_rows["out-1"]["project"] == "domain-alpha"
+    assert inbox_rows["out-1"]["topic"] == "fx-out-1"
+
+    service = StrategyWorkspaceService(cfg=cfg, state_dir=tmp_path / "svc")
+    snap = service.snapshot()
+    snap_rows = {row["outcome_key"]: row for row in snap["accepted_outcomes"]}
+    assert snap_rows["out-1"]["project"] == "domain-alpha"
+    assert snap_rows["out-1"]["topic"] == "fx-out-1"
 
 
 def test_read_paths_do_not_spawn_strategy_helper_subprocesses(

@@ -37,6 +37,7 @@ from .strategy import (
     collect_accepted_outcomes,
     format_outcome_push_payload,
     outcome_inbox_rows,
+    outcome_record_meta,
 )
 
 STALE_DAYS = 30
@@ -384,6 +385,7 @@ def serialize_board_state(
         strategy_comments,
         read_states=founder_states,
         bead_statuses=bead_statuses,
+        record_meta=outcome_record_meta(st.get("strategy") or [], cfg),
     )
     high_priority_outcomes = outcome_inbox_rows(outcomes)
     if outcome_store is not None:
