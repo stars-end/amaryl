@@ -4916,6 +4916,24 @@ class OutcomeInboxStore:
             return dict(row)
 
 
+def _record_strategy_domain(record: Mapping[str, Any]) -> str:
+    """Read strategy.domain from record metadata (dotted key or nested mapping)."""
+    metadata = _ci_get(record, "metadata", "meta")
+    if not isinstance(metadata, Mapping):
+        return ""
+    for key in ("domain", "project", "project_id", "home", "home_id"):
+        direct = _text(_ci_get(metadata, f"strategy.{key}")).lower()
+        if direct:
+            return direct
+    nested = _ci_get(metadata, "strategy")
+    if isinstance(nested, Mapping):
+        for key in ("domain", "project", "project_id", "home", "home_id"):
+            value = _text(_ci_get(nested, key)).lower()
+            if value:
+                return value
+    return ""
+
+
 def outcome_record_meta(records: Any, cfg: Any = None) -> dict[str, dict[str, str]]:
     """Derive project/topic linkage for strategy records carrying outcome markers."""
     known_projects: set[str] = set()
@@ -4937,6 +4955,8 @@ def outcome_record_meta(records: Any, cfg: Any = None) -> dict[str, dict[str, st
         project = _text(
             _ci_get(record, "project", "project_id", "home", "home_id", "domain")
         ).lower()
+        if not project:
+            project = _record_strategy_domain(record)
         if not project:
             for label in labels:
                 if label in known_projects:

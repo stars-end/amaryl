@@ -392,6 +392,34 @@ def test_outcome_record_meta_derives_project_and_topic_from_strategy_records(tmp
     assert meta["topic-explicit"] == {"project": "domain-beta", "topic": "topic-explicit"}
     assert meta["home-alpha"] == {"project": "domain-alpha", "topic": ""}
 
+    metadata_meta = outcome_record_meta(
+        [
+            {
+                "id": "topic-meta-dotted",
+                "labels": ["strategy-topic", "p1"],
+                "metadata": {"strategy.domain": "domain-meta"},
+            },
+            {
+                "id": "topic-meta-nested",
+                "labels": ["strategy-topic", "v12"],
+                "metadata": {"strategy": {"domain": "domain-nested"}},
+            },
+            {
+                "id": "topic-meta-explicit",
+                "project": "domain-explicit",
+                "labels": ["strategy-topic", "p1"],
+                "metadata": {"strategy.domain": "domain-meta"},
+            },
+        ],
+        cfg,
+    )
+    assert metadata_meta["topic-meta-dotted"] == {"project": "domain-meta", "topic": "topic-meta-dotted"}
+    assert metadata_meta["topic-meta-nested"] == {"project": "domain-nested", "topic": "topic-meta-nested"}
+    assert metadata_meta["topic-meta-explicit"] == {
+        "project": "domain-explicit",
+        "topic": "topic-meta-explicit",
+    }
+
     # Marker lines win over record metadata; record metadata fills absent marker fields.
     overridden = collect_accepted_outcomes(
         None,

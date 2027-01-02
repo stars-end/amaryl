@@ -467,6 +467,10 @@ export function PairedStrategyView({ section, topicId, canOpenWindows = false, o
   const snapshot = support.snapshot ?? fallbackSnapshot
   const overviewResource = useStrategyResource<StrategyOverviewResponse>(STRATEGY_OVERVIEW_KEY, getStrategyOverview)
   const overview = overviewResource.data
+  const snapshotOutcomes = snapshot?.accepted_outcomes
+  const overviewOutcomes = overview?.accepted_outcomes
+  const railOutcomes =
+    snapshotOutcomes && snapshotOutcomes.length > 0 ? snapshotOutcomes : overviewOutcomes
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const workspaceLoading = !error && (!support.checked || (support.supported && !snapshot))
@@ -2161,11 +2165,9 @@ export function PairedStrategyView({ section, topicId, canOpenWindows = false, o
               collapsed={narrow ? false : railCollapsed}
               onCollapsedChange={handleRailCollapsedChange}
               onOpenTopic={openRailTopic}
-              outcomes={overview?.accepted_outcomes ?? snapshot?.accepted_outcomes}
+              outcomes={railOutcomes}
               focusedOutcomeId={linkedOutcomeId || undefined}
-              outcomesLoading={
-                overviewResource.loading && !(overview?.accepted_outcomes ?? snapshot?.accepted_outcomes)
-              }
+              outcomesLoading={overviewResource.loading && !railOutcomes}
               discussionsView={
                 activeTopicId ? (
                   <StrategyTopicReader

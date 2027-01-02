@@ -14,17 +14,20 @@ import type { ReviewLinkIndex } from '../lib/reviewLinks'
 import { reviewForInboxItem } from '../lib/reviewLinks'
 import type { InboxArtifactItem, InboxBriefItem, InboxOutcomeItem, InboxUpdateItem } from './inboxUnifiedModel'
 import {
-  applyOutcomeReadState,
   artifactHeadline,
   artifactMeta,
   briefStale,
   briefTracks,
+  founderOutcomeState,
   inboxRelativeTime,
-  normalizeOutcomeReadState,
+  mergeOutcomeReadOverrides,
   outcomeEvidenceLink,
+  outcomeMutationReadStates,
   outcomeReaderStates,
+  outcomeSpecLink,
   outcomeStrategyHref,
   type HomeInboxSelection,
+  type OutcomeReadState,
 } from './inboxUnifiedModel'
 import { assessStrategyOutcome, setStrategyOutcomeState } from '../api'
 import { WidgetList, type WidgetChoiceSelection } from './WidgetView'
@@ -90,10 +93,25 @@ function OutcomePane({
   isNarrow: boolean
   onBack: () => void
 }) {
-  const [item, setItem] = useState(initialItem)
+  const [overrideState, setOverrideState] = useState<{
+    outcomeKey: string
+    states: Record<string, OutcomeReadState>
+  }>(() => ({ outcomeKey: initialItem.outcomeKey, states: {} }))
   useEffect(() => {
-    setItem(initialItem)
+    setOverrideState((current) => {
+      if (current.outcomeKey !== initialItem.outcomeKey) {
+        return { outcomeKey: initialItem.outcomeKey, states: {} }
+      }
+      const remaining: Record<string, OutcomeReadState> = {}
+      for (const [reader, state] of Object.entries(current.states)) {
+        if (initialItem.readStates[reader] !== state) remaining[reader] = state
+      }
+      if (Object.keys(remaining).length === Object.keys(current.states).length) return current
+      return { outcomeKey: current.outcomeKey, states: remaining }
+    })
   }, [initialItem])
+  const localOverrides = overrideState.outcomeKey === initialItem.outcomeKey ? overrideState.states : {}
+  const item = mergeOutcomeReadOverrides(initialItem, localOverrides)
   const [stateBusy, setStateBusy] = useState(false)
   const [assessBusy, setAssessBusy] = useState(false)
   const [notice, setNotice] = useState('')
@@ -102,6 +120,8 @@ function OutcomePane({
   const urgent = item.priority === 'urgent'
   const age = inboxRelativeTime(item.at)
   const strategyHref = outcomeStrategyHref(item)
+  const specLink = outcomeSpecLink(item.outcomeSpecRef)
+  const founderState = founderOutcomeState(item)
   const evidenceRows = item.evidence.map((entry) => ({ entry, link: outcomeEvidenceLink(entry) }))
   const firstEvidenceLink = evidenceRows.find((row) => row.link)?.link ?? null
   const readerStates = outcomeReaderStates(item)
@@ -112,16 +132,14 @@ function OutcomePane({
     setNotice('')
     try {
       const response = await setStrategyOutcomeState(item.bead || item.outcomeKey, item.outcomeKey, state)
-      let next = item
-      if (response.read_states && typeof response.read_states === 'object') {
-        for (const [reader, value] of Object.entries(response.read_states)) {
-          const normalized = normalizeOutcomeReadState(value)
-          if (normalized) next = applyOutcomeReadState(next, reader, normalized)
-        }
-      } else {
-        next = applyOutcomeReadState(item, 'founder', state)
-      }
-      setItem(next)
+      const responseStates = outcomeMutationReadStates(response, item, { reader: 'founder', state })
+      setOverrideState((current) => ({
+        outcomeKey: item.outcomeKey,
+        states: {
+          ...(current.outcomeKey === item.outcomeKey ? current.states : {}),
+          ...responseStates,
+        },
+      }))
       setNotice(state === 'review_later' ? 'Saved for later.' : 'Marked reviewed.')
     } catch (err) {
       setError(err instanceof Error && err.message ? err.message : 'Could not update the accepted outcome state.')
@@ -213,6 +231,16 @@ function OutcomePane({
             )}
             <span>{item.title}</span>
           </h2>
+          {founderState && (
+            <Badge
+              variant="outline"
+              data-testid="outcome-founder-state"
+              data-state={founderState}
+              className="w-fit text-[10px]"
+            >
+              Founder · {founderState === 'review_later' ? 'review later' : 'reviewed'}
+            </Badge>
+          )}
           {readerStates.length > 0 && (
             <div data-testid="outcome-reader-badges" className="flex flex-wrap items-center gap-1.5">
               <span className="text-[11px] text-muted-foreground">Independent reader states</span>
@@ -263,6 +291,27 @@ function OutcomePane({
               {item.lifecycleState || 'accepted'}
             </dd>
           </dl>
+        </section>
+
+        <section data-testid="outcome-spec" className="flex flex-col gap-1.5 rounded-lg border border-border bg-card px-3.5 py-3">
+          <h3 className="m-0 text-[10.5px] font-semibold tracking-wider text-muted-foreground uppercase">Outcome spec</h3>
+          {!specLink ? (
+            <p className="m-0 text-[12.5px] text-muted-foreground">No outcome spec recorded.</p>
+          ) : specLink.kind === 'text' ? (
+            <p data-testid="outcome-spec-text" className="m-0 break-words font-mono text-[11.5px] text-foreground">
+              {specLink.text}
+            </p>
+          ) : (
+            <a
+              data-testid="outcome-spec-link"
+              data-kind={specLink.kind}
+              href={specLink.href}
+              {...(specLink.kind === 'external' ? { target: '_blank', rel: 'noreferrer' } : {})}
+              className="min-w-0 break-words font-mono text-[11.5px] text-[var(--color-accent-ink)] underline underline-offset-2 hover:opacity-80"
+            >
+              {specLink.label}
+            </a>
+          )}
         </section>
 
         <section
@@ -348,10 +397,22 @@ function OutcomePane({
             variant="outline"
             size="sm"
             data-testid="outcome-review-later"
+            aria-pressed={founderState === 'review_later'}
             disabled={stateBusy}
             onClick={() => void markReadState('review_later')}
           >
             Review later
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-testid="outcome-mark-reviewed"
+            aria-pressed={founderState === 'reviewed'}
+            disabled={stateBusy}
+            onClick={() => void markReadState('reviewed')}
+          >
+            Mark reviewed
           </Button>
           <Button
             type="button"

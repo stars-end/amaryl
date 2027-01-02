@@ -423,9 +423,187 @@ export function outcomeEvidenceLink(entry: string): { href: string; label: strin
   if (!text) return null
   const match = text.match(/https?:\/\/[^\s<>"')]+/i)
   if (!match) return null
-  const href = match[0]
-  const label = text.replace(href, '').replace(/^[\s:–—-]+|[\s:–—-]+$/g, '').trim() || href
+  const raw = match[0]
+  const href = raw.replace(/[.,;]+$/, '')
+  if (!href) return null
+  const label = text.replace(raw, '').replace(/^[\s:–—-]+|[\s:–—-]+$/g, '').trim() || href
   return { href, label }
+}
+
+export type OutcomeSpecLink =
+  | { kind: 'external'; href: string; label: string }
+  | { kind: 'topic'; href: string; label: string }
+  | { kind: 'text'; text: string }
+
+const PINNED_SPEC_RE = /^([A-Za-z0-9][A-Za-z0-9_.-]*)\/([A-Za-z0-9][A-Za-z0-9_.-]*)@([0-9a-fA-F]{40}):(\S+)$/
+const TOPIC_SPEC_RE = /^([A-Za-z0-9][A-Za-z0-9._-]*)#([A-Za-z0-9][A-Za-z0-9._-]*)$/
+
+/**
+ * Resolve an outcome_spec.ref into a safe link target: validated http(s) URLs
+ * stay external, pinned GitHub refs map to their blob URL, and topic#comment
+ * refs become Strategy topic hash links. Anything else is plain text, so
+ * javascript:/data:/file: and local paths never become clickable.
+ */
+export function outcomeSpecLink(ref: string | null | undefined): OutcomeSpecLink | null {
+  const text = String(ref || '').trim()
+  if (!text) return null
+  if (/^https?:\/\//i.test(text)) {
+    try {
+      const url = new URL(text)
+      if ((url.protocol === 'http:' || url.protocol === 'https:') && url.hostname) {
+        return { kind: 'external', href: url.toString(), label: text }
+      }
+    } catch {
+      // Fall through to the plain-text fallback.
+    }
+    return { kind: 'text', text }
+  }
+  const pinned = text.match(PINNED_SPEC_RE)
+  if (pinned) {
+    const [, owner, repo, sha, path] = pinned
+    const segments = path.split('/')
+    const safePath =
+      segments.length > 0 &&
+      segments.every((segment) => segment.length > 0 && segment !== '.' && segment !== '..') &&
+      !/[\s<>"?#]/.test(path)
+    if (safePath) {
+      return {
+        kind: 'external',
+        href: `https://github.com/${owner}/${repo}/blob/${sha.toLowerCase()}/${path}`,
+        label: text,
+      }
+    }
+    return { kind: 'text', text }
+  }
+  const topic = text.match(TOPIC_SPEC_RE)
+  if (topic) {
+    const [, topicId] = topic
+    if (!topicId.includes('..')) {
+      return {
+        kind: 'topic',
+        href: `#/w/strategy?topic=${encodeURIComponent(topicId)}`,
+        label: text,
+      }
+    }
+  }
+  return { kind: 'text', text }
+}
+
+/** Normalize a state response's read-state map, falling back to the acting reader. */
+export function outcomeReadStateMap(
+  readStates: Record<string, unknown> | null | undefined,
+  fallback?: { reader: string; state: OutcomeReadState | string },
+): Record<string, OutcomeReadState> {
+  const out: Record<string, OutcomeReadState> = {}
+  if (readStates && typeof readStates === 'object' && !Array.isArray(readStates)) {
+    for (const [reader, value] of Object.entries(readStates)) {
+      const id = String(reader || '').trim().toLowerCase()
+      const normalized = normalizeOutcomeReadState(value)
+      if (id && normalized) out[id] = normalized
+    }
+  }
+  if (fallback) {
+    const id = String(fallback.reader || '').trim().toLowerCase()
+    const normalized = normalizeOutcomeReadState(fallback.state)
+    if (id && normalized && !(id in out)) out[id] = normalized
+  }
+  return out
+}
+
+/** Read states from an outcome mutation response, preferring accepted_outcomes when needed. */
+export function outcomeMutationReadStates(
+  response: {
+    read_states?: Record<string, string> | null
+    accepted_outcomes?: readonly AcceptedOutcomeRow[] | null
+  },
+  item: Pick<InboxOutcomeItem, 'outcomeKey' | 'bead'>,
+  fallback: { reader: string; state: OutcomeReadState | string },
+): Record<string, OutcomeReadState> {
+  let states: Record<string, unknown> | null | undefined = response.read_states
+  if (!states && Array.isArray(response.accepted_outcomes)) {
+    const match = response.accepted_outcomes.find((row) => {
+      const key = String(row.outcome_key || row.key || row.bead || '').trim()
+      return key === item.outcomeKey || String(row.bead || '').trim() === item.bead
+    })
+    states = match?.read_states
+  }
+  return outcomeReadStateMap(states, fallback)
+}
+
+export type OutcomeReadOverrideMap = Record<string, Record<string, OutcomeReadState>>
+
+/** Merge local read-state overrides over an incoming outcome row. */
+export function mergeOutcomeReadOverrides(
+  item: InboxOutcomeItem,
+  overrides?: Readonly<Record<string, OutcomeReadState>> | null,
+): InboxOutcomeItem {
+  if (!overrides) return item
+  let next = item
+  for (const [reader, state] of Object.entries(overrides)) {
+    const id = String(reader || '').trim().toLowerCase()
+    const normalized = normalizeOutcomeReadState(state)
+    if (!id || !normalized) continue
+    if (next.readStates[id] === normalized) continue
+    next = applyOutcomeReadState(next, id, normalized)
+  }
+  return next
+}
+
+export function mergeOutcomeItemsWithOverrides(
+  items: readonly InboxOutcomeItem[],
+  overrides: Readonly<OutcomeReadOverrideMap>,
+): InboxOutcomeItem[] {
+  return items.map((item) => mergeOutcomeReadOverrides(item, overrides[item.outcomeKey]))
+}
+
+/** Drop local overrides once the incoming server row already carries their state. */
+export function pruneOutcomeReadOverrides(
+  overrides: Readonly<OutcomeReadOverrideMap>,
+  items: readonly InboxOutcomeItem[],
+): OutcomeReadOverrideMap {
+  const byKey = new Map(items.map((item) => [item.outcomeKey, item]))
+  const next: OutcomeReadOverrideMap = {}
+  for (const [key, states] of Object.entries(overrides)) {
+    const item = byKey.get(key)
+    const remaining: Record<string, OutcomeReadState> = {}
+    for (const [reader, state] of Object.entries(states || {})) {
+      const id = String(reader || '').trim().toLowerCase()
+      const normalized = normalizeOutcomeReadState(state)
+      if (!id || !normalized) continue
+      if (item && item.readStates[id] === normalized) continue
+      remaining[id] = normalized
+    }
+    if (Object.keys(remaining).length > 0) next[key] = remaining
+  }
+  return next
+}
+
+export function outcomeReadOverridesEqual(
+  a: Readonly<OutcomeReadOverrideMap>,
+  b: Readonly<OutcomeReadOverrideMap>,
+): boolean {
+  const aKeys = Object.keys(a)
+  const bKeys = Object.keys(b)
+  if (aKeys.length !== bKeys.length) return false
+  for (const key of aKeys) {
+    const left = a[key]
+    const right = b[key]
+    if (!right) return false
+    const leftEntries = Object.entries(left)
+    if (leftEntries.length !== Object.keys(right).length) return false
+    for (const [reader, state] of leftEntries) {
+      if (right[reader] !== state) return false
+    }
+  }
+  return true
+}
+
+/** Founder review state that should surface as a visible pill (null when unread/absent). */
+export function founderOutcomeState(
+  item: Pick<InboxOutcomeItem, 'readStates'>,
+): OutcomeReadState | null {
+  const state = item.readStates?.founder
+  return state === 'review_later' || state === 'reviewed' ? state : null
 }
 
 /**

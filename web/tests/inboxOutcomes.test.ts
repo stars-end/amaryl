@@ -16,12 +16,19 @@ import {
   buildOutcomeItems,
   defaultHomeInboxSelection,
   findHomeInboxSelection,
+  founderOutcomeState,
   isRoutineOutcomeMode,
+  mergeOutcomeItemsWithOverrides,
+  mergeOutcomeReadOverrides,
   outcomeEvidenceLink,
+  outcomeMutationReadStates,
   outcomePriority,
+  outcomeReadOverridesEqual,
   outcomeReaderStates,
+  outcomeSpecLink,
   outcomeStrategyHref,
   outcomeUnreadReaders,
+  pruneOutcomeReadOverrides,
 } from '../src/inbox/inboxUnifiedModel.ts'
 import { parseAcceptedOutcomeRows } from '../src/api.ts'
 import type { AcceptedOutcomeRow } from '../src/types.ts'
@@ -312,4 +319,187 @@ test('Strategy companion rail focuses the deep-linked accepted outcome in decisi
     createElement(StrategyCompanionRailView as never, railBaseProps() as never),
   )
   assert.ok(!/data-testid="strategy-companion-outcomes"/.test(plain), 'rail without outcomes keeps the existing decisions view')
+})
+
+const specSha = '0123456789abcdef0123456789abcdef01234567'
+
+test('outcome spec refs map safely to external, github, topic links or plain text', () => {
+  assert.deepEqual(outcomeSpecLink('https://example.com/specs/outcome-1'), {
+    kind: 'external',
+    href: 'https://example.com/specs/outcome-1',
+    label: 'https://example.com/specs/outcome-1',
+  })
+  assert.equal(outcomeSpecLink('http://example.com/specs/outcome-1')?.kind, 'external')
+  assert.deepEqual(outcomeSpecLink(`owner/repo@${specSha}:docs/spec.md`), {
+    kind: 'external',
+    href: `https://github.com/owner/repo/blob/${specSha}/docs/spec.md`,
+    label: `owner/repo@${specSha}:docs/spec.md`,
+  })
+  assert.deepEqual(outcomeSpecLink('topic-alpha#c-1'), {
+    kind: 'topic',
+    href: '#/w/strategy?topic=topic-alpha',
+    label: 'topic-alpha#c-1',
+  })
+  for (const unsafe of [
+    'javascript:alert(1)',
+    'data:text/html,<script>alert(1)</script>',
+    'file:///etc/passwd',
+    '/var/local/spec.md',
+    '../secrets.md',
+    `owner/repo@${specSha.slice(0, 12)}:docs/spec.md`,
+    `owner/repo@${specSha}:../secret.md`,
+    'topic-alpha#',
+    '#c-1',
+  ]) {
+    assert.deepEqual(outcomeSpecLink(unsafe), { kind: 'text', text: unsafe }, unsafe)
+  }
+  assert.equal(outcomeSpecLink(''), null)
+  assert.equal(outcomeSpecLink('   '), null)
+})
+
+test('outcome evidence links strip trailing sentence punctuation', () => {
+  assert.deepEqual(outcomeEvidenceLink('See https://example.com/evidence/1.'), {
+    href: 'https://example.com/evidence/1',
+    label: 'See',
+  })
+  assert.deepEqual(outcomeEvidenceLink('See https://example.com/evidence/2;'), {
+    href: 'https://example.com/evidence/2',
+    label: 'See',
+  })
+  assert.deepEqual(outcomeEvidenceLink('https://example.com/evidence/3,'), {
+    href: 'https://example.com/evidence/3',
+    label: 'https://example.com/evidence/3',
+  })
+})
+
+test('OutcomePane renders safe outcome spec links and plain fallback', () => {
+  const httpsHtml = renderPane(rawOutcome({ outcome_spec_ref: 'https://example.com/specs/1' }))
+  assert.match(httpsHtml, /data-testid="outcome-spec"/)
+  assert.match(httpsHtml, /Outcome spec/)
+  assert.match(httpsHtml, /data-testid="outcome-spec-link"[^>]*href="https:\/\/example\.com\/specs\/1"/)
+  assert.match(httpsHtml, /data-testid="outcome-spec-link"[^>]*target="_blank"/)
+
+  const pinnedHtml = renderPane(rawOutcome({ outcome_spec_ref: `owner/repo@${specSha}:docs/spec.md` }))
+  assert.match(
+    pinnedHtml,
+    new RegExp(`data-testid="outcome-spec-link"[^>]*href="https://github\\.com/owner/repo/blob/${specSha}/docs/spec\\.md"`),
+  )
+
+  const topicHtml = renderPane(rawOutcome({ outcome_spec_ref: 'topic-alpha#c-1' }))
+  assert.match(topicHtml, /data-testid="outcome-spec-link"[^>]*href="#\/w\/strategy\?topic=topic-alpha"/)
+  assert.ok(!/data-testid="outcome-spec-link"[^>]*target="_blank"/.test(topicHtml), 'topic links stay in-app')
+
+  const unsafeHtml = renderPane(rawOutcome({ outcome_spec_ref: 'javascript:alert(1)' }))
+  assert.match(unsafeHtml, /data-testid="outcome-spec-text"/)
+  assert.ok(!/href="javascript:/.test(unsafeHtml), 'unsafe refs never become links')
+
+  const emptyHtml = renderPane(rawOutcome({ outcome_spec_ref: '' }))
+  assert.match(emptyHtml, /No outcome spec recorded\./)
+})
+
+test('OutcomePane surfaces founder review state and Mark reviewed action', () => {
+  const reviewLater = renderPane(
+    rawOutcome({ read_states: { founder: 'review_later', 'role-beta': 'unread' } }),
+  )
+  assert.match(reviewLater, /data-testid="outcome-founder-state"[^>]*data-state="review_later"/)
+  assert.match(reviewLater, /data-testid="outcome-review-later"[^>]*aria-pressed="true"/)
+  assert.match(reviewLater, /data-testid="outcome-mark-reviewed"[^>]*aria-pressed="false"/)
+  assert.match(reviewLater, /Mark reviewed/)
+  assert.match(
+    reviewLater,
+    /data-testid="outcome-reader-badge"[^>]*data-reader="role-beta"[^>]*data-state="unread"/,
+  )
+
+  const reviewed = renderPane(
+    rawOutcome({ read_states: { founder: 'reviewed', 'role-beta': 'unread' } }),
+  )
+  assert.match(reviewed, /data-testid="outcome-founder-state"[^>]*data-state="reviewed"/)
+  assert.match(reviewed, /data-testid="outcome-mark-reviewed"[^>]*aria-pressed="true"/)
+  assert.match(reviewed, /data-testid="outcome-review-later"[^>]*aria-pressed="false"/)
+
+  const unread = renderPane(
+    rawOutcome({ read_states: { founder: 'unread', 'role-beta': 'unread' } }),
+  )
+  assert.ok(!/data-testid="outcome-founder-state"/.test(unread))
+})
+
+test('Strategy companion rail renders outcome spec link and founder review state', () => {
+  const items = buildOutcomeItems([
+    rawOutcome({
+      outcome_spec_ref: `owner/repo@${specSha}:docs/spec.md`,
+      read_states: { founder: 'review_later', 'role-beta': 'unread' },
+    }),
+  ])
+  const html = renderToStaticMarkup(
+    createElement(StrategyCompanionRailView as never, railBaseProps({
+      items,
+      focusedId: 'fx-out-1',
+    }) as never),
+  )
+  assert.match(html, /data-testid="strategy-companion-outcome-spec"/)
+  assert.match(
+    html,
+    new RegExp(
+      `data-testid="strategy-companion-outcome-spec-link"[^>]*href="https://github\\.com/owner/repo/blob/${specSha}/docs/spec\\.md"`,
+    ),
+  )
+  assert.match(html, /data-testid="strategy-companion-outcome-founder-state"[^>]*data-state="review_later"/)
+  assert.match(html, /data-testid="strategy-companion-outcome-review-later"[^>]*aria-pressed="true"/)
+  assert.match(html, /data-testid="strategy-companion-outcome-mark-reviewed"[^>]*aria-pressed="false"/)
+  assert.match(html, /Mark reviewed/)
+  assert.match(
+    html,
+    /data-testid="strategy-companion-outcome-reader"[^>]*data-reader="role-beta"[^>]*data-state="unread"/,
+  )
+})
+
+test('local founder read-state overrides survive stale props until server matches', () => {
+  const stale = buildOutcomeItems([rawOutcome({ read_states: { 'role-beta': 'unread' } })])[0]
+  const overrides = { [stale.outcomeKey]: { founder: 'review_later' as const } }
+  const merged = mergeOutcomeReadOverrides(stale, overrides[stale.outcomeKey])
+  assert.equal(merged.readStates.founder, 'review_later')
+  assert.equal(merged.readStates['role-beta'], 'unread')
+  assert.equal(founderOutcomeState(merged), 'review_later')
+
+  const staleWithFounderReviewed = buildOutcomeItems([
+    rawOutcome({ read_states: { founder: 'reviewed', 'role-beta': 'unread' } }),
+  ])[0]
+  const survived = mergeOutcomeItemsWithOverrides([staleWithFounderReviewed], overrides)[0]
+  assert.equal(survived.readStates.founder, 'review_later')
+  assert.equal(survived.readStates['role-beta'], 'unread')
+
+  const serverMatch = buildOutcomeItems([
+    rawOutcome({ read_states: { founder: 'review_later', 'role-beta': 'unread' } }),
+  ])
+  assert.deepEqual(pruneOutcomeReadOverrides(overrides, serverMatch), {})
+  assert.deepEqual(pruneOutcomeReadOverrides(overrides, [stale]), overrides)
+  assert.equal(outcomeReadOverridesEqual(overrides, pruneOutcomeReadOverrides(overrides, [stale])), true)
+})
+
+test('outcome mutation read states prefer response map then accepted outcomes fallback', () => {
+  const item = buildOutcomeItems([rawOutcome()])[0]
+  assert.deepEqual(
+    outcomeMutationReadStates(
+      { read_states: { founder: 'review_later' } },
+      item,
+      { reader: 'founder', state: 'reviewed' },
+    ),
+    { founder: 'review_later' },
+  )
+  assert.deepEqual(
+    outcomeMutationReadStates(
+      {
+        accepted_outcomes: [
+          rawOutcome({ read_states: { founder: 'reviewed', 'role-beta': 'unread' } }),
+        ],
+      },
+      item,
+      { reader: 'founder', state: 'review_later' },
+    ),
+    { founder: 'reviewed', 'role-beta': 'unread' },
+  )
+  assert.deepEqual(
+    outcomeMutationReadStates({}, item, { reader: 'founder', state: 'reviewed' }),
+    { founder: 'reviewed' },
+  )
 })

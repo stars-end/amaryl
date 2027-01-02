@@ -15,11 +15,17 @@ import type {
   StrategyTopicResponse,
 } from '../../types'
 import {
-  applyOutcomeReadStatesResponse,
   buildOutcomeItems,
+  founderOutcomeState,
+  mergeOutcomeItemsWithOverrides,
   outcomeEvidenceLink,
+  outcomeMutationReadStates,
+  outcomeReadOverridesEqual,
   outcomeReaderStates,
+  outcomeSpecLink,
+  pruneOutcomeReadOverrides,
   type InboxOutcomeItem,
+  type OutcomeReadOverrideMap,
 } from '../../inbox/inboxUnifiedModel'
 import type { StrategySection } from '../../app/route'
 import { ArtifactSidePane } from '../artifacts/ArtifactSidePane'
@@ -567,10 +573,17 @@ function outcomeRailStateLabel(state: string): string {
  * independent badge; asking for an independent assessment is always explicit.
  */
 function CompanionOutcomesPanel({ state }: { state: StrategyCompanionOutcomeState }) {
-  const [rows, setRows] = useState<InboxOutcomeItem[]>(() => [...state.items])
+  const [overrides, setOverrides] = useState<OutcomeReadOverrideMap>({})
   useEffect(() => {
-    setRows([...state.items])
+    setOverrides((current) => {
+      const next = pruneOutcomeReadOverrides(current, state.items)
+      return outcomeReadOverridesEqual(current, next) ? current : next
+    })
   }, [state.items])
+  const rows = useMemo(
+    () => mergeOutcomeItemsWithOverrides(state.items, overrides),
+    [state.items, overrides],
+  )
   const focusedKey = useMemo(() => {
     const target = String(state.focusedId || '').trim()
     if (!target) return ''
@@ -604,13 +617,11 @@ function CompanionOutcomesPanel({ state }: { state: StrategyCompanionOutcomeStat
     setNotice('')
     try {
       const response = await setStrategyOutcomeState(item.bead || item.outcomeKey, item.outcomeKey, nextState)
-      setRows((current) =>
-        current.map((row) =>
-          row.key === item.key
-            ? applyOutcomeReadStatesResponse(row, response.read_states, { reader: 'founder', state: nextState })
-            : row,
-        ),
-      )
+      const responseStates = outcomeMutationReadStates(response, item, { reader: 'founder', state: nextState })
+      setOverrides((current) => ({
+        ...current,
+        [item.outcomeKey]: { ...(current[item.outcomeKey] || {}), ...responseStates },
+      }))
       setNotice(nextState === 'review_later' ? 'Saved for later.' : 'Marked reviewed.')
     } catch (err) {
       setError(err instanceof Error && err.message ? err.message : 'Could not update the accepted outcome state.')
@@ -704,6 +715,8 @@ function CompanionOutcomesPanel({ state }: { state: StrategyCompanionOutcomeStat
             const urgent = item.priority === 'urgent'
             const focused = item.key === focusedKey
             const readerStates = outcomeReaderStates(item)
+            const founderState = founderOutcomeState(item)
+            const specLink = outcomeSpecLink(item.outcomeSpecRef)
             const evidenceRows = item.evidence.map((entry) => ({ entry, link: outcomeEvidenceLink(entry) }))
             return (
               <li key={item.key} className="min-w-0">
@@ -785,6 +798,15 @@ function CompanionOutcomesPanel({ state }: { state: StrategyCompanionOutcomeStat
                       })}
                     </div>
                   ) : null}
+                  {founderState ? (
+                    <span
+                      data-testid="strategy-companion-outcome-founder-state"
+                      data-state={founderState}
+                      className="w-fit rounded-full border border-border px-1.5 text-[10px] leading-4 text-muted-foreground"
+                    >
+                      Founder · {founderState === 'review_later' ? 'review later' : 'reviewed'}
+                    </span>
+                  ) : null}
                   {active ? (
                     <div data-testid="strategy-companion-outcome-detail" className="flex min-w-0 flex-col gap-2 text-[11px]">
                       <div data-testid="strategy-companion-outcome-requested" className="flex min-w-0 flex-col gap-0.5">
@@ -816,6 +838,31 @@ function CompanionOutcomesPanel({ state }: { state: StrategyCompanionOutcomeStat
                         <p className="m-0 break-words text-muted-foreground">
                           Lifecycle: {item.lifecycleState || 'accepted'}
                         </p>
+                      </div>
+                      <div data-testid="strategy-companion-outcome-spec" className="flex min-w-0 flex-col gap-0.5">
+                        <h4 className="m-0 text-[10px] font-semibold tracking-wide text-muted-foreground uppercase">
+                          Outcome spec
+                        </h4>
+                        {!specLink ? (
+                          <p className="m-0 text-muted-foreground">No outcome spec recorded.</p>
+                        ) : specLink.kind === 'text' ? (
+                          <p
+                            data-testid="strategy-companion-outcome-spec-text"
+                            className="m-0 break-words font-mono text-foreground"
+                          >
+                            {specLink.text}
+                          </p>
+                        ) : (
+                          <a
+                            data-testid="strategy-companion-outcome-spec-link"
+                            data-kind={specLink.kind}
+                            href={specLink.href}
+                            {...(specLink.kind === 'external' ? { target: '_blank', rel: 'noreferrer' } : {})}
+                            className="break-words font-mono text-[var(--color-accent-ink)] underline underline-offset-2 hover:opacity-80"
+                          >
+                            {specLink.label}
+                          </a>
+                        )}
                       </div>
                       <div data-testid="strategy-companion-outcome-evidence" className="flex min-w-0 flex-col gap-0.5">
                         <h4 className="m-0 text-[10px] font-semibold tracking-wide text-muted-foreground uppercase">
@@ -865,11 +912,22 @@ function CompanionOutcomesPanel({ state }: { state: StrategyCompanionOutcomeStat
                         <button
                           type="button"
                           data-testid="strategy-companion-outcome-review-later"
+                          aria-pressed={founderState === 'review_later'}
                           disabled={stateBusy}
                           onClick={() => void markState(item, 'review_later')}
                           className="min-h-7 cursor-pointer rounded-md border border-border bg-background px-2 text-[10.5px] font-medium text-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                         >
                           Review later
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="strategy-companion-outcome-mark-reviewed"
+                          aria-pressed={founderState === 'reviewed'}
+                          disabled={stateBusy}
+                          onClick={() => void markState(item, 'reviewed')}
+                          className="min-h-7 cursor-pointer rounded-md border border-border bg-background px-2 text-[10.5px] font-medium text-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                        >
+                          Mark reviewed
                         </button>
                         <button
                           type="button"
@@ -1331,10 +1389,14 @@ export function StrategyCompanionRail({
     () => decisionView.entries.filter((entry) => !isDisposableStrategyRecord(entry.id, entry.title)),
     [decisionView.entries],
   )
-  const outcomeItems = useMemo(
-    () => buildOutcomeItems(outcomesProp ?? overview?.accepted_outcomes ?? []),
-    [outcomesProp, overview],
-  )
+  const outcomeItems = useMemo(() => {
+    const primary = outcomesProp && outcomesProp.length > 0 ? outcomesProp : null
+    const fallback =
+      overview?.accepted_outcomes && overview.accepted_outcomes.length > 0
+        ? overview.accepted_outcomes
+        : null
+    return buildOutcomeItems(primary ?? fallback ?? outcomesProp ?? overview?.accepted_outcomes ?? [])
+  }, [outcomesProp, overview])
   const outcomeReaderLabels = useMemo(() => {
     const labels: Record<string, string> = {}
     const add = (entry: unknown) => {
