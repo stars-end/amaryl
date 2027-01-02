@@ -722,7 +722,6 @@ export function PairedStrategyView({ section, topicId, canOpenWindows = false, o
     scrollTopRef.current = typeof record?.scroll?.agy === 'number' ? record.scroll.agy : 0
     // A deep-linked or opened topic and a section deep link stay visible across project switches.
     if (activeTopicRef.current) {
-      setRailTab('discussions')
       revealRailForTopic()
       return
     }
