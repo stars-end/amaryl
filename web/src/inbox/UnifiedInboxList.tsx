@@ -4,7 +4,7 @@
 // Answered state belongs to the caller, so it survives the list unmounting (a
 // phone shows the list or the pane, never both).
 import type { CSSProperties, ReactNode } from 'react'
-import { AlertTriangle, Check, ChevronDown, ChevronRight, GitPullRequest, MessageSquare, RefreshCw, ScrollText, Settings } from 'lucide-react'
+import { AlertTriangle, Check, CheckCircle2, ChevronDown, ChevronRight, GitPullRequest, MessageSquare, RefreshCw, ScrollText, Settings } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -18,7 +18,7 @@ import { formatBriefTime, resolveProductDisplayName } from '../views/homeScopesM
 import type { ReviewLinkIndex } from '../lib/reviewLinks'
 import { reviewForInboxItem } from '../lib/reviewLinks'
 import { OpenReviewAction } from '../components/OpenReviewAction'
-import type { HomeInboxData, HomeInboxSectionId, HomeInboxSelection, InboxArtifactItem, InboxArtifactRow, InboxBriefItem, InboxUpdateItem } from './inboxUnifiedModel'
+import type { HomeInboxData, HomeInboxSectionId, HomeInboxSelection, InboxArtifactItem, InboxArtifactRow, InboxBriefItem, InboxOutcomeItem, InboxUpdateItem } from './inboxUnifiedModel'
 import {
   alertInboxSeverity,
   askKey,
@@ -29,6 +29,7 @@ import {
   gatePillLabel,
   HOME_INBOX_SECTION_LABELS,
   inboxRelativeTime,
+  outcomeUnreadReaders,
 } from './inboxUnifiedModel'
 
 export interface UnifiedInboxListProps {
@@ -368,6 +369,94 @@ export function UnifiedInboxRow({ item, selected, repoHues, leads = [], refreshi
   )
 }
 
+/**
+ * One accepted-outcome row. Urgent rows (Red Zone / invalidated premise) carry
+ * the risk treatment and sit above High rows; each non-founder reader's unread
+ * badge renders independently from `read_states`.
+ */
+export function OutcomeRow({
+  item,
+  selected,
+  onSelect,
+}: {
+  item: InboxOutcomeItem
+  selected: HomeInboxSelection
+  onSelect: (key: string) => void
+}) {
+  const isSelected = selected.kind === 'outcome' && selected.key === item.key
+  const urgent = item.priority === 'urgent'
+  const age = inboxRelativeTime(item.at)
+  const unread = outcomeUnreadReaders(item)
+  return (
+    <div
+      className={cn(
+        'mb-1 flex items-center rounded-lg border transition-colors',
+        urgent
+          ? isSelected
+            ? 'border-[var(--risk-border)] bg-muted'
+            : 'border-[var(--risk-border)] bg-[var(--risk-bg)]'
+          : rowTone(isSelected),
+      )}
+      data-selected={isSelected ? 'true' : undefined}
+      data-testid="inbox-outcome-row"
+      data-key={item.key}
+      data-outcome-key={item.outcomeKey}
+      data-bead={item.bead}
+      data-priority={item.priority}
+      data-tier={item.tier}
+    >
+      <RowButton
+        isSelected={isSelected}
+        onClick={() => onSelect(item.key)}
+        mark={
+          urgent ? (
+            <AlertTriangle className="size-3.5 shrink-0 text-[var(--color-risk)]" aria-hidden />
+          ) : (
+            <CheckCircle2 className="size-3.5 shrink-0 text-[var(--color-live)]" aria-hidden />
+          )
+        }
+        markTop="mt-0.5"
+      >
+        <span className="flex min-w-0 items-start gap-1.5">
+          <span className="line-clamp-2 min-w-0 flex-1 text-[12.5px] leading-4.5 font-medium text-foreground">{item.title}</span>
+          <Badge
+            variant="outline"
+            className={cn('shrink-0 text-[10px]', urgent && 'border-[var(--risk-border)] text-[var(--color-risk)]')}
+          >
+            {urgent ? 'Urgent' : 'High'}
+          </Badge>
+        </span>
+        <span className="flex min-w-0 flex-wrap items-center gap-1.5 text-[11px] leading-4 text-muted-foreground">
+          <span className="min-w-0 truncate">{item.modeLabel}</span>
+          {item.bead && (
+            <>
+              <span aria-hidden>·</span>
+              <span className="min-w-0 truncate font-mono text-[10.5px]">{item.bead}</span>
+            </>
+          )}
+          {age && (
+            <>
+              <span aria-hidden>·</span>
+              <span className="shrink-0 font-mono tabular-nums">{age}</span>
+            </>
+          )}
+          {unread.map((reader) => (
+            <span
+              key={reader}
+              data-testid="inbox-outcome-reader-badge"
+              data-reader={reader}
+              title={`${reader} has not read this outcome`}
+              className="shrink-0 rounded-full border border-border px-1.5 font-mono text-[10px] leading-4 text-foreground"
+            >
+              {reader} unread
+            </span>
+          ))}
+        </span>
+      </RowButton>
+    </div>
+  )
+}
+
 /** Section heading with its count badge. */
 function SectionHeading({ label, count, className }: { label: string; count: number; className?: string }) {
   return (
@@ -434,6 +523,9 @@ export function UnifiedInboxList({
   onDoneArtifact,
 }: UnifiedInboxListProps) {
   const selectedGateId = selected.kind === 'gate' ? selected.item.id : null
+  const outcomes = data.outcomes ?? []
+  const urgentOutcomes = outcomes.filter((item) => item.priority === 'urgent')
+  const highOutcomes = outcomes.filter((item) => item.priority === 'high')
   // The bucket is stated, not inferred from the tone: a withdrawn row is muted, but it is not answered.
   const gateRow = (tone: 'risk' | 'muted', bucket?: 'withdrawn') => (item: (typeof data.priority)[number]) => (
     <InboxRow key={item.id} item={item} selectedId={selectedGateId} onSelect={(id) => onSelect(askKey(id))} tone={tone} bucket={bucket} />
@@ -496,6 +588,22 @@ export function UnifiedInboxList({
               </section>
             )}
           </>
+        )}
+        {urgentOutcomes.length > 0 && (
+          <section aria-label="Urgent outcomes" data-testid="inbox-outcomes-urgent">
+            <SectionHeading label="Urgent outcomes" count={urgentOutcomes.length} className="pt-1" />
+            {urgentOutcomes.map((item) => (
+              <OutcomeRow key={item.key} item={item} selected={selected} onSelect={onSelect} />
+            ))}
+          </section>
+        )}
+        {highOutcomes.length > 0 && (
+          <section aria-label="High-priority outcomes" data-testid="inbox-outcomes-high">
+            <SectionHeading label="High-priority outcomes" count={highOutcomes.length} className="pt-1" />
+            {highOutcomes.map((item) => (
+              <OutcomeRow key={item.key} item={item} selected={selected} onSelect={onSelect} />
+            ))}
+          </section>
         )}
         {(data.withdrawn || []).length > 0 && (
           <section aria-label="Withdrawn by owner" data-testid="inbox-withdrawn" className="mt-2">

@@ -2,8 +2,8 @@
 // shows the owner's card (only a gate resolves under passkey); a brief, an
 // artifact or an update reads here. On a phone the pane replaces the list and
 // gets a Back header.
-import { useState, type ReactNode } from 'react'
-import { ArrowLeft, Check, ExternalLink, MessageSquare, RefreshCw, ScrollText } from 'lucide-react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { AlertTriangle, ArrowLeft, Check, CheckCircle2, ExternalLink, MessageSquare, RefreshCw, ScrollText } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -12,8 +12,21 @@ import { formatPTTooltip } from '../utils/time'
 import type { LeadRow, SoftAlert } from '../types'
 import type { ReviewLinkIndex } from '../lib/reviewLinks'
 import { reviewForInboxItem } from '../lib/reviewLinks'
-import type { InboxArtifactItem, InboxBriefItem, InboxUpdateItem } from './inboxUnifiedModel'
-import { artifactHeadline, artifactMeta, briefStale, briefTracks, type HomeInboxSelection } from './inboxUnifiedModel'
+import type { InboxArtifactItem, InboxBriefItem, InboxOutcomeItem, InboxUpdateItem } from './inboxUnifiedModel'
+import {
+  applyOutcomeReadState,
+  artifactHeadline,
+  artifactMeta,
+  briefStale,
+  briefTracks,
+  inboxRelativeTime,
+  normalizeOutcomeReadState,
+  outcomeEvidenceLink,
+  outcomeReaderStates,
+  outcomeStrategyHref,
+  type HomeInboxSelection,
+} from './inboxUnifiedModel'
+import { assessStrategyOutcome, setStrategyOutcomeState } from '../api'
 import { WidgetList, type WidgetChoiceSelection } from './WidgetView'
 import { OpenReviewAction } from '../components/OpenReviewAction'
 import { ListenButton } from '../components/ListenButton'
@@ -61,6 +74,309 @@ export interface UnifiedInboxPaneProps {
   reviewLinks?: ReviewLinkIndex
   /** Leaves for the guided review viewer (`#/review?artifact=<id>`). */
   onOpenReview?: (artifactId: string) => void
+}
+
+/**
+ * The accepted-outcome reading pane: Requested, Delivered, Independent
+ * acceptance, Evidence, Strategic implications, per-reader unread badges, and
+ * the three actions. "Ask for independent assessment" is always explicit.
+ */
+function OutcomePane({
+  item: initialItem,
+  isNarrow,
+  onBack,
+}: {
+  item: InboxOutcomeItem
+  isNarrow: boolean
+  onBack: () => void
+}) {
+  const [item, setItem] = useState(initialItem)
+  useEffect(() => {
+    setItem(initialItem)
+  }, [initialItem])
+  const [stateBusy, setStateBusy] = useState(false)
+  const [assessBusy, setAssessBusy] = useState(false)
+  const [notice, setNotice] = useState('')
+  const [error, setError] = useState('')
+  const evidenceRef = useRef<HTMLElement | null>(null)
+  const urgent = item.priority === 'urgent'
+  const age = inboxRelativeTime(item.at)
+  const strategyHref = outcomeStrategyHref(item)
+  const evidenceRows = item.evidence.map((entry) => ({ entry, link: outcomeEvidenceLink(entry) }))
+  const firstEvidenceLink = evidenceRows.find((row) => row.link)?.link ?? null
+  const readerStates = outcomeReaderStates(item)
+
+  const markReadState = async (state: 'reviewed' | 'review_later') => {
+    setStateBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      const response = await setStrategyOutcomeState(item.bead || item.outcomeKey, item.outcomeKey, state)
+      let next = item
+      if (response.read_states && typeof response.read_states === 'object') {
+        for (const [reader, value] of Object.entries(response.read_states)) {
+          const normalized = normalizeOutcomeReadState(value)
+          if (normalized) next = applyOutcomeReadState(next, reader, normalized)
+        }
+      } else {
+        next = applyOutcomeReadState(item, 'founder', state)
+      }
+      setItem(next)
+      setNotice(state === 'review_later' ? 'Saved for later.' : 'Marked reviewed.')
+    } catch (err) {
+      setError(err instanceof Error && err.message ? err.message : 'Could not update the accepted outcome state.')
+    } finally {
+      setStateBusy(false)
+    }
+  }
+
+  const askAssessment = async () => {
+    setAssessBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      const response = await assessStrategyOutcome(item.bead || item.outcomeKey, item.outcomeKey)
+      const delivered = typeof response.delivered === 'number' ? response.delivered : 0
+      const invited = typeof response.invited === 'number' ? response.invited : 0
+      if (delivered > 0) {
+        setNotice(`Independent assessment requested (${delivered} delivered).`)
+      } else if (invited > 0) {
+        setNotice('Independent assessment requested; delivery is pending.')
+      } else {
+        setNotice('No connected strategist could be reached for an independent assessment.')
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error && err.message ? err.message : 'Could not request an independent assessment.',
+      )
+    } finally {
+      setAssessBusy(false)
+    }
+  }
+
+  const scrollToEvidence = () => {
+    const target = evidenceRef.current
+    if (target && typeof target.scrollIntoView === 'function') target.scrollIntoView({ block: 'start' })
+  }
+
+  return (
+    <div
+      data-testid="outcome-pane"
+      data-key={item.key}
+      data-outcome-key={item.outcomeKey}
+      data-priority={item.priority}
+      className="flex h-full min-h-0 flex-col overflow-y-auto bg-background"
+    >
+      {isNarrow && (
+        <header className="sticky top-0 z-10 flex h-11 shrink-0 items-center gap-3 border-b border-border bg-card px-4">
+          <Button type="button" variant="ghost" size="sm" onClick={onBack} data-testid="inbox-back" className="px-1.5">
+            <ArrowLeft className="size-3.5" aria-hidden />
+            <span>Back</span>
+          </Button>
+          <span className="truncate text-xs text-muted-foreground">Accepted outcome</span>
+        </header>
+      )}
+      <div className="mx-auto flex w-full max-w-[760px] flex-col gap-4 px-5 py-5 max-sm:px-4">
+        <header className="flex flex-col gap-2">
+          <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+            <Badge
+              variant="outline"
+              data-testid="outcome-tier-badge"
+              className={cn(
+                'text-[10.5px]',
+                urgent && 'border-[var(--risk-border)] text-[var(--color-risk)]',
+              )}
+            >
+              {urgent ? 'Urgent' : 'High priority'}
+            </Badge>
+            <span data-testid="outcome-mode">{item.modeLabel}</span>
+            {item.bead && (
+              <>
+                <span aria-hidden>·</span>
+                <span data-testid="outcome-bead" className="font-mono text-[10.5px]">
+                  {item.bead}
+                </span>
+              </>
+            )}
+            {age && (
+              <>
+                <span aria-hidden>·</span>
+                <span className="font-mono tabular-nums">{age}</span>
+              </>
+            )}
+          </div>
+          <h2 className="m-0 flex items-start gap-2 text-[17px] leading-snug font-semibold tracking-tight text-foreground">
+            {urgent ? (
+              <AlertTriangle className="mt-0.5 size-4 shrink-0 text-[var(--color-risk)]" aria-hidden />
+            ) : (
+              <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-[var(--color-live)]" aria-hidden />
+            )}
+            <span>{item.title}</span>
+          </h2>
+          {readerStates.length > 0 && (
+            <div data-testid="outcome-reader-badges" className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] text-muted-foreground">Independent reader states</span>
+              {readerStates.map(({ reader, state }) => (
+                <Badge
+                  key={reader}
+                  variant="outline"
+                  data-testid="outcome-reader-badge"
+                  data-reader={reader}
+                  data-state={state}
+                  className={cn(
+                    'text-[10px]',
+                    state === 'unread' && 'border-[var(--color-attn)] text-[var(--color-attn)]',
+                  )}
+                >
+                  {reader} · {state === 'review_later' ? 'review later' : state}
+                </Badge>
+              ))}
+            </div>
+          )}
+        </header>
+
+        <section data-testid="outcome-requested" className="flex flex-col gap-1 rounded-lg border border-border bg-card px-3.5 py-3">
+          <h3 className="m-0 text-[10.5px] font-semibold tracking-wider text-muted-foreground uppercase">Requested</h3>
+          <p className="m-0 text-[13px] leading-relaxed whitespace-pre-wrap text-foreground">{item.requested || '—'}</p>
+        </section>
+
+        <section data-testid="outcome-delivered" className="flex flex-col gap-1 rounded-lg border border-border bg-card px-3.5 py-3">
+          <h3 className="m-0 text-[10.5px] font-semibold tracking-wider text-muted-foreground uppercase">Delivered</h3>
+          <p className="m-0 text-[13px] leading-relaxed whitespace-pre-wrap text-foreground">{item.delivered || '—'}</p>
+        </section>
+
+        <section data-testid="outcome-acceptance" className="flex flex-col gap-1.5 rounded-lg border border-border bg-card px-3.5 py-3">
+          <h3 className="m-0 text-[10.5px] font-semibold tracking-wider text-muted-foreground uppercase">
+            Independent acceptance
+          </h3>
+          <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-[12px]">
+            <dt className="text-muted-foreground">Acceptor</dt>
+            <dd data-testid="outcome-acceptor" className="m-0 min-w-0 truncate font-mono text-[11.5px] text-foreground">
+              {item.acceptor || '—'}
+            </dd>
+            <dt className="text-muted-foreground">Build</dt>
+            <dd data-testid="outcome-build" className="m-0 min-w-0 truncate font-mono text-[11.5px] text-foreground">
+              {item.build || '—'}
+            </dd>
+            <dt className="text-muted-foreground">Lifecycle</dt>
+            <dd data-testid="outcome-lifecycle" className="m-0 min-w-0 truncate text-foreground">
+              {item.lifecycleState || 'accepted'}
+            </dd>
+          </dl>
+        </section>
+
+        <section
+          ref={evidenceRef}
+          data-testid="outcome-evidence"
+          className="flex flex-col gap-1.5 rounded-lg border border-border bg-card px-3.5 py-3"
+        >
+          <h3 className="m-0 text-[10.5px] font-semibold tracking-wider text-muted-foreground uppercase">Evidence</h3>
+          {evidenceRows.length === 0 ? (
+            <p className="m-0 text-[12.5px] text-muted-foreground">No evidence attached yet.</p>
+          ) : (
+            <ul className="m-0 flex list-none flex-col gap-1 p-0 text-[12.5px] leading-5 text-foreground">
+              {evidenceRows.map(({ entry, link }, index) => (
+                <li key={`${entry}:${index}`} className="flex min-w-0 items-start gap-1.5">
+                  <span aria-hidden className="mt-1.5 size-1 shrink-0 rounded-full bg-muted-foreground/60" />
+                  {link ? (
+                    <a
+                      data-testid="outcome-evidence-link"
+                      href={link.href}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="min-w-0 break-words text-[var(--color-accent-ink)] underline underline-offset-2 hover:opacity-80"
+                    >
+                      {link.label}
+                    </a>
+                  ) : (
+                    <span className="min-w-0 break-words">{entry}</span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <section data-testid="outcome-implications" className="flex flex-col gap-1.5 rounded-lg border border-border bg-card px-3.5 py-3">
+          <h3 className="m-0 text-[10.5px] font-semibold tracking-wider text-muted-foreground uppercase">
+            Strategic implications
+          </h3>
+          {item.implications.length === 0 ? (
+            <p className="m-0 text-[12.5px] text-muted-foreground">No strategic implications recorded.</p>
+          ) : (
+            <ul className="m-0 flex list-none flex-col gap-1 p-0 text-[12.5px] leading-5 text-foreground">
+              {item.implications.map((entry, index) => (
+                <li key={`${entry}:${index}`} className="flex min-w-0 items-start gap-1.5">
+                  <span aria-hidden className="mt-1.5 size-1 shrink-0 rounded-full bg-muted-foreground/60" />
+                  <span className="min-w-0 break-words">{entry}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Button asChild variant="default" size="sm">
+            <a data-testid="outcome-open-strategy" href={strategyHref}>
+              Open Strategy discussion
+            </a>
+          </Button>
+          {firstEvidenceLink ? (
+            <Button asChild variant="outline" size="sm">
+              <a
+                data-testid="outcome-view-evidence"
+                href={firstEvidenceLink.href}
+                target="_blank"
+                rel="noreferrer"
+              >
+                View evidence
+              </a>
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="outcome-view-evidence"
+              onClick={scrollToEvidence}
+            >
+              View evidence
+            </Button>
+          )}
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-testid="outcome-review-later"
+            disabled={stateBusy}
+            onClick={() => void markReadState('review_later')}
+          >
+            Review later
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            data-testid="outcome-ask-assessment"
+            disabled={assessBusy}
+            onClick={() => void askAssessment()}
+          >
+            Ask for independent assessment
+          </Button>
+        </div>
+        {notice && (
+          <p role="status" data-testid="outcome-notice" className="m-0 text-[12px] text-muted-foreground">
+            {notice}
+          </p>
+        )}
+        {error && (
+          <p role="alert" data-testid="outcome-error" className="m-0 text-[12px] text-[var(--color-risk)]">
+            {error}
+          </p>
+        )}
+      </div>
+    </div>
+  )
 }
 
 function updateKindLabel(item: InboxUpdateItem): string {
@@ -492,7 +808,9 @@ export function UnifiedInboxPane({
       data-testid="inbox-reading-pane"
       aria-label="Reading pane"
     >
-      {selected.kind === 'update' ? (
+      {selected.kind === 'outcome' ? (
+        <OutcomePane key={selected.item.key} item={selected.item} isNarrow={isNarrow} onBack={onBack} />
+      ) : selected.kind === 'update' ? (
         <UpdateReceipt
           item={selected.item}
           isNarrow={isNarrow}

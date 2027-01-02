@@ -549,3 +549,41 @@ numeric cells with `tabular-nums` (`usd` and `count` with `en-US` grouping,
 `percent` appends `%` without scaling, `duration_ms` renders `ms` / `s` /
 `m s` / `h m`); non-numeric values and missing units keep their raw text.
 Unknown units fall back to the inert widget fallback.
+
+## 13. Accepted outcomes in the Unified Priority Inbox (v1.3)
+
+Accepted strategy outcomes are projected into the **Needs Decision** section of
+the Unified Priority Inbox, with zero routine PR or worker-completion clutter:
+
+- **Urgent** — Red Zone / invalidated-premise outcomes (`red_zone` true or an
+  urgent outcome mode) render first with the risk treatment.
+- **High** — every other non-routine accepted outcome.
+
+Routine PR, merge, worker-completion, recoverable-failure, heartbeat and
+status outcomes are never rows in the Unified Priority Inbox. Membership comes
+from the server (`GET /api/board` `high_priority_outcomes`,
+`GET /api/strategy/overview` and `/api/strategy/workspaces`
+`accepted_outcomes`); the client keeps Urgent before High and preserves the
+server's newest-first order within a tier.
+
+Each row shows the title, tier badge, mode, linked bead id and one independent
+unread badge per non-founder reader. Read states (`unread`, `reviewed`,
+`review_later`) are stored per reader; a founder action never clears another
+reader's badge.
+
+The reading pane (`web/src/inbox/UnifiedInboxPane.tsx`) shows Requested,
+Delivered, Independent acceptance (acceptor, build, lifecycle), Evidence
+(validated `http(s)` links), Strategic implications, per-reader states and the
+actions: **Open Strategy discussion**, **View evidence**, **Review later** and
+the explicit opt-in **Ask for independent assessment**. Assessment is never
+triggered automatically; the button calls
+`POST /api/strategy/workspaces/outcomes/{bead}/assess` only when clicked.
+Founder read state calls
+`POST /api/strategy/workspaces/outcomes/{bead}/state`.
+
+**Deep link.** Opening an outcome in Strategy uses
+`#/w/strategy?project=<home>&topic=<topic-id>&outcome=<bead-id>`. The Strategy
+workspace restores the project and topic context for display, switches the
+companion rail to Decisions and focuses that outcome in the shared third pane,
+where reader badges, evidence links, Review later and Ask for independent
+assessment are available.

@@ -1,10 +1,12 @@
 # Read-only Strategy destination
 
-The Strategy destination is a dedicated, read-only projection inside the
-existing Amaryl web app. It exposes three GET endpoints backed by a configured
-external strategy helper and a configured cross-domain decisions index. There
-are no writes, enrollment, sends, tracking, new decision engine or storage
-service, and no write routes are registered.
+The Strategy destination is a dedicated projection inside the existing Amaryl
+web app. It exposes GET endpoints backed by a configured external strategy
+helper and a configured cross-domain decisions index. There is no enrollment,
+tracking, new decision engine or storage service. The only writes are the
+accepted-outcome actions described below (founder read state and an explicit
+opt-in independent-assessment request); both use the existing signed write
+challenge and are never triggered automatically.
 
 All three endpoints use the existing caller authentication (`require_caller`).
 Every response is JSON and sends `Cache-Control: private, no-store`; the
@@ -78,6 +80,15 @@ Runs `list --json`, `voices --json` and `resume <home-id> --json` per home.
   `missing_first_takes`.
 - `preference` is `recorded` when the helper supports it, otherwise an explicit
   `unknown` or `not_recorded` status.
+- `accepted_outcomes`: accepted-outcome rows with `outcome_key`, `key`,
+  `bead`, `title`, `mode`, `acceptor`, `build`, `requested`, `delivered`,
+  `evidence`, `implications`, `notify_roles`, `notify_consent`,
+  `auto_assess`, `at`, `revision`, `outcome_spec_ref`, `project`, `topic`,
+  `lifecycle_state`, `bead_status`, `bead_missing`, `read_states`,
+  `reviewed_by`, `review_later_by`, `unread_by`, `priority`, `tier` and
+  `red_zone`. Routine PR, merge and worker-completion outcomes carry no
+  priority and are filtered out of the inbox rows; every non-founder reader
+  keeps an independent `read_states` entry.
 - `collaborators`: one permanent collaborator per discovered role with
   `role`, `display`, `slot`, `agent`, `harness`, honest `state`,
   `available`/`reason`, current and replaced `conversation_history`,
@@ -218,6 +229,7 @@ Parsed in `web/src/app/route.ts` and listed in `web/src/routes.manifest.json`:
 | `#/strategy/discussions/<topic-id>` | `{ name: 'strategy', section: 'discussions', topicId }` | Topic reader (add `?since=N` for an in-memory checkpoint) |
 | `#/strategy/decisions` | `{ name: 'strategy', section: 'decisions' }` | Decisions (add `?entry=XD-NNN` to focus an entry) |
 | `#/strategy/research` | `{ name: 'strategy', section: 'research' }` | Research proposals |
+| `#/w/strategy?project=<home>&topic=<topic-id>&outcome=<bead-id>` | `{ name: 'workspace', workspace: 'strategy' }` (query read from the hash) | Restores the project/topic context, opens the companion rail's Decisions tab and focuses the accepted outcome |
 
 Unknown strategy subpaths fall back to Overview rather than guessing a
 section. `routeHash` round-trips every path; a bare route stays `#/strategy`
@@ -401,6 +413,33 @@ listed separately and never promoted to accepted, and a Refresh button re-reads
 the index. The shared presentational pieces live in
 `web/src/components/strategy/StrategyIndexShared.tsx`.
 
+### Accepted outcomes and companion rail
+
+`web/src/components/strategy/StrategyCompanionRail.tsx` renders accepted
+outcomes at the top of the companion rail's Decisions tab. Urgent outcomes
+(Red Zone / invalidated premise) sit above High-priority accepted outcomes;
+routine PR, merge and worker-completion outcomes never appear. Each outcome
+shows Requested, Delivered, Independent acceptance, Evidence (validated
+`http(s)` links), Strategic implications and one independent badge per
+non-founder reader, mapped to participant labels when available.
+
+The rail offers **Review later** (founder-local read state) and the explicit
+opt-in **Ask for independent assessment**; assessment is never sent
+automatically. Both actions use the existing signed write challenge:
+
+- `POST /api/strategy/workspaces/outcomes/{bead_id}/state` with
+  `{ outcome_key, state }` updates only the founder's read state and returns
+  the merged `read_states` plus `accepted_outcomes`.
+- `POST /api/strategy/workspaces/outcomes/{bead_id}/assess` with
+  `{ outcome_key, recipients? }` dispatches only to connected recipients and
+  reports `invited`, `delivered` and `connected` honestly.
+
+A deep link `#/w/strategy?project=<home>&topic=<topic-id>&outcome=<bead-id>`
+selects the named project and topic for display, switches the rail to
+Decisions and focuses the matching outcome (`bead` or `outcome_key`).
+`GET /api/strategy/workspaces` also exposes the same `accepted_outcomes`
+rows with independent per-reader states.
+
 ### Research
 
 `web/src/components/strategy/StrategyResearch.tsx` renders only proposal
@@ -427,7 +466,9 @@ and still exposes no bind, enroll, send, write or review controls.
 
 The API client (`web/src/api.ts`) exposes `getStrategyOverview`,
 `getStrategyTopic(issueId, sinceRevision?)`, `getStrategyIndex` and the existing
-`getDetail`, all GET with `cache: 'no-store'`.
+`getDetail`, all GET with `cache: 'no-store'`, plus the accepted-outcome
+actions `setStrategyOutcomeState` and `assessStrategyOutcome` through the
+existing signed write challenge.
 
 ### Synthetic fixtures and tests
 

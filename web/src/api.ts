@@ -5,6 +5,7 @@ import type {
   AgySchedule,
   AgySessionSnapshot,
   AgySessionsSummary,
+  AcceptedOutcomeRow,
   BeadActionParams,
   BoardResponse,
   TelemetryExport,
@@ -502,6 +503,8 @@ export interface StrategyWorkspaceSnapshot {
   reason: string
   no_sync_notice: string
   omissions: string[]
+  /** Accepted outcomes with independent per-reader states (Urgent and High rows included). */
+  accepted_outcomes?: AcceptedOutcomeRow[]
 }
 
 export interface StrategyOriginal {
@@ -744,6 +747,66 @@ export function mergeAgySnapshot(
   }
 }
 
+function apiStringList(value: unknown): string[] {
+  if (typeof value === 'string') return value.trim() ? [value.trim()] : []
+  if (!Array.isArray(value)) return []
+  return value.map((item) => (typeof item === 'string' ? item.trim() : '')).filter(Boolean)
+}
+
+function apiStringMap(value: unknown): Record<string, string> {
+  const out: Record<string, string> = {}
+  if (!isPlainRecord(value)) return out
+  for (const [key, entry] of Object.entries(value)) {
+    if (typeof entry === 'string' && entry.trim()) out[key] = entry.trim()
+  }
+  return out
+}
+
+/** Normalize accepted-outcome rows from board, overview and workspace payloads. */
+export function parseAcceptedOutcomeRows(raw: unknown): AcceptedOutcomeRow[] {
+  const rows = Array.isArray(raw) ? raw : []
+  const out: AcceptedOutcomeRow[] = []
+  for (const entry of rows) {
+    if (!isPlainRecord(entry)) continue
+    const outcomeKey = wsString(entry.outcome_key) || wsString(entry.key) || wsString(entry.bead)
+    if (!outcomeKey) continue
+    out.push({
+      outcome_key: outcomeKey,
+      key: outcomeKey,
+      bead: wsString(entry.bead) || outcomeKey,
+      ...(typeof entry.title === 'string' && entry.title.trim() ? { title: entry.title.trim() } : {}),
+      mode: wsString(entry.mode),
+      acceptor: wsString(entry.acceptor),
+      build: wsString(entry.build),
+      requested: wsString(entry.requested),
+      delivered: wsString(entry.delivered),
+      evidence: apiStringList(entry.evidence),
+      implications: apiStringList(entry.implications),
+      notify_roles: apiStringList(entry.notify_roles),
+      notify_consent: entry.notify_consent === true,
+      auto_assess: entry.auto_assess === true,
+      actor: wsString(entry.actor),
+      model: wsString(entry.model),
+      at: wsString(entry.at),
+      revision: typeof entry.revision === 'number' && Number.isFinite(entry.revision) ? entry.revision : null,
+      outcome_spec_ref: wsString(entry.outcome_spec_ref),
+      project: wsString(entry.project),
+      topic: wsString(entry.topic),
+      lifecycle_state: wsString(entry.lifecycle_state) || 'accepted',
+      bead_status: wsString(entry.bead_status),
+      bead_missing: entry.bead_missing === true,
+      read_states: apiStringMap(entry.read_states),
+      reviewed_by: apiStringList(entry.reviewed_by),
+      review_later_by: apiStringList(entry.review_later_by),
+      unread_by: apiStringList(entry.unread_by),
+      priority: wsString(entry.priority) || (entry.red_zone === true ? 'urgent' : ''),
+      ...(typeof entry.tier === 'string' && entry.tier.trim() ? { tier: entry.tier.trim() } : {}),
+      red_zone: entry.red_zone === true,
+    })
+  }
+  return out
+}
+
 /** Validate a strategy workspace snapshot from the wire. Returns null on a malformed payload. */
 export function parseStrategyWorkspaceSnapshot(raw: unknown): StrategyWorkspaceSnapshot | null {
   if (!isPlainRecord(raw)) return null
@@ -801,6 +864,7 @@ export function parseStrategyWorkspaceSnapshot(raw: unknown): StrategyWorkspaceS
     reason: wsString(raw.reason),
     no_sync_notice: wsString(raw.no_sync_notice),
     omissions: wsStringList(raw.omissions),
+    accepted_outcomes: parseAcceptedOutcomeRows(raw.accepted_outcomes),
   }
 }
 
@@ -941,6 +1005,58 @@ export interface StrategyMutationResponse {
   revision?: string
   strategy_sessions?: StrategyWorkspaceSnapshot
   [key: string]: unknown
+}
+
+export type StrategyOutcomeReadState = 'unread' | 'reviewed' | 'review_later'
+
+export interface StrategyOutcomeMutationResponse {
+  ok?: boolean
+  outcome_key?: string
+  key?: string
+  bead?: string
+  reader?: string
+  state?: string
+  read_states?: Record<string, string>
+  accepted_outcomes?: AcceptedOutcomeRow[]
+  recipient_statuses?: Array<Record<string, unknown>>
+  invited?: number
+  delivered?: number
+  connected?: number
+  auto_assessed?: boolean
+  [key: string]: unknown
+}
+
+/** Founder-local read state for one accepted outcome (`POST .../outcomes/{bead}/state`). */
+export async function setStrategyOutcomeState(
+  beadId: string,
+  outcomeKey: string,
+  state: StrategyOutcomeReadState,
+): Promise<StrategyOutcomeMutationResponse> {
+  return strategyWorkspaceMutation<StrategyOutcomeMutationResponse>(
+    `/api/strategy/workspaces/outcomes/${encodeURIComponent(beadId)}/state`,
+    { outcome_key: outcomeKey, state },
+    'Failed to update the accepted outcome state',
+    'strategy_outcome_state',
+    beadId,
+  )
+}
+
+/** Explicit opt-in request for an independent assessment of one accepted outcome. */
+export async function assessStrategyOutcome(
+  beadId: string,
+  outcomeKey: string,
+  recipients?: string[],
+): Promise<StrategyOutcomeMutationResponse> {
+  return strategyWorkspaceMutation<StrategyOutcomeMutationResponse>(
+    `/api/strategy/workspaces/outcomes/${encodeURIComponent(beadId)}/assess`,
+    {
+      outcome_key: outcomeKey,
+      ...(recipients && recipients.length ? { recipients } : {}),
+    },
+    'Failed to request an independent assessment',
+    'strategy_outcome_assess',
+    beadId,
+  )
 }
 
 export async function selectStrategyProject(project: string, expectedRevision: string): Promise<StrategyMutationResponse> {

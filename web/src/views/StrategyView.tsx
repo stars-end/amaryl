@@ -102,6 +102,14 @@ function unavailableCopy(reason: string | null | undefined): string {
   return 'The strategy helper is unavailable right now.'
 }
 
+/** Read one query parameter from the current Strategy hash (e.g. `project`, `outcome`). */
+function readStrategyHashParam(hash: string, name: string): string {
+  const raw = String(hash || '')
+  const queryIndex = raw.indexOf('?')
+  if (queryIndex < 0) return ''
+  return (new URLSearchParams(raw.slice(queryIndex + 1)).get(name) || '').trim()
+}
+
 function updateStrategyHash(mutate: (params: URLSearchParams) => void, mode: 'push' | 'replace'): string {
   if (typeof window === 'undefined') return ''
   const current = window.location.hash || '#/strategy'
@@ -481,6 +489,10 @@ export function PairedStrategyView({ section, topicId, canOpenWindows = false, o
   const [checkpoints, setCheckpoints] = useState<Record<string, number | null>>({})
   const [hash, setHash] = useState(() => (typeof window !== 'undefined' ? window.location.hash : ''))
   const hashQuery = parseStrategyHashQuery(hash)
+  const linkedProjectId = readStrategyHashParam(hash, 'project')
+  const linkedOutcomeId = readStrategyHashParam(hash, 'outcome')
+  const linkedTopicId = hashQuery.topicId || ''
+  const [dismissedLinkedProject, setDismissedLinkedProject] = useState('')
   const [agyDraft, setAgyDraft] = useState('')
   const [agySnapshot, setAgySnapshot] = useState<StrategyHandoffSnapshot | null>(null)
   const [agySnapshotKey, setAgySnapshotKey] = useState('')
@@ -545,6 +557,8 @@ export function PairedStrategyView({ section, topicId, canOpenWindows = false, o
   const setupsDocRef = useRef(setupsDoc)
   const activeTopicRef = useRef(activeTopicId)
   activeTopicRef.current = activeTopicId
+  const linkedOutcomeRef = useRef(linkedOutcomeId)
+  linkedOutcomeRef.current = linkedOutcomeId
   const sectionRef = useRef(section)
   sectionRef.current = section
 
@@ -565,8 +579,12 @@ export function PairedStrategyView({ section, topicId, canOpenWindows = false, o
 
   const projects = snapshot?.projects ?? []
   const selectedId = snapshot?.selected_project ?? ''
+  const linkedProject =
+    linkedProjectId && linkedProjectId !== dismissedLinkedProject
+      ? projects.find((item) => item.id === linkedProjectId)
+      : undefined
   const project =
-    projects.find((item) => item.id === selectedId) ?? projects.find((item) => item.selected) ?? projects[0]
+    linkedProject ?? projects.find((item) => item.id === selectedId) ?? projects.find((item) => item.selected) ?? projects[0]
   const clients = snapshot?.clients ?? []
   const isConnectedSetup = (
     setup: { session_handle?: string; handoff_key?: string; mode?: string } | null | undefined
@@ -725,6 +743,11 @@ export function PairedStrategyView({ section, topicId, canOpenWindows = false, o
       revealRailForTopic()
       return
     }
+    if (linkedOutcomeRef.current) {
+      setRailTab('decisions')
+      revealRailForTopic()
+      return
+    }
     if (explicitRailTab) {
       setRailTab(explicitRailTab)
       revealRailForTopic()
@@ -761,6 +784,7 @@ export function PairedStrategyView({ section, topicId, canOpenWindows = false, o
     prevNarrowRef.current = narrow
     const pinned =
       Boolean(activeTopicRef.current) ||
+      Boolean(linkedOutcomeRef.current) ||
       sectionRef.current === 'decisions' ||
       sectionRef.current === 'research' ||
       sectionRef.current === 'discussions'
@@ -785,19 +809,24 @@ export function PairedStrategyView({ section, topicId, canOpenWindows = false, o
     saveSetup(agyKeyRef.current, { railTab: next })
   }, [section, explicitRailTab])
 
-  // The route's topic id owns the active topic; opening a topic in the rail does not navigate.
+  // The route's topic id (or a `?topic=` deep link) owns the active topic; opening a topic in the rail does not navigate.
   useEffect(() => {
-    setActiveTopicId(topicId ?? '')
-  }, [topicId])
+    setActiveTopicId(topicId ?? linkedTopicId)
+  }, [topicId, linkedTopicId])
 
-  // Deep-linked topics and sections reveal the companion rail (shared pane on narrow).
+  // Deep-linked topics, outcomes and sections reveal the companion rail (shared pane on narrow).
   useEffect(() => {
-    if (topicId) setRailTab('discussions')
+    if (linkedOutcomeId) {
+      setRailTab('decisions')
+      revealRailForTopic()
+      return
+    }
+    if (topicId || linkedTopicId) setRailTab('discussions')
     else if (section === 'decisions' || section === 'research') setRailTab('decisions')
-    if (topicId || section === 'discussions' || section === 'decisions' || section === 'research') {
+    if (topicId || linkedTopicId || section === 'discussions' || section === 'decisions' || section === 'research') {
       revealRailForTopic()
     }
-  }, [topicId, section])
+  }, [topicId, linkedTopicId, linkedOutcomeId, section])
 
   useEffect(() => {
     const syncHash = () => setHash(window.location.hash)
@@ -1004,6 +1033,7 @@ export function PairedStrategyView({ section, topicId, canOpenWindows = false, o
 
   const switchProject = async (id: string) => {
     if (!snapshot || !id || id === project?.id) return
+    if (linkedProjectId && linkedProjectId !== dismissedLinkedProject) setDismissedLinkedProject(linkedProjectId)
     setSwitching(true)
     setNotice('')
     try {
@@ -2131,6 +2161,11 @@ export function PairedStrategyView({ section, topicId, canOpenWindows = false, o
               collapsed={narrow ? false : railCollapsed}
               onCollapsedChange={handleRailCollapsedChange}
               onOpenTopic={openRailTopic}
+              outcomes={overview?.accepted_outcomes ?? snapshot?.accepted_outcomes}
+              focusedOutcomeId={linkedOutcomeId || undefined}
+              outcomesLoading={
+                overviewResource.loading && !(overview?.accepted_outcomes ?? snapshot?.accepted_outcomes)
+              }
               discussionsView={
                 activeTopicId ? (
                   <StrategyTopicReader

@@ -425,6 +425,41 @@ export interface InternalsInfo {
   timezone?: string
 }
 
+/** Non-routine accepted strategy outcome projected into the Unified Priority Inbox. */
+export interface AcceptedOutcomeRow {
+  outcome_key: string
+  key: string
+  bead: string
+  title?: string
+  mode: string
+  acceptor: string
+  build: string
+  requested: string
+  delivered: string
+  evidence: string[]
+  implications: string[]
+  notify_roles: string[]
+  notify_consent: boolean
+  auto_assess: boolean
+  actor: string
+  model: string
+  at: string
+  revision: number | null
+  outcome_spec_ref: string
+  project: string
+  topic: string
+  lifecycle_state: string
+  bead_status: string
+  bead_missing: boolean
+  read_states: Record<string, string>
+  reviewed_by: string[]
+  review_later_by: string[]
+  unread_by: string[]
+  priority: 'urgent' | 'high' | string
+  tier?: 'urgent' | 'high' | string
+  red_zone: boolean
+}
+
 export interface BoardResponse {
   focus_title: string
   focus_mode: string
@@ -442,6 +477,8 @@ export interface BoardResponse {
   deferred?: CompactIssue[]
   /** Durable all-status strategy homes and retained topics (never age out with the 24h closed window). */
   strategy?: CompactIssue[]
+  /** Urgent and high accepted outcomes for the Unified Priority Inbox (routine work is excluded). */
+  high_priority_outcomes?: AcceptedOutcomeRow[]
   lanes: WorkLane[]
   internals: InternalsInfo
   as_of: string | null
@@ -2885,6 +2922,7 @@ export interface StrategyOverviewResponse {
   homes?: StrategyHome[]
   participants?: StrategyParticipant[]
   collaborators?: StrategyCollaborator[]
+  accepted_outcomes?: AcceptedOutcomeRow[]
   [key: string]: unknown
 }
 

@@ -2165,6 +2165,7 @@ class StrategyWorkspaceService:
         comments: dict[str, Any] = {}
         bead_statuses: dict[str, str] = {}
         bead_missing: set[str] = set()
+        record_meta: dict[str, dict[str, str]] = {}
         if self.cfg is not None:
             try:
                 from .. import backend as _backend
@@ -2186,10 +2187,14 @@ class StrategyWorkspaceService:
                     if isinstance(record, Mapping) and record.get("id"):
                         iid = str(record.get("id"))
                         bead_statuses.setdefault(iid, str(record.get("status") or ""))
+                from .strategy import outcome_record_meta
+
+                record_meta = outcome_record_meta(records, self.cfg)
             except Exception:
                 comments = {}
                 bead_statuses = {}
                 bead_missing = set()
+                record_meta = {}
         try:
             return collect_accepted_outcomes(
                 None,
@@ -2197,6 +2202,7 @@ class StrategyWorkspaceService:
                 read_states=self.outcome_store.all_states(),
                 bead_statuses=bead_statuses,
                 bead_missing=bead_missing,
+                record_meta=record_meta,
             )
         except Exception:
             return []

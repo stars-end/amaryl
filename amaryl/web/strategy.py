@@ -3938,6 +3938,8 @@ _OUTCOME_DEFAULTS: dict[str, Any] = {
     "at": "",
     "revision": None,
     "outcome_spec_ref": "",
+    "project": "",
+    "topic": "",
     "bead_status": "",
     "bead_missing": False,
     "read_states": {},
@@ -4059,6 +4061,8 @@ def normalize_outcome_acceptance(raw: Any) -> dict[str, Any] | None:
         "model": ("model",),
         "at": ("at", "accepted_at", "timestamp", "created_at"),
         "bead_status": ("bead_status", "status"),
+        "project": ("project", "project_id", "home", "home_id"),
+        "topic": ("topic", "topic_id"),
     }
     values: dict[str, Any] = {}
     for field, keys in field_sources.items():
@@ -4119,6 +4123,8 @@ def normalize_outcome_acceptance(raw: Any) -> dict[str, Any] | None:
         "at": values.get("at", ""),
         "revision": values.get("revision"),
         "outcome_spec_ref": spec_ref,
+        "project": values.get("project", ""),
+        "topic": values.get("topic", ""),
         "lifecycle_state": lifecycle_state,
         "bead_status": values.get("bead_status", ""),
         "bead_missing": bool(values.get("bead_missing")),
@@ -4230,7 +4236,8 @@ def parse_outcome_comment(comment: Any) -> dict[str, Any] | None:
     known_prefix_re = re.compile(
         r"^(STRATEGY_OUTCOME_ACCEPTED|STRATEGY_OUTCOME_ACK|OUTCOME_KEY|BEAD|BEAD_ID|MODE|ACCEPTOR|BUILD|"
         r"REQUESTED|DELIVERED|EVIDENCE|IMPLICATIONS|NOTIFY_ROLE|NOTIFY_ROLES|NOTIFY_CONSENT|AUTO_ASSESS|"
-        r"ACTOR|MODEL|AT|OUTCOME_ACK|READER|STATE|OUTCOME_SPEC_REF|SPEC_REF|REVISION)\b[\s:=,-]*(.*)$",
+        r"ACTOR|MODEL|AT|OUTCOME_ACK|READER|STATE|OUTCOME_SPEC_REF|SPEC_REF|REVISION|"
+        r"PROJECT|PROJECT_ID|HOME|HOME_ID|TOPIC|TOPIC_ID)\b[\s:=,-]*(.*)$",
         re.I,
     )
     for raw_line in text.splitlines():
@@ -4298,6 +4305,8 @@ def parse_outcome_comment(comment: Any) -> dict[str, Any] | None:
         "at": first("AT"),
         "revision": first("REVISION"),
         "outcome_spec_ref": first("OUTCOME_SPEC_REF", "SPEC_REF"),
+        "project": first("PROJECT", "PROJECT_ID", "HOME", "HOME_ID"),
+        "topic": first("TOPIC", "TOPIC_ID"),
     }
     normalized = normalize_outcome_acceptance(raw)
     if normalized is None:
@@ -4425,6 +4434,7 @@ def collect_accepted_outcomes(
     read_states: Mapping[str, Any] | None = None,
     bead_statuses: Mapping[str, Any] | None = None,
     bead_missing: Mapping[str, Any] | set[str] | list[str] | tuple[str, ...] | None = None,
+    record_meta: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Merge projection entries, Beads marker comments and founder read states."""
     raws: list[dict[str, Any]] = []
@@ -4435,22 +4445,22 @@ def collect_accepted_outcomes(
             raws.extend(_outcome_raw_list(list(payloads)))
 
     ack_states: dict[str, dict[str, str]] = {}
-    comment_rows: list[Any] = []
+    comment_rows: list[tuple[str, Any]] = []
     if isinstance(comments_by_id, Mapping):
-        for rows in comments_by_id.values():
+        for record_id, rows in comments_by_id.items():
             if isinstance(rows, (list, tuple)):
-                comment_rows.extend(rows)
+                comment_rows.extend((str(record_id or ""), row) for row in rows)
             else:
-                comment_rows.append(rows)
+                comment_rows.append((str(record_id or ""), rows))
     elif isinstance(comments_by_id, (list, tuple)):
-        comment_rows.extend(comments_by_id)
+        comment_rows.extend(("", row) for row in comments_by_id)
 
     def _comment_order(row: Any) -> str:
         if isinstance(row, Mapping):
             return _text(_ci_get(row, "created_at", "at", "timestamp")) or ""
         return ""
 
-    for row in sorted(comment_rows, key=_comment_order):
+    for source_id, row in sorted(comment_rows, key=lambda item: _comment_order(item[1])):
         parsed = parse_outcome_comment(row)
         if not parsed:
             continue
@@ -4461,6 +4471,19 @@ def collect_accepted_outcomes(
             if key and state:
                 ack_states.setdefault(key, {})[reader] = state
         else:
+            meta = (
+                record_meta.get(source_id)
+                if isinstance(record_meta, Mapping) and source_id
+                else None
+            )
+            if isinstance(meta, Mapping):
+                present = set(parsed.get("_present") or ())
+                for field in ("project", "topic"):
+                    value = _text(meta.get(field))
+                    if value and field not in present:
+                        parsed[field] = value
+                        present.add(field)
+                parsed["_present"] = tuple(sorted(present))
             raws.append(parsed)
 
     def _raw_at(item: Mapping[str, Any]) -> str:
@@ -4569,6 +4592,8 @@ def outcome_inbox_rows(outcomes: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "at": outcome.get("at") or "",
                 "revision": outcome.get("revision"),
                 "outcome_spec_ref": outcome.get("outcome_spec_ref") or "",
+                "project": outcome.get("project") or "",
+                "topic": outcome.get("topic") or "",
                 "lifecycle_state": outcome.get("lifecycle_state") or "accepted",
                 "bead_status": outcome.get("bead_status") or "",
                 "bead_missing": bool(outcome.get("bead_missing")),
@@ -4891,6 +4916,42 @@ class OutcomeInboxStore:
             return dict(row)
 
 
+def outcome_record_meta(records: Any, cfg: Any = None) -> dict[str, dict[str, str]]:
+    """Derive project/topic linkage for strategy records carrying outcome markers."""
+    known_projects: set[str] = set()
+    try:
+        from .strategy_workspaces import strategy_workspace_projects
+
+        known_projects = {str(pid).lower() for pid, _ in strategy_workspace_projects(cfg)}
+    except Exception:
+        known_projects = set()
+    meta: dict[str, dict[str, str]] = {}
+    for record in records or []:
+        if not isinstance(record, Mapping):
+            continue
+        rid = _text(record.get("id"))
+        if not rid:
+            continue
+        labels = [str(label).strip().lower() for label in _as_list(_ci_get(record, "labels")) if str(label).strip()]
+        is_topic = "strategy-topic" in labels
+        project = _text(
+            _ci_get(record, "project", "project_id", "home", "home_id", "domain")
+        ).lower()
+        if not project:
+            for label in labels:
+                if label in known_projects:
+                    project = label
+                    break
+        if not project:
+            for label in labels:
+                if label in {"strategy-topic", "strategy-home"} or label.startswith("kind:"):
+                    continue
+                project = label
+                break
+        meta[rid] = {"project": project, "topic": rid if is_topic else ""}
+    return meta
+
+
 def collect_outcome_inbox(
     cfg: Any,
     payloads: Any = None,
@@ -4942,4 +5003,5 @@ def collect_outcome_inbox(
         read_states=read_states,
         bead_statuses=bead_statuses,
         bead_missing=bead_missing,
+        record_meta=outcome_record_meta(records, cfg),
     )

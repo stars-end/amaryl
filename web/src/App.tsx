@@ -2120,8 +2120,9 @@ export function App() {
         products: scopes?.products,
         feed: recentFeed,
         alerts,
+        outcomes: board?.high_priority_outcomes,
       }),
-    [needs, waiting, inboxTails, artifacts, reviewedArtifacts, scopes?.products, recentFeed, alerts],
+    [needs, waiting, inboxTails, artifacts, reviewedArtifacts, scopes?.products, recentFeed, alerts, board?.high_priority_outcomes],
   )
 
   // The repo hues the sidebar already resolved, keyed by repo for the artifact rows' dots.

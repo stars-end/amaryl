@@ -1,7 +1,26 @@
 import { Component, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { getStrategyIndex, getStrategyOverview, getStrategyTopic, listArtifacts } from '../../api'
+import {
+  assessStrategyOutcome,
+  getStrategyIndex,
+  getStrategyOverview,
+  getStrategyTopic,
+  listArtifacts,
+  setStrategyOutcomeState,
+} from '../../api'
 import type { ArtifactManifest } from '../../lib/artifactsGallery'
-import type { StrategyIndexResponse, StrategyOverviewResponse, StrategyTopicResponse } from '../../types'
+import type {
+  AcceptedOutcomeRow,
+  StrategyIndexResponse,
+  StrategyOverviewResponse,
+  StrategyTopicResponse,
+} from '../../types'
+import {
+  applyOutcomeReadStatesResponse,
+  buildOutcomeItems,
+  outcomeEvidenceLink,
+  outcomeReaderStates,
+  type InboxOutcomeItem,
+} from '../../inbox/inboxUnifiedModel'
 import type { StrategySection } from '../../app/route'
 import { ArtifactSidePane } from '../artifacts/ArtifactSidePane'
 import {
@@ -135,6 +154,16 @@ export interface StrategyCompanionDecisionState {
   onRetry?: () => void
 }
 
+export interface StrategyCompanionOutcomeState {
+  items: readonly InboxOutcomeItem[]
+  /** Bead id or outcome key to focus (deep link `?outcome=`). */
+  focusedId?: string
+  readerLabels?: Record<string, string>
+  loading?: boolean
+  error?: string | null
+  onRetry?: () => void
+}
+
 export interface StrategyCompanionRailViewProps {
   activeTab?: StrategyCompanionTab
   onTabChange?: (tab: StrategyCompanionTab) => void
@@ -143,6 +172,8 @@ export interface StrategyCompanionRailViewProps {
   discussions: StrategyCompanionDiscussionState
   artifacts: StrategyCompanionArtifactState
   decisions: StrategyCompanionDecisionState
+  /** Accepted outcomes shown above the decisions list; routine outcomes never appear. */
+  outcomes?: StrategyCompanionOutcomeState
   /** Route-driven section: decisions/research swap the full views into the rail. */
   section?: StrategySection
   /** Active topic renders the topic reader inside the Discussions tab. */
@@ -519,6 +550,374 @@ function CompanionDecisionsPanel({ state }: { state: StrategyCompanionDecisionSt
   )
 }
 
+function outcomeReaderLabel(labels: Record<string, string> | undefined, reader: string): string {
+  const raw = String(reader || '').trim()
+  if (!raw) return ''
+  return labels?.[raw.toLowerCase()] || raw
+}
+
+function outcomeRailStateLabel(state: string): string {
+  if (state === 'review_later') return 'review later'
+  return state
+}
+
+/**
+ * Accepted outcomes inside the shared third pane. Urgent rows (Red Zone /
+ * invalidated premise) sit above High rows. Each non-founder reader keeps an
+ * independent badge; asking for an independent assessment is always explicit.
+ */
+function CompanionOutcomesPanel({ state }: { state: StrategyCompanionOutcomeState }) {
+  const [rows, setRows] = useState<InboxOutcomeItem[]>(() => [...state.items])
+  useEffect(() => {
+    setRows([...state.items])
+  }, [state.items])
+  const focusedKey = useMemo(() => {
+    const target = String(state.focusedId || '').trim()
+    if (!target) return ''
+    const match = state.items.find(
+      (item) => item.bead === target || item.outcomeKey === target || item.key === target,
+    )
+    return match?.key || ''
+  }, [state.items, state.focusedId])
+  const [selectedKey, setSelectedKey] = useState(() => focusedKey || state.items[0]?.key || '')
+  useEffect(() => {
+    if (focusedKey) setSelectedKey(focusedKey)
+  }, [focusedKey])
+  const [stateBusy, setStateBusy] = useState(false)
+  const [assessBusy, setAssessBusy] = useState(false)
+  const [notice, setNotice] = useState('')
+  const [assessment, setAssessment] = useState('')
+  const [error, setError] = useState('')
+  const ordered = useMemo(
+    () => [...rows].sort((a, b) => (a.priority === b.priority ? 0 : a.priority === 'urgent' ? -1 : 1)),
+    [rows],
+  )
+  const selected =
+    ordered.find((item) => item.key === selectedKey) ||
+    ordered.find((item) => item.key === focusedKey) ||
+    ordered[0] ||
+    null
+
+  const markState = async (item: InboxOutcomeItem, nextState: 'reviewed' | 'review_later') => {
+    setStateBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      const response = await setStrategyOutcomeState(item.bead || item.outcomeKey, item.outcomeKey, nextState)
+      setRows((current) =>
+        current.map((row) =>
+          row.key === item.key
+            ? applyOutcomeReadStatesResponse(row, response.read_states, { reader: 'founder', state: nextState })
+            : row,
+        ),
+      )
+      setNotice(nextState === 'review_later' ? 'Saved for later.' : 'Marked reviewed.')
+    } catch (err) {
+      setError(err instanceof Error && err.message ? err.message : 'Could not update the accepted outcome state.')
+    } finally {
+      setStateBusy(false)
+    }
+  }
+
+  const askAssessment = async (item: InboxOutcomeItem) => {
+    setAssessBusy(true)
+    setError('')
+    setNotice('')
+    try {
+      const response = await assessStrategyOutcome(item.bead || item.outcomeKey, item.outcomeKey)
+      const delivered = typeof response.delivered === 'number' ? response.delivered : 0
+      const invited = typeof response.invited === 'number' ? response.invited : 0
+      const text =
+        delivered > 0
+          ? `Independent assessment requested (${delivered} delivered).`
+          : invited > 0
+            ? 'Independent assessment requested; delivery is pending.'
+            : 'No connected strategist could be reached for an independent assessment.'
+      setAssessment(text)
+      setNotice(text)
+    } catch (err) {
+      setError(
+        err instanceof Error && err.message ? err.message : 'Could not request an independent assessment.',
+      )
+    } finally {
+      setAssessBusy(false)
+    }
+  }
+
+  return (
+    <section
+      data-testid="strategy-companion-outcomes"
+      className="mb-2 flex min-w-0 flex-col gap-2 border-b border-border pb-2"
+    >
+      <header className="flex min-w-0 items-center justify-between gap-2">
+        <h3 className="m-0 text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">
+          Accepted outcomes
+        </h3>
+        <span
+          data-testid="strategy-companion-outcomes-count"
+          className="font-mono text-[10px] text-muted-foreground"
+        >
+          {rows.length}
+        </span>
+      </header>
+      {state.loading && rows.length === 0 ? (
+        <p
+          role="status"
+          data-testid="strategy-companion-outcomes-loading"
+          className="m-0 text-[11px] text-muted-foreground"
+        >
+          Loading accepted outcomes…
+        </p>
+      ) : null}
+      {state.error ? (
+        <div
+          role="alert"
+          data-testid="strategy-companion-outcomes-error"
+          className="rounded-md border border-border bg-card p-2.5 text-[11px]"
+        >
+          <p className="m-0 text-foreground">{state.error}</p>
+          {state.onRetry ? (
+            <button
+              type="button"
+              data-testid="strategy-companion-outcomes-retry"
+              onClick={state.onRetry}
+              className="mt-1.5 min-h-8 cursor-pointer rounded-md border border-border bg-background px-2.5 text-[11px] font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            >
+              Retry outcomes
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {rows.length === 0 && !state.loading && !state.error ? (
+        <p
+          role="status"
+          data-testid="strategy-companion-outcomes-empty"
+          className="m-0 text-[11px] text-muted-foreground"
+        >
+          No urgent or high-priority accepted outcomes.
+        </p>
+      ) : null}
+      {ordered.length > 0 ? (
+        <ul data-testid="strategy-companion-outcome-list" className="m-0 flex min-w-0 list-none flex-col gap-2 p-0">
+          {ordered.map((item) => {
+            const active = selected?.key === item.key
+            const urgent = item.priority === 'urgent'
+            const focused = item.key === focusedKey
+            const readerStates = outcomeReaderStates(item)
+            const evidenceRows = item.evidence.map((entry) => ({ entry, link: outcomeEvidenceLink(entry) }))
+            return (
+              <li key={item.key} className="min-w-0">
+                <article
+                  data-testid="strategy-companion-outcome"
+                  data-outcome-key={item.outcomeKey}
+                  data-bead={item.bead}
+                  data-priority={item.priority}
+                  data-focused={focused ? 'true' : undefined}
+                  data-selected={active ? 'true' : undefined}
+                  className={
+                    urgent
+                      ? active
+                        ? 'flex min-w-0 flex-col gap-2 rounded-md border border-[var(--risk-border)] bg-muted p-2.5'
+                        : 'flex min-w-0 flex-col gap-2 rounded-md border border-[var(--risk-border)] bg-[var(--risk-bg)] p-2.5'
+                      : active
+                        ? 'flex min-w-0 flex-col gap-2 rounded-md border border-border bg-muted p-2.5'
+                        : 'flex min-w-0 flex-col gap-2 rounded-md border border-border bg-card p-2.5'
+                  }
+                >
+                  <button
+                    type="button"
+                    data-testid="strategy-companion-outcome-select"
+                    onClick={() => setSelectedKey(item.key)}
+                    className="flex min-w-0 cursor-pointer flex-col gap-1 text-left focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  >
+                    <span className="flex min-w-0 items-start gap-1.5">
+                      <span
+                        data-testid="strategy-companion-outcome-tier"
+                        className={
+                          urgent
+                            ? 'shrink-0 rounded-sm border border-[var(--risk-border)] px-1.5 py-0.5 text-[10px] text-[var(--color-risk)]'
+                            : 'shrink-0 rounded-sm border border-border px-1.5 py-0.5 text-[10px] text-muted-foreground'
+                        }
+                      >
+                        {urgent ? 'Urgent' : 'High priority'}
+                      </span>
+                      <span
+                        data-testid="strategy-companion-outcome-title"
+                        className="min-w-0 flex-1 break-words text-[12px] leading-4 font-semibold text-foreground"
+                      >
+                        {item.title}
+                      </span>
+                    </span>
+                    <span className="flex min-w-0 flex-wrap items-center gap-1.5 text-[10.5px] text-muted-foreground">
+                      <span>{item.modeLabel}</span>
+                      {item.bead ? (
+                        <>
+                          <span aria-hidden>·</span>
+                          <span className="font-mono">{item.bead}</span>
+                        </>
+                      ) : null}
+                    </span>
+                  </button>
+                  {readerStates.length > 0 ? (
+                    <div
+                      data-testid="strategy-companion-outcome-readers"
+                      className="flex min-w-0 flex-wrap items-center gap-1"
+                    >
+                      {readerStates.map(({ reader, state: readerState }) => {
+                        const label = outcomeReaderLabel(state.readerLabels, reader)
+                        return (
+                          <span
+                            key={reader}
+                            data-testid="strategy-companion-outcome-reader"
+                            data-reader={reader}
+                            data-state={readerState}
+                            className={
+                              readerState === 'unread'
+                                ? 'rounded-full border border-[var(--color-attn)] px-1.5 text-[10px] leading-4 text-[var(--color-attn)]'
+                                : 'rounded-full border border-border px-1.5 text-[10px] leading-4 text-muted-foreground'
+                            }
+                          >
+                            {readerState === 'unread'
+                              ? `${label} unread`
+                              : `${label} · ${outcomeRailStateLabel(readerState)}`}
+                          </span>
+                        )
+                      })}
+                    </div>
+                  ) : null}
+                  {active ? (
+                    <div data-testid="strategy-companion-outcome-detail" className="flex min-w-0 flex-col gap-2 text-[11px]">
+                      <div data-testid="strategy-companion-outcome-requested" className="flex min-w-0 flex-col gap-0.5">
+                        <h4 className="m-0 text-[10px] font-semibold tracking-wide text-muted-foreground uppercase">
+                          Requested
+                        </h4>
+                        <p className="m-0 break-words leading-relaxed whitespace-pre-wrap text-foreground">
+                          {item.requested || '—'}
+                        </p>
+                      </div>
+                      <div data-testid="strategy-companion-outcome-delivered" className="flex min-w-0 flex-col gap-0.5">
+                        <h4 className="m-0 text-[10px] font-semibold tracking-wide text-muted-foreground uppercase">
+                          Delivered
+                        </h4>
+                        <p className="m-0 break-words leading-relaxed whitespace-pre-wrap text-foreground">
+                          {item.delivered || '—'}
+                        </p>
+                      </div>
+                      <div data-testid="strategy-companion-outcome-acceptance" className="flex min-w-0 flex-col gap-0.5">
+                        <h4 className="m-0 text-[10px] font-semibold tracking-wide text-muted-foreground uppercase">
+                          Independent acceptance
+                        </h4>
+                        <p className="m-0 break-words text-foreground">
+                          Acceptor: <span className="font-mono">{item.acceptor || '—'}</span>
+                        </p>
+                        <p className="m-0 break-words text-foreground">
+                          Build: <span className="font-mono">{item.build || '—'}</span>
+                        </p>
+                        <p className="m-0 break-words text-muted-foreground">
+                          Lifecycle: {item.lifecycleState || 'accepted'}
+                        </p>
+                      </div>
+                      <div data-testid="strategy-companion-outcome-evidence" className="flex min-w-0 flex-col gap-0.5">
+                        <h4 className="m-0 text-[10px] font-semibold tracking-wide text-muted-foreground uppercase">
+                          Evidence
+                        </h4>
+                        {evidenceRows.length === 0 ? (
+                          <p className="m-0 text-muted-foreground">No evidence attached yet.</p>
+                        ) : (
+                          <ul className="m-0 flex min-w-0 list-none flex-col gap-0.5 p-0">
+                            {evidenceRows.map(({ entry, link }, index) => (
+                              <li key={`${entry}:${index}`} className="min-w-0 break-words">
+                                {link ? (
+                                  <a
+                                    data-testid="strategy-companion-outcome-evidence-link"
+                                    href={link.href}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="text-[var(--color-accent-ink)] underline underline-offset-2 hover:opacity-80"
+                                  >
+                                    {link.label}
+                                  </a>
+                                ) : (
+                                  <span className="text-foreground">{entry}</span>
+                                )}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                      <div data-testid="strategy-companion-outcome-implications" className="flex min-w-0 flex-col gap-0.5">
+                        <h4 className="m-0 text-[10px] font-semibold tracking-wide text-muted-foreground uppercase">
+                          Strategic implications
+                        </h4>
+                        {item.implications.length === 0 ? (
+                          <p className="m-0 text-muted-foreground">No strategic implications recorded.</p>
+                        ) : (
+                          <ul className="m-0 flex min-w-0 list-none flex-col gap-0.5 p-0">
+                            {item.implications.map((entry, index) => (
+                              <li key={`${entry}:${index}`} className="min-w-0 break-words text-foreground">
+                                {entry}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                      <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          data-testid="strategy-companion-outcome-review-later"
+                          disabled={stateBusy}
+                          onClick={() => void markState(item, 'review_later')}
+                          className="min-h-7 cursor-pointer rounded-md border border-border bg-background px-2 text-[10.5px] font-medium text-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                        >
+                          Review later
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="strategy-companion-outcome-ask-assessment"
+                          disabled={assessBusy}
+                          onClick={() => void askAssessment(item)}
+                          className="min-h-7 cursor-pointer rounded-md border border-border bg-background px-2 text-[10.5px] font-medium text-foreground transition-colors hover:bg-accent disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                        >
+                          Ask for independent assessment
+                        </button>
+                      </div>
+                      <p
+                        role="status"
+                        data-testid="strategy-companion-outcome-assessment"
+                        className="m-0 text-[10.5px] text-muted-foreground"
+                      >
+                        {assessment || 'Independent assessment has not been requested.'}
+                      </p>
+                      {notice ? (
+                        <p
+                          role="status"
+                          data-testid="strategy-companion-outcome-notice"
+                          className="m-0 text-[10.5px] text-muted-foreground"
+                        >
+                          {notice}
+                        </p>
+                      ) : null}
+                      {error ? (
+                        <p
+                          role="alert"
+                          data-testid="strategy-companion-outcome-error"
+                          className="m-0 text-[10.5px] text-[var(--color-risk)]"
+                        >
+                          {error}
+                        </p>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </article>
+              </li>
+            )
+          })}
+        </ul>
+      ) : null}
+    </section>
+  )
+}
+
 class CompanionSectionBoundary extends Component<
   { section: StrategyCompanionTab; resetKey: string; children: ReactNode },
   { failed: boolean; message: string }
@@ -563,6 +962,7 @@ export function StrategyCompanionRailView({
   discussions,
   artifacts,
   decisions,
+  outcomes,
   section,
   topicId,
   discussionsView,
@@ -660,13 +1060,16 @@ export function StrategyCompanionRailView({
                 : <CompanionDiscussionsPanel state={discussions} />
               : null}
             {activeTab === 'artifacts' ? <CompanionArtifactsPanel state={artifacts} /> : null}
-            {activeTab === 'decisions'
-              ? section === 'research' && researchView !== undefined
-                ? researchView
-                : section === 'decisions' && decisionsView !== undefined
-                  ? decisionsView
-                  : <CompanionDecisionsPanel state={decisions} />
-              : null}
+            {activeTab === 'decisions' ? (
+              <>
+                {outcomes ? <CompanionOutcomesPanel state={outcomes} /> : null}
+                {section === 'research' && researchView !== undefined
+                  ? researchView
+                  : section === 'decisions' && decisionsView !== undefined
+                    ? decisionsView
+                    : <CompanionDecisionsPanel state={decisions} />}
+              </>
+            ) : null}
           </CompanionSectionBoundary>
         </div>
       )}
@@ -694,6 +1097,11 @@ export interface StrategyCompanionRailProps {
   discussionsView?: ReactNode
   decisionsView?: ReactNode
   researchView?: ReactNode
+  /** Accepted-outcome rows (`GET /api/strategy/overview` or workspace snapshot). */
+  outcomes?: readonly AcceptedOutcomeRow[] | null
+  /** Bead id or outcome key to focus from a deep link. */
+  focusedOutcomeId?: string
+  outcomesLoading?: boolean
 }
 
 export function StrategyCompanionRail({
@@ -716,6 +1124,9 @@ export function StrategyCompanionRail({
   discussionsView,
   decisionsView,
   researchView,
+  outcomes: outcomesProp,
+  focusedOutcomeId,
+  outcomesLoading = false,
 }: StrategyCompanionRailProps) {
   const [internalTab, setInternalTab] = useState<StrategyCompanionTab>(initialTab)
   const activeTab = activeTabProp ?? internalTab
@@ -920,6 +1331,34 @@ export function StrategyCompanionRail({
     () => decisionView.entries.filter((entry) => !isDisposableStrategyRecord(entry.id, entry.title)),
     [decisionView.entries],
   )
+  const outcomeItems = useMemo(
+    () => buildOutcomeItems(outcomesProp ?? overview?.accepted_outcomes ?? []),
+    [outcomesProp, overview],
+  )
+  const outcomeReaderLabels = useMemo(() => {
+    const labels: Record<string, string> = {}
+    const add = (entry: unknown) => {
+      if (!entry || typeof entry !== 'object') return
+      const row = entry as Record<string, unknown>
+      const role = typeof row.role === 'string' ? row.role.trim().toLowerCase() : ''
+      const display = typeof row.display === 'string' ? row.display.trim() : ''
+      if (role && display) labels[role] = display
+    }
+    for (const entry of overview?.participants ?? []) add(entry)
+    for (const entry of overview?.collaborators ?? []) add(entry)
+    return labels
+  }, [overview])
+  const outcomeState: StrategyCompanionOutcomeState | undefined =
+    outcomeItems.length > 0 || focusedOutcomeId || outcomesLoading || overviewError
+      ? {
+          items: outcomeItems,
+          focusedId: focusedOutcomeId,
+          readerLabels: outcomeReaderLabels,
+          loading: outcomesLoading || overviewLoading,
+          error: outcomeItems.length === 0 ? overviewError : null,
+          onRetry: () => setTick((value) => value + 1),
+        }
+      : undefined
 
   const toggleCollapsed = () => {
     const next = !collapsed
@@ -961,6 +1400,7 @@ export function StrategyCompanionRail({
         error: indexError,
         onRetry: () => setIndexTick((value) => value + 1),
       }}
+      outcomes={outcomeState}
       section={section}
       topicId={topicId}
       discussionsView={discussionsView}

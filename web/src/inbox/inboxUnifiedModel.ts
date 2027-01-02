@@ -2,6 +2,7 @@
 // the ultrawide right rail. Sections are fixed in order; ask buckets and wait
 // order come from lib/inboxModel.ts.
 import type {
+  AcceptedOutcomeRow,
   AgyMessage,
   OpenCodeMessage,
   ProductScope,
@@ -127,6 +128,48 @@ export interface InboxUpdateItem {
   ts: number
 }
 
+/** Founder-local and per-reader acknowledgement states of an accepted outcome. */
+export type OutcomeReadState = 'unread' | 'reviewed' | 'review_later'
+
+/**
+ * One accepted outcome projected into the Unified Priority Inbox. Urgent rows
+ * (Red Zone / invalidated premise) render above High rows (accepted outcome /
+ * intermediate experiment completed); routine PR and worker completions never
+ * become rows here.
+ */
+export interface InboxOutcomeItem {
+  kind: 'outcome'
+  key: string
+  outcomeKey: string
+  bead: string
+  title: string
+  mode: string
+  modeLabel: string
+  priority: 'urgent' | 'high'
+  tier: 'urgent' | 'high'
+  redZone: boolean
+  acceptor: string
+  build: string
+  requested: string
+  delivered: string
+  evidence: string[]
+  implications: string[]
+  notifyRoles: string[]
+  notifyConsent: boolean
+  autoAssess: boolean
+  at: string
+  outcomeSpecRef: string
+  project: string
+  topic: string
+  lifecycleState: string
+  beadStatus: string
+  beadMissing: boolean
+  readStates: Record<string, OutcomeReadState>
+  reviewedBy: string[]
+  reviewLaterBy: string[]
+  unreadBy: string[]
+}
+
 export interface InboxData {
   priority: QueueItem[]
   other: QueueItem[]
@@ -153,7 +196,7 @@ export interface InboxSessionBundle {
 }
 
 export interface InboxSelection {
-  kind: 'ask' | 'artifact' | 'published' | 'brief' | 'update' | 'none'
+  kind: 'ask' | 'artifact' | 'published' | 'brief' | 'update' | 'outcome' | 'none'
   key: string | null
 }
 
@@ -173,6 +216,10 @@ export function briefKey(repo: string): string {
 export function updateKey(id: string): string {
   return `update:${id}`
 }
+/** The Inbox key of an accepted outcome; distinct from a gate's `ask:` key. */
+export function inboxOutcomeKey(outcomeKey: string): string {
+  return `outcome:${outcomeKey}`
+}
 
 export function parseSelectionKey(key: string | null | undefined): InboxSelection {
   if (!key) return { kind: 'none', key: null }
@@ -189,9 +236,277 @@ export function parseSelectionKey(key: string | null | undefined): InboxSelectio
       return { kind: 'brief', key }
     case 'update':
       return { kind: 'update', key }
+    case 'outcome':
+      return { kind: 'outcome', key }
     default:
       return { kind: 'none', key: null }
   }
+}
+
+/** Routine PR / worker-completion modes never enter the Unified Priority Inbox. */
+const ROUTINE_OUTCOME_MODES: ReadonlySet<string> = new Set([
+  'routine_pr',
+  'routine_pr_merge',
+  'routine',
+  'pr',
+  'pr_merge',
+  'pr_merged',
+  'merge',
+  'merged',
+  'worker_completion',
+  'worker_completed',
+  'worker_complete',
+  'completion',
+  'recoverable_failure',
+  'recoverable',
+  'transient_failure',
+  'retryable_failure',
+  'ci_failure',
+  'heartbeat',
+  'status',
+])
+
+const URGENT_OUTCOME_MODES: ReadonlySet<string> = new Set([
+  'red_zone_gate',
+  'premise_invalidated',
+  'red_zone',
+  'red_zone_escalation',
+])
+
+export function normalizeOutcomeReadState(value: unknown): OutcomeReadState | null {
+  const text = String(value ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_')
+  if (text === 'review_later' || text === 'later' || text === 'deferred') return 'review_later'
+  if (text === 'reviewed' || text === 'read' || text === 'done') return 'reviewed'
+  if (text === 'unread' || text === 'new' || text === 'open') return 'unread'
+  return null
+}
+
+export function isRoutineOutcomeMode(mode: string | null | undefined): boolean {
+  const code = String(mode ?? '').trim().toLowerCase().replace(/[-\s]+/g, '_')
+  if (!code) return false
+  if (ROUTINE_OUTCOME_MODES.has(code)) return true
+  return (
+    code.includes('routine') ||
+    code.includes('recoverable') ||
+    code.startsWith('worker_') ||
+    code.startsWith('pr_') ||
+    code.endsWith('_merge') ||
+    code.startsWith('merge_') ||
+    code.includes('_pr_')
+  )
+}
+
+export function outcomePriority(
+  row: Pick<AcceptedOutcomeRow, 'priority' | 'tier' | 'red_zone' | 'mode'> & { mode?: string | null },
+): 'urgent' | 'high' | null {
+  const mode = String(row.mode ?? '').trim().toLowerCase().replace(/[-\s]+/g, '_')
+  const raw = String(row.priority || row.tier || '').trim().toLowerCase()
+  if (raw === 'urgent' || row.red_zone === true || URGENT_OUTCOME_MODES.has(mode)) return 'urgent'
+  if (isRoutineOutcomeMode(mode)) return null
+  if (raw === 'high' || raw === '' || raw === 'none' || raw === 'null') return 'high'
+  return null
+}
+
+function outcomeModeLabel(mode: string): string {
+  const text = String(mode || '').replace(/[_\-]+/g, ' ').trim()
+  return text ? text.charAt(0).toUpperCase() + text.slice(1) : 'accepted outcome'
+}
+
+function outcomeTitle(row: Pick<AcceptedOutcomeRow, 'title' | 'mode' | 'bead' | 'outcome_key' | 'key' | 'priority' | 'tier' | 'red_zone'>): string {
+  const given = String(row.title || '').trim()
+  if (given) return given
+  const priority = outcomePriority(row) === 'urgent' ? 'Urgent outcome' : 'Accepted outcome'
+  const mode = outcomeModeLabel(String(row.mode || ''))
+  const bead = String(row.bead || row.outcome_key || row.key || '').trim()
+  const withMode = `${priority}: ${mode}`
+  return bead ? `${withMode} (${bead})` : withMode
+}
+
+export function normalizeOutcomeReadStates(raw: unknown): Record<string, OutcomeReadState> {
+  const out: Record<string, OutcomeReadState> = {}
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out
+  for (const [reader, state] of Object.entries(raw as Record<string, unknown>)) {
+    const id = String(reader || '').trim().toLowerCase()
+    const normalized = normalizeOutcomeReadState(state)
+    if (id && normalized) out[id] = normalized
+  }
+  return out
+}
+
+function partitionOutcomeReaders(readStates: Record<string, OutcomeReadState>): {
+  reviewed: string[]
+  reviewLater: string[]
+  unread: string[]
+} {
+  const reviewed: string[] = []
+  const reviewLater: string[] = []
+  const unread: string[] = []
+  for (const [reader, state] of Object.entries(readStates)) {
+    if (state === 'reviewed') reviewed.push(reader)
+    else if (state === 'review_later') reviewLater.push(reader)
+    else if (state === 'unread') unread.push(reader)
+  }
+  reviewed.sort()
+  reviewLater.sort()
+  unread.sort()
+  return { reviewed, reviewLater, unread }
+}
+
+/**
+ * Apply one reader's read state to an outcome without touching any other
+ * reader's badge: each strategist's unread badge clears only for the reader
+ * that acted, and founder state never overwrites another reader's state.
+ */
+export function applyOutcomeReadState(
+  item: InboxOutcomeItem,
+  reader: string,
+  state: OutcomeReadState | string,
+): InboxOutcomeItem {
+  const id = String(reader || '').trim().toLowerCase()
+  const normalized = normalizeOutcomeReadState(state)
+  if (!id || !normalized) return item
+  const nextStates: Record<string, OutcomeReadState> = { ...item.readStates, [id]: normalized }
+  const { reviewed, reviewLater, unread } = partitionOutcomeReaders(nextStates)
+  return {
+    ...item,
+    readStates: nextStates,
+    reviewedBy: reviewed,
+    reviewLaterBy: reviewLater,
+    unreadBy: unread,
+  }
+}
+
+/** Apply a state response's full read-state map, falling back to the acting founder. */
+export function applyOutcomeReadStatesResponse(
+  item: InboxOutcomeItem,
+  readStates: Record<string, unknown> | null | undefined,
+  fallback?: { reader: string; state: OutcomeReadState | string },
+): InboxOutcomeItem {
+  let next = item
+  let applied = false
+  if (readStates && typeof readStates === 'object' && !Array.isArray(readStates)) {
+    for (const [reader, value] of Object.entries(readStates)) {
+      const normalized = normalizeOutcomeReadState(value)
+      if (!normalized) continue
+      next = applyOutcomeReadState(next, reader, normalized)
+      applied = true
+    }
+  }
+  if (applied || !fallback) return next
+  return applyOutcomeReadState(item, fallback.reader, fallback.state)
+}
+
+/** Non-founder readers with an unread badge, in stable reader-id order. */
+export function outcomeUnreadReaders(item: Pick<InboxOutcomeItem, 'readStates'>): string[] {
+  return Object.entries(item.readStates)
+    .filter(([reader, state]) => reader !== 'founder' && state === 'unread')
+    .map(([reader]) => reader)
+    .sort()
+}
+
+/** All non-founder reader states, for per-strategist badge rendering. */
+export function outcomeReaderStates(
+  item: Pick<InboxOutcomeItem, 'readStates'>,
+): Array<{ reader: string; state: OutcomeReadState }> {
+  return Object.entries(item.readStates)
+    .filter(([reader]) => reader !== 'founder')
+    .map(([reader, state]) => ({ reader, state }))
+    .sort((a, b) => a.reader.localeCompare(b.reader))
+}
+
+/** Read the http(s) link inside one evidence entry, if it carries one. */
+export function outcomeEvidenceLink(entry: string): { href: string; label: string } | null {
+  const text = String(entry || '').trim()
+  if (!text) return null
+  const match = text.match(/https?:\/\/[^\s<>"')]+/i)
+  if (!match) return null
+  const href = match[0]
+  const label = text.replace(href, '').replace(/^[\s:–—-]+|[\s:–—-]+$/g, '').trim() || href
+  return { href, label }
+}
+
+/**
+ * Strategy deep link for an accepted outcome: restores the original project
+ * and topic context and focuses the accepted outcome in the shared third pane.
+ */
+export function outcomeStrategyHref(
+  item: Pick<InboxOutcomeItem, 'project' | 'topic' | 'bead' | 'outcomeKey'>,
+): string {
+  const params = new URLSearchParams()
+  const project = String(item.project || '').trim()
+  const topic = String(item.topic || '').trim()
+  const outcome = String(item.bead || item.outcomeKey || '').trim()
+  if (project) params.set('project', project)
+  if (topic) params.set('topic', topic)
+  if (outcome) params.set('outcome', outcome)
+  const query = params.toString()
+  return query ? `#/w/strategy?${query}` : '#/w/strategy'
+}
+
+/** Build the inbox's accepted-outcome rows: routine modes out, Urgent before High. */
+export function buildOutcomeItems(rows?: readonly AcceptedOutcomeRow[] | null): InboxOutcomeItem[] {
+  const out: InboxOutcomeItem[] = []
+  const seen = new Set<string>()
+  for (const row of rows || []) {
+    if (!row || typeof row !== 'object') continue
+    const outcomeKeyValue = String(row.outcome_key || row.key || row.bead || '').trim()
+    if (!outcomeKeyValue) continue
+    const mode = String(row.mode || '').trim()
+    const priority = outcomePriority(row)
+    if (!priority) continue
+    const key = inboxOutcomeKey(outcomeKeyValue)
+    if (seen.has(key)) continue
+    seen.add(key)
+    const bead = String(row.bead || outcomeKeyValue).trim()
+    const readStates = normalizeOutcomeReadStates(row.read_states)
+    const { reviewed, reviewLater, unread } = partitionOutcomeReaders(readStates)
+    const modeLabel = outcomeModeLabel(mode)
+    out.push({
+      kind: 'outcome',
+      key,
+      outcomeKey: outcomeKeyValue,
+      bead,
+      title: outcomeTitle({ ...row, mode, bead, outcome_key: outcomeKeyValue, key: outcomeKeyValue, priority, tier: priority }),
+      mode,
+      modeLabel,
+      priority,
+      tier: priority,
+      redZone: priority === 'urgent',
+      acceptor: String(row.acceptor || '').trim(),
+      build: String(row.build || '').trim(),
+      requested: String(row.requested || '').trim(),
+      delivered: String(row.delivered || '').trim(),
+      evidence: Array.isArray(row.evidence) ? row.evidence.map((entry) => String(entry || '').trim()).filter(Boolean) : [],
+      implications: Array.isArray(row.implications)
+        ? row.implications.map((entry) => String(entry || '').trim()).filter(Boolean)
+        : [],
+      notifyRoles: Array.isArray(row.notify_roles) ? row.notify_roles.map((entry) => String(entry || '').trim()).filter(Boolean) : [],
+      notifyConsent: row.notify_consent === true,
+      autoAssess: row.auto_assess === true,
+      at: String(row.at || '').trim(),
+      outcomeSpecRef: String(row.outcome_spec_ref || '').trim(),
+      project: String((row as AcceptedOutcomeRow & { project?: string }).project || '').trim(),
+      topic: String((row as AcceptedOutcomeRow & { topic?: string }).topic || '').trim(),
+      lifecycleState: String(row.lifecycle_state || 'accepted').trim(),
+      beadStatus: String(row.bead_status || '').trim(),
+      beadMissing: row.bead_missing === true,
+      readStates,
+      reviewedBy: reviewed,
+      reviewLaterBy: reviewLater,
+      unreadBy: unread,
+    })
+  }
+  const rank = (item: InboxOutcomeItem) => (item.priority === 'urgent' ? 0 : 1)
+  out.sort(
+    (a, b) =>
+      rank(a) - rank(b) ||
+      String(b.at || '').localeCompare(String(a.at || '')) ||
+      a.outcomeKey.localeCompare(b.outcomeKey),
+  )
+  return out
 }
 
 export function inboxRelativeTime(iso?: string | null, now = Date.now()): string {
@@ -471,6 +786,8 @@ export interface HomeInboxData {
   /** Active error/critical alerts, newest first; rendered above Updates. */
   alerts: InboxUpdateItem[]
   updates: InboxUpdateItem[]
+  /** Accepted outcomes, Urgent (Red Zone / invalidated premise) before High; routine completions excluded. */
+  outcomes?: InboxOutcomeItem[]
   sections: HomeInboxSectionId[]
   gateCount: number
   /** One-line pill copy when there are no open gates; null when gates exist. */
@@ -483,10 +800,12 @@ export type HomeInboxSelection =
   | { kind: 'published'; key: string; item: InboxPublishedArtifactItem }
   | { kind: 'brief'; key: string; item: InboxBriefItem }
   | { kind: 'update'; key: string; item: InboxUpdateItem }
+  | { kind: 'outcome'; key: string; item: InboxOutcomeItem }
   | { kind: 'none'; key: null; item: null }
 
 type HomeInboxLookup = Pick<HomeInboxData, 'priority' | 'other' | 'waiting' | 'withdrawn' | 'artifacts' | 'briefs' | 'updates'> & {
   alerts?: InboxUpdateItem[]
+  outcomes?: InboxOutcomeItem[]
 }
 
 export function gatePillLabel(count: number): string {
@@ -509,6 +828,8 @@ export function buildHomeInboxData(input: {
   products?: ProductScope[]
   feed?: FeedItem[]
   alerts?: SoftAlert[]
+  /** Accepted-outcome rows from `GET /api/board` (`high_priority_outcomes`). */
+  outcomes?: readonly AcceptedOutcomeRow[] | null
 }): HomeInboxData {
   const { priority, other, waiting, withdrawn } = partitionInbox(input.needs, input.waiting || [])
   const gateCount = priority.length + other.length
@@ -523,6 +844,7 @@ export function buildHomeInboxData(input: {
     briefs: buildBriefItems(input.products || []),
     alerts: buildAlertItems(input.alerts || []),
     updates: buildUpdateItems(input.feed || [], input.alerts || []),
+    outcomes: buildOutcomeItems(input.outcomes),
     sections: [...HOME_INBOX_SECTION_ORDER],
     gateCount,
     gatesPill: gateCount === 0 ? gatePillLabel(0) : null,
@@ -549,10 +871,16 @@ export function defaultHomeInboxSelection(
   data: HomeInboxLookup,
   opts?: { routeAskId?: string },
 ): string | null {
+  const outcomes = data.outcomes || []
   if (opts?.routeAskId) return askKey(opts.routeAskId)
   if (data.priority[0]) return askKey(data.priority[0].id)
+  // Urgent outcomes (Red Zone / invalidated premise) sit above High accepted outcomes.
+  const urgentOutcome = outcomes.find((item) => item.priority === 'urgent')
+  if (urgentOutcome) return urgentOutcome.key
   if (data.other[0]) return askKey(data.other[0].id)
   if (data.waiting[0]) return askKey(data.waiting[0].id)
+  const highOutcome = outcomes.find((item) => item.priority === 'high')
+  if (highOutcome) return highOutcome.key
   const artifact = defaultArtifactKey(data.artifacts)
   if (artifact) return artifact
   if (data.briefs[0]) return data.briefs[0].key
@@ -594,6 +922,10 @@ export function findHomeInboxSelection(data: HomeInboxLookup, key: string | null
     if (alert) return { kind: 'update', key: sel.key, item: alert }
     const update = data.updates.find((i) => i.key === sel.key)
     if (update) return { kind: 'update', key: sel.key, item: update }
+  }
+  if (sel.kind === 'outcome' && sel.key) {
+    const outcome = (data.outcomes || []).find((i) => i.key === sel.key)
+    if (outcome) return { kind: 'outcome', key: sel.key, item: outcome }
   }
   return { kind: 'none', key: null, item: null }
 }
