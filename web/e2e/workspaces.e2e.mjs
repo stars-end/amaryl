@@ -241,17 +241,17 @@ async function waitStrategyReady(page, tag) {
     page,
     () => {
       if (!document.querySelector('[data-testid="strategy-view"]')) return false
-      if (document.querySelector('[data-testid="strategy-overview-loading"]')) return false
+      if (document.querySelector('[data-testid="strategy-workspace-loading"]')) return false
       return Boolean(
         document.querySelector(
-          '[data-testid="strategy-overview"], [data-testid="strategy-overview-unavailable"], [data-testid="strategy-overview-empty"], [data-testid="strategy-overview-error"]',
+          '[data-testid="strategy-workspace-unavailable"], [data-testid^="strategy-project-"]',
         ),
       )
     },
     null,
     10000,
   )
-  if (!ok) fail(`${tag}: strategy overview did not settle into a ready/unavailable/empty/error state`)
+  if (!ok) fail(`${tag}: strategy workspace did not settle into a ready or unavailable state`)
   return ok
 }
 

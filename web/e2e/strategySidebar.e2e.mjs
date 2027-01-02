@@ -218,6 +218,8 @@ const STRATEGY_SNAPSHOT = {
     },
   ],
 }
+// The paired Strategy workspace rides on /api/workspaces so the paired view renders.
+WORKSPACES_PAYLOAD.strategy_sessions = STRATEGY_SNAPSHOT
 
 const settle = async (page) => {
   await page.evaluate(async () => {
@@ -364,7 +366,7 @@ try {
   if (execution.errors.length) fail('execution-desktop: browser errors:\n  ' + execution.errors.slice(0, 8).join('\n  '))
   else log('execution-desktop: zero browser console or page errors')
 
-  // 3. Legacy #/strategy shell keeps the outer sidebar.
+  // 3. #/strategy renders the same paired Strategy view and hides the outer sidebar.
   const legacy = await newPage(1440, 900, 'legacy-desktop')
   await openRoute(legacy.page, '#/strategy', 'legacy-desktop')
   const legacyFacts = await shellFacts(legacy.page)
@@ -372,8 +374,12 @@ try {
     (n) => STRATEGY_KIND_IDS.includes(n.id) || /Project Atlas|Project Beacon/.test(n.text),
   )
   check(
-    'legacy desktop #/strategy keeps the outer sidebar',
-    legacyFacts.strategyView && legacyFacts.navigationAsides === 1 && legacyFacts.sidebarWorkers === 1 && legacyLeak.length === 0,
+    '#/strategy renders the paired Strategy view with no outer sidebar',
+    legacyFacts.strategyView &&
+      legacyFacts.navigationAsides === 0 &&
+      legacyFacts.sidebarWorkers === 0 &&
+      legacyLeak.length === 0 &&
+      (await legacy.page.locator('[data-testid="strategy-companion-rail"]').count()) === 1,
     JSON.stringify(legacyFacts),
   )
   if (legacy.errors.length) fail('legacy-desktop: browser errors:\n  ' + legacy.errors.slice(0, 8).join('\n  '))
